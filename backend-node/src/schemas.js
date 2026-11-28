@@ -81,6 +81,7 @@ const settings = z.preprocess(value => {
 const settingsPatch = z.object(Object.fromEntries(Object.entries(settingsFields).map(([key, schema]) => [key, schema.nullable().optional()]))).strict();
 const sceneScope = { language: defaultNull(language), kind: defaultNull(kind), include_variants: z.boolean().default(false) };
 const query = z.object({ ...sceneScope, keyword: defaultNull(title), scene: defaultNull(sceneName), status: defaultNull(status),
+  favorite: defaultNull(z.boolean()),
   limit: limit.default(20), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
   cursor: defaultNull(string({ min: 0, max: 300, trim: false })), needs_enrichment: z.boolean().default(false),
 }).strict();

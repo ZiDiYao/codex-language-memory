@@ -110,6 +110,9 @@ async def exercise(archive):
             assert marked["record"]["favorite"] is True
             assert marked["record"]["encounter_count"] == before_favorite["encounter_count"]
             assert marked["record"]["last_seen_at"] == before_favorite["last_seen_at"]
+            only_saved = await call(session, "find_points", {"favorite": True, "language": "en"})
+            assert [item["id"] for item in only_saved["records"]] == [record_id]
+            assert (await call(session, "find_points", {"favorite": False, "language": "en"}))["records"] == []
             checks.append("Frozen favorite updates persist without changing save counts or last-seen dates")
             view_filters = {"include_variants": True, "language": "en"}
             view_key = json.dumps(view_filters, separators=(",", ":"))

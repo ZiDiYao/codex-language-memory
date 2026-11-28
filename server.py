@@ -193,6 +193,7 @@ def create_server(store: Store) -> FastMCP:
         scene: SceneName | None = None,
         language: Language | None = None,
         status: Status | None = None,
+        favorite: Annotated[bool, Field(strict=True)] | None = None,
         limit: Limit = 10,
         offset: Annotated[int, Field(ge=0)] = 0,
         include_variants: bool = False,
@@ -203,11 +204,12 @@ def create_server(store: Store) -> FastMCP:
         without a keyword, list most recently seen first.
         Set language to isolate a learning language and include_variants=true to include regional forms.
         Set scene to a list_scenes name; scene, kind, language and keyword filters combine.
+        Set favorite=true for saved notes, independently of new/mastered status.
         Use needs_enrichment=true for noncustom records missing an explanation or two distinct examples.
         Pass next_cursor to continue reading; omit offset when using a cursor.
         """
         return store.query(
-            keyword=keyword, kind=kind, scene=scene, language=language, status=status,
+            keyword=keyword, kind=kind, scene=scene, language=language, status=status, favorite=favorite,
             limit=limit, offset=offset, include_variants=include_variants,
             cursor=cursor, needs_enrichment=needs_enrichment,
         )

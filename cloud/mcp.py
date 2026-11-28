@@ -89,16 +89,17 @@ def create_mcp(settings, repository_factory: Callable, verifier):
     async def find_points(
         keyword: Title | None = None, kind: Kind | None = None, scene: SceneName | None = None,
         language: Language | None = None, status: Status | None = None,
+        favorite: Annotated[bool, Field(strict=True)] | None = None,
         limit: Limit = 10, offset: Annotated[int, Field(ge=0)] = 0,
         include_variants: bool = False,
         cursor: Annotated[str, Field(max_length=300)] | None = None,
         needs_enrichment: bool = False,
     ) -> dict[str, Any]:
-        """Search this learner's notes; combine scene, type and language filters.
+        """Search this learner's notes; combine scene, type, language and favorite filters.
         Follow next_cursor to continue. Read current notes without creating encounters.
         """
         return await call("query", keyword=keyword, kind=kind, scene=scene, language=language,
-                          status=status, limit=limit, offset=offset, include_variants=include_variants,
+                          status=status, favorite=favorite, limit=limit, offset=offset, include_variants=include_variants,
                           cursor=cursor, needs_enrichment=needs_enrichment)
 
     @server.tool(annotations=read)

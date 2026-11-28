@@ -3,7 +3,22 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 const source = await readFile(new URL("../web/history-model.js", import.meta.url), "utf8");
-const { languageSelection } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+const { languageSelection, statusFilters, statusSelection, matchesStatus } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+
+test("Saved selects favorites independently of mastery and restores from its query filter", () => {
+  assert.deepEqual(statusFilters("saved"), { favorite: true });
+  assert.deepEqual(statusFilters("new"), { status: "new" });
+  assert.deepEqual(statusFilters("mastered"), { status: "mastered" });
+  assert.deepEqual(statusFilters(""), {});
+  assert.equal(statusSelection({ favorite: true }), "saved");
+  assert.equal(statusSelection({ status: "mastered" }), "mastered");
+  for (const status of ["new", "mastered"]) {
+    assert.equal(matchesStatus({ status, favorite: true }, "saved"), true);
+    assert.equal(matchesStatus({ status, favorite: false }, "saved"), false);
+  }
+  assert.equal(matchesStatus({ status: "new", favorite: true }, "new"), true);
+  assert.equal(matchesStatus({ status: "mastered", favorite: true }, "new"), false);
+});
 
 test("only observed languages appear, and the history always selects one language", () => {
   assert.deepEqual(languageSelection({}), { languages: [], value: "" });

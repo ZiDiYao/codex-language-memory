@@ -7,6 +7,14 @@ const filters = { include_variants: true, language: "en" };
 const view = (latest = 10) => ({ anchor_id: 17, anchor_top: -24, scroll_y: 4200, loaded_count: 120, expanded_ids: [17, 18], latest_point_id: latest });
 const state = (latest = 10, scope = filters) => ({ filter_key: JSON.stringify(scope), filters: { ...scope }, view: view(latest) });
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
+
+test("Saved view checkpoints keep their boolean favorite scope distinct from all entries", () => {
+  const saved = { ...filters, favorite: true };
+  assert.equal(validHistoryState(state(10, saved)), true);
+  assert.notEqual(historyFilterKey(saved), historyFilterKey(filters));
+  assert.notEqual(historyFilterKey({ ...filters, favorite: false }), historyFilterKey(filters));
+  assert.equal(historyFilterKey({ ...filters, favorite: "true" }), null);
+});
 function fixture({ saved = state(), restore = async () => true, storage, ...options } = {}) {
   const writes = [], plans = [];
   let currentFilters = { ...filters };

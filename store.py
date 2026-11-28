@@ -574,8 +574,10 @@ class Store:
         )}
         return unique_scenes(names.get(normalized(label), label) for label in labels)
 
-    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None,
+    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
                  include_variants=False, needs_enrichment=False, record_ids=None):
+        if favorite is not None and type(favorite) is not bool:
+            raise ValueError("Invalid favorite filter")
         filters = []
         params = []
         if record_ids is not None:
@@ -587,6 +589,9 @@ class Store:
             if value is not None:
                 filters.append(f"{column} = ?")
                 params.append(value)
+        if favorite is not None:
+            filters.append("favorite = ?")
+            params.append(favorite)
         if language is not None:
             filters.append("(language = ? OR (? AND language LIKE ?))")
             params.extend((language, include_variants, language + "-%"))
@@ -602,12 +607,13 @@ class Store:
             filters.append("(note IS NULL AND (explanation IS NULL OR trim(explanation) = '' OR example_count(examples) < 2))")
         return filters, params
 
-    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, limit=10, offset=0,
+    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, limit=10, offset=0,
               include_variants=False, cursor=None, needs_enrichment=False):
         filters, params = self._filters(keyword=keyword, kind=kind, language=language,
                                         status=status, include_variants=include_variants,
-                                        needs_enrichment=needs_enrichment, scene=scene)
+                                        needs_enrichment=needs_enrichment, scene=scene, favorite=favorite)
         term = normalized(keyword or "")
+        scope = hashlib.sha256(encode([term, kind, language, status, scene, include_variants, needs_enrichment, favorite]).encode()).hexdigest()
         rank_sql = "0"
         rank_params = []
         if term:
@@ -619,16 +625,10 @@ class Store:
         cursor_params = []
         if cursor is not None:
             try:
-                values = json.loads(base64.urlsafe_b64decode(cursor).decode())
-                if term:
-                    rank, stamp, identifier, cursor_term = values
-                    if type(rank) is not int or rank not in range(4) or cursor_term != term:
-                        raise ValueError()
-                else:
-                    stamp, identifier = values
-                    rank = 0
+                rank, stamp, identifier, cursor_scope = json.loads(base64.urlsafe_b64decode(cursor).decode())
                 datetime.fromisoformat(stamp)
-                if type(identifier) is not int or identifier < 1 or offset:
+                if (cursor_scope != scope or type(rank) is not int or rank not in range(4)
+                        or type(identifier) is not int or identifier < 1 or offset):
                     raise ValueError()
             except (ValueError, TypeError, UnicodeError):
                 raise ValueError("Invalid query cursor") from None
@@ -650,9 +650,7 @@ class Store:
         next_cursor = None
         if more:
             last = records[-1]
-            position = [last["last_seen_at"], last["id"]]
-            if term:
-                position = [rows[limit - 1]["search_rank"], *position, term]
+            position = [rows[limit - 1]["search_rank"], last["last_seen_at"], last["id"], scope]
             next_cursor = base64.urlsafe_b64encode(encode(position).encode()).decode()
         return {"records": records, "has_more": more, "next_cursor": next_cursor}
 

@@ -97,7 +97,7 @@ function queryArguments(search, model) {
     if (!/^[+-]?\d+$/.test(values[key]) || !Number.isSafeInteger(Number(values[key]))) throw new APIError(422, "invalid_request");
     values[key] = Number(values[key]);
   }
-  for (const key of ["include_variants", "needs_enrichment", "include_upcoming"]) if (Object.hasOwn(values, key)) {
+  for (const key of ["include_variants", "needs_enrichment", "include_upcoming", "favorite"]) if (Object.hasOwn(values, key)) {
     if (!["true", "false", "1", "0"].includes(values[key])) throw new APIError(422, "invalid_request");
     values[key] = ["true", "1"].includes(values[key]);
   }

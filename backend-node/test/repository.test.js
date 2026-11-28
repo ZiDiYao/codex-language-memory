@@ -235,6 +235,53 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
     assert.deepEqual(cleared.tables, beforeClear.tables);
   });
 
+  test('favorite filters combine with learning filters and bind pagination cursors to their own scope', async () => {
+    const repository = repo('favorite-filter'), other = repo('favorite-filter-other');
+    const inputs = [
+      ['needle one', 'en', 'Kitchen', 'new', true],
+      ['needle two', 'en-ca', 'Kitchen', 'new', true],
+      ['needle three', 'en', 'Kitchen', 'mastered', true],
+      ['needle quatre', 'fr', 'Kitchen', 'new', true],
+      ['needle five', 'en', 'Kitchen', 'new', false],
+      ['needle six', 'en', 'Elsewhere', 'new', true],
+      ['unrelated seven', 'en', 'Kitchen', 'new', true],
+      ['needle eight', 'en', 'Kitchen', 'new', true],
+      ['needle nine', 'en', 'Kitchen', 'new', false],
+    ];
+    const ids = [];
+    for (const [title, language, scene, status, favorite] of inputs) {
+      const id = await save(repository, { title, language, scenes: [scene] });
+      await repository.update(id, { status, favorite }); ids.push(id);
+    }
+    const otherId = await save(other, { title: 'needle other', scenes: ['Kitchen'] });
+    await other.update(otherId, { favorite: true });
+    assert.equal((await repository.query({ favorite: true })).records.length, 7);
+    assert.deepEqual(new Set((await repository.query({ favorite: false })).records.map(record => record.id)), new Set([ids[4], ids[8]]));
+    assert.equal((await repository.query({ favorite: null })).records.length, 9);
+    assert.equal((await repository.query()).records.length, 9);
+    const filters = { favorite: true, language: 'en', include_variants: true, kind: 'word',
+      scene: 'Kitchen', status: 'new', keyword: 'needle', limit: 1 };
+    const found = []; let cursor = null;
+    do {
+      const page = await repository.query({ ...filters, cursor });
+      assert.ok(page.records.every(record => record.favorite === true && record.status === 'new'));
+      found.push(...page.records.map(record => record.id)); cursor = page.next_cursor;
+    } while (cursor);
+    assert.equal(found.length, 3); assert.deepEqual(new Set(found), new Set([ids[0], ids[1], ids[7]]));
+    assert.deepEqual((await repository.query({ ...filters, status: 'mastered' })).records.map(record => record.id), [ids[2]]);
+    const starred = await repository.query({ favorite: true, limit: 1 });
+    for (const favorite of [false, null])
+      await assert.rejects(repository.query({ favorite, limit: 1, cursor: starred.next_cursor }), /invalid_request/);
+    await assert.rejects(repository.query({ limit: 1, cursor: starred.next_cursor }), /invalid_request/);
+    const unstarred = await repository.query({ favorite: false, limit: 1 });
+    await assert.rejects(repository.query({ favorite: true, limit: 1, cursor: unstarred.next_cursor }), /invalid_request/);
+    const all = await repository.query({ favorite: null, limit: 1 });
+    assert.equal((await repository.query({ limit: 1, cursor: all.next_cursor })).records.length, 1,
+      'omitted and null favorites share the unfiltered cursor scope');
+    await assert.rejects(repository.query({ favorite: true, limit: 1, cursor: all.next_cursor }), /invalid_request/);
+    await assert.rejects(repository.query({ favorite: 'true' }), /invalid_request/);
+  });
+
   test('concurrent saves and reviews commit once while mastery remains user controlled', async () => {
     const repository = repo('concurrency');
     const saves = await Promise.all(Array.from({ length: 6 }, () => repository.save('concurrent-save', [point])));

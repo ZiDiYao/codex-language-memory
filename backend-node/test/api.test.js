@@ -49,7 +49,8 @@ function isolatedStorage() {
       },
       async query(filters) {
         const records = [...state.records.values()].filter((record) => (!filters.kind || record.kind === filters.kind) &&
-          (!filters.scene || record.scenes.includes(filters.scene)) && (!filters.language || record.language === filters.language));
+          (!filters.scene || record.scenes.includes(filters.scene)) && (!filters.language || record.language === filters.language)
+          && (filters.favorite == null || record.favorite === filters.favorite));
         return { records: structuredClone(records), has_more: false, next_cursor: null };
       },
       async get_point(id) { return state.records.has(id) ? { status: "found", record: structuredClone(state.records.get(id)) } : { status: "not_found" }; },
@@ -380,6 +381,32 @@ test('REST favorite patch accepts booleans, preserves counts and rejects another
   assert.equal((await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: original.revision } })).status, 409);
   const cleared = await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: updated.body.record.revision } });
   assert.equal(cleared.body.record.favorite, false);
+});
+
+test('REST and MCP query favorites independently from mastery with strict boolean filters', async t => {
+  const { call, rpc } = await fixture(t);
+  const first = await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-query-one', items: [point] } });
+  const id = first.body.results[0].id;
+  await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-query-two', items: [{ ...point, title: 'wipe' }] } });
+  await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: true } } });
+  for (const favorite of ['true', '1']) {
+    const found = await call(`/v1/points?favorite=${favorite}`);
+    assert.equal(found.status, 200); assert.deepEqual(found.body.records.map(record => record.id), [id]);
+  }
+  for (const favorite of ['false', '0']) {
+    const found = await call(`/v1/points?favorite=${favorite}`);
+    assert.equal(found.status, 200); assert.equal(found.body.records.length, 1);
+    assert.equal(found.body.records[0].favorite, false);
+  }
+  assert.deepEqual((await call('/v1/points?favorite=true', { subject: 'bob' })).body.records, []);
+  for (const query of ['favorite=null', 'favorite=saved', 'favorite=', 'favorite=true&favorite=false', 'status=saved'])
+    assert.equal((await call(`/v1/points?${query}`)).status, 422);
+  for (const [favorite, count] of [[true, 1], [false, 1], [null, 2]]) {
+    const found = await rpc('tools/call', { name: 'find_points', arguments: { favorite } });
+    assert.equal(found.body.result.structuredContent.records.length, count);
+  }
+  const tools = await rpc();
+  assert.ok(tools.body.result.tools.find(tool => tool.name === 'find_points').inputSchema.properties.favorite);
 });
 
 test("fresh stateless MCP requests initialize/list/call and concurrent users never share tool responses", async (t) => {

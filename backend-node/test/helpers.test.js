@@ -49,6 +49,12 @@ test('strict schemas preserve Python defaults and patch omission semantics', () 
   ]) assert.throws(() => validatePoint(invalid), /invalid_request/u);
   assert.throws(() => validateQuery({ user_id: 'another-user' }), /invalid_request/u);
   assert.throws(() => validateQuery({ limit: true }), /invalid_request/u);
+  assert.equal(validateQuery({}).favorite, null);
+  assert.equal(validateQuery({ favorite: null }).favorite, null);
+  for (const favorite of [true, false]) assert.equal(validateQuery({ favorite }).favorite, favorite);
+  for (const favorite of ['true', 'false', 0, 1])
+    assert.throws(() => validateQuery({ favorite }), /invalid_request/u);
+  assert.throws(() => validateQuery({ status: 'saved' }), /invalid_request/u);
   assert.throws(() => validateReview({ result: 'partial', effort: 'hard' }), /invalid_request/u);
   // Capture validation leaves per-item failures to the repository.
   assert.equal(validateCapture({ request_id: 'capture-raw-batch', items: [{ title: '\u0000' }, point] }).items.length, 2);

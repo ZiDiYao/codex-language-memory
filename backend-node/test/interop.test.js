@@ -111,6 +111,16 @@ test('Node and Python share identities, receipts, revisions, scenes, senses and 
   assert.equal(python('review', [], { include_upcoming: true }).records[0].memory.rated_reviews, 2);
   assert.equal(Number((await pool.query('SELECT count(*) FROM lm_review_events')).rows[0].count), 2);
 
+  const avenue = (await repository.save('interop-favorite-avenue', [{ ...point, title: 'avenue' }])).results[0].id;
+  const boulevard = (await repository.save('interop-favorite-boulevard', [{ ...point, title: 'boulevard' }])).results[0].id;
+  for (const pointId of [id, avenue, boulevard]) await repository.update(pointId, { favorite: true });
+  const firstFavorite = await repository.query({ favorite: true, limit: 1 });
+  const secondFavorite = python('query', [], { favorite: true, limit: 1, cursor: firstFavorite.next_cursor });
+  const thirdFavorite = await repository.query({ favorite: true, limit: 1, cursor: secondFavorite.next_cursor });
+  assert.deepEqual(new Set([...firstFavorite.records, ...secondFavorite.records, ...thirdFavorite.records].map(record => record.id)),
+    new Set([id, avenue, boulevard]), 'Node and Python can continue each other\'s favorite-scoped cursors');
+  assert.equal(thirdFavorite.next_cursor, null);
+
   assert.equal((await repository.settings({ explanation_language: 'zh' })).explanation_language, 'zh');
   assert.equal(python('settings').explanation_language, 'zh');
   python('settings', [{ enabled: false }]);

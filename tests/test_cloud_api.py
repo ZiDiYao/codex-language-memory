@@ -177,6 +177,24 @@ class CloudAPITests(unittest.TestCase):
         self.client.patch("/v1/settings", headers=self.headers(), json={"enabled": False})
         self.assertTrue(self.client.get("/v1/settings", headers=self.headers("bob")).json()["enabled"])
 
+    def test_saved_filter_selects_favorites_without_becoming_a_mastery_status(self):
+        identifier = self.capture(request_id="saved-filter-first").json()["results"][0]["id"]
+        other = self.capture(request_id="saved-filter-other", point=dict(POINT, title="other fixture")).json()["results"][0]["id"]
+        response = self.client.patch(f"/v1/points/{identifier}", headers=self.headers(),
+                                     json={"patch": {"favorite": True, "status": "mastered"}})
+        self.assertEqual(response.status_code, 200)
+        for value in ("true", "1"):
+            saved = self.client.get("/v1/points", headers=self.headers(), params={"favorite": value})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual([r["id"] for r in saved.json()["records"]], [identifier])
+            self.assertEqual(saved.json()["records"][0]["status"], "mastered")
+        unsaved = self.client.get("/v1/points", headers=self.headers(), params={"favorite": "false"})
+        self.assertEqual([r["id"] for r in unsaved.json()["records"]], [other])
+        self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params={"favorite": "saved"}).status_code, 422)
+        self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params={"status": "saved"}).status_code, 422)
+        result = self.rpc(method="tools/call", params={"name": "find_points", "arguments": {"favorite": "true"}})
+        self.assertTrue(result.json()["result"]["isError"])
+
     def test_scenes_type_filters_reviews_and_no_client_selected_tenant(self):
         point_id = self.capture().json()["results"][0]["id"]
         scenes = self.client.get("/v1/scenes", headers=self.headers()).json()["scenes"]

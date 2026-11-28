@@ -365,6 +365,10 @@ export class Repository {
     const add = (value) => { values.push(value); return `$${values.length}`; };
     validateDatabaseText(input);
     for (const column of ['kind', 'status']) if (input[column] != null) clauses.push(`p.${column}=${add(input[column])}`);
+    if (input.favorite != null) {
+      if (typeof input.favorite !== 'boolean') throw new ValidationError();
+      clauses.push(`p.favorite=${add(input.favorite)}`);
+    }
     if (input.language != null) {
       const language = input.language.toLowerCase();
       clauses.push(input.include_variants
@@ -378,9 +382,9 @@ export class Repository {
   }
 
   async query(input = {}) {
-    const scopeInput = { keyword: null, kind: null, language: null, status: null, scene: null,
+    const scopeInput = { keyword: null, kind: null, language: null, status: null, scene: null, favorite: null,
       limit: 10, offset: 0, include_variants: false, cursor: null, needs_enrichment: false, ...input };
-    const { keyword, kind, language, status, scene, offset, cursor, include_variants, needs_enrichment } = scopeInput;
+    const { keyword, kind, language, status, scene, favorite = null, offset, cursor, include_variants, needs_enrichment } = scopeInput;
     const limit = limitValue(scopeInput.limit);
     if (!Number.isInteger(offset) || offset < 0) throw new ValidationError();
     const { clauses, values, add } = this.filters(scopeInput);
@@ -388,7 +392,7 @@ export class Repository {
     const termSlot = term ? add(term) : null;
     const rank = term ? `CASE WHEN p.title_key=${termSlot} THEN 0 WHEN starts_with(p.title_key,${termSlot}) THEN 1
       WHEN strpos(p.title_key,${termSlot})>0 THEN 2 ELSE 3 END` : '0';
-    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment]);
+    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment, favorite]);
     const outer = [];
     if (cursor != null) {
       try {

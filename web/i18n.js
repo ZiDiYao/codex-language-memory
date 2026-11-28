@@ -1196,3 +1196,6 @@ const favoriteMessages = {
   es: { addFavorite: "Añadir a favoritos", removeFavorite: "Quitar de favoritos", savedOnce: "Guardado {count} vez", savedTimes: "Guardado {count} veces", favoriteSaveFailed: "No se pudo confirmar el favorito. Se muestra la última selección guardada. Inténtalo de nuevo." },
 };
 for (const [locale, values] of Object.entries(favoriteMessages)) Object.assign(messages[locale], values);
+
+const savedFilterMessages = { en: "Saved", zh: "已收藏", ja: "お気に入り", ko: "즐겨찾기", fr: "Favoris", es: "Guardados" };
+for (const [locale, value] of Object.entries(savedFilterMessages)) messages[locale].savedFilter = value;

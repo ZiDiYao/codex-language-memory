@@ -249,9 +249,9 @@ class RoutingStore:
             "capture_and_context", {"request_id": request_id, "items": items, "source": source}, epoch=epoch),
             metadata=True, migrate=source != "automatic")
 
-    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, limit=10, offset=0,
+    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, limit=10, offset=0,
               include_variants=False, cursor=None, needs_enrichment=False):
-        filters = dict(keyword=keyword, kind=kind, language=language, status=status, scene=scene, limit=limit,
+        filters = dict(keyword=keyword, kind=kind, language=language, status=status, scene=scene, favorite=favorite, limit=limit,
                        offset=offset, include_variants=include_variants, cursor=cursor, needs_enrichment=needs_enrichment)
         return self._dispatch("query", keywords=filters, cloud=lambda epoch: self._tool("find_points", filters, epoch=epoch))
 

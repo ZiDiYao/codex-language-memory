@@ -1,4 +1,17 @@
-/** Keep each language history separate and omit empty groups. */
+/** Saved is a favorite filter, independent of the learner's mastery state. */
+export function statusFilters(selection) {
+  if (selection === "saved") return { favorite: true };
+  return ["new", "mastered"].includes(selection) ? { status: selection } : {};
+}
+
+export function statusSelection(filters) {
+  return filters.favorite === true ? "saved" : filters.status || "";
+}
+
+export function matchesStatus(record, selection) {
+  return selection === "saved" ? record.favorite === true : !selection || record.status === selection;
+}
+
 export function languageSelection(counts, current = "") {
   const languages = Object.keys(counts).filter((code) => counts[code] > 0).sort();
   return {

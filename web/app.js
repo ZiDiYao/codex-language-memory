@@ -5,7 +5,7 @@ import { enter, enterResults, reveal, conceal, openDialog, closeDialog, disclosu
 import { EntryEditor } from "./entry-editor.js";
 import { savedCount } from "./entry-metadata.js";
 import { RecordFeed } from "./record-feed.js";
-import { languageSelection, enrichmentSummary } from "./history-model.js";
+import { languageSelection, enrichmentSummary, statusFilters, statusSelection, matchesStatus } from "./history-model.js";
 import { sceneSelection, sceneLabel } from "./scene-model.js";
 import { ExportDialog } from "./export-dialog.js";
 import { request, saveDownload, capabilities, openExternal, setAccountEpoch } from "./transport.js";
@@ -178,10 +178,10 @@ const scenePicker = new Picker($("#scene"), {
   label: "Scene",
   onChange: (value) => changeFilter("scene", value),
 });
-const statusPicker = !runtime ? new Picker($("#status"), {
+const statusPicker = new Picker($("#status"), {
   label: "Learning status",
   onChange: (value) => changeFilter("status", value),
-}) : null;
+});
 $("#status").hidden = !statusPicker;
 $(".history-selectors").classList.toggle("has-status-filter", !!statusPicker);
 const localePicker = new Picker($("#ui-language"), {
@@ -257,7 +257,7 @@ function renderScenes() {
 function renderStatus() {
   if (!statusPicker) return;
   statusPicker.setLabel(t("status"));
-  statusPicker.setOptions([["", "allStatuses"], ["new", "new"], ["mastered", "mastered"]]
+  statusPicker.setOptions([["", "allStatuses"], ["new", "new"], ["mastered", "mastered"], ["saved", "savedFilter"]]
     .map(([value, key]) => ({ value, label: t(key) })));
   statusPicker.setValue(selectedStatus);
 }
@@ -442,13 +442,12 @@ function showError(error) {
   notice(errorKey(error), true);
 }
 function filters() {
-  const result = { include_variants: true };
+  const result = { include_variants: true, ...statusFilters(selectedStatus) };
   for (const [key, value] of Object.entries({
     keyword: $("#search").value.trim(),
     language: selectedLanguage,
     kind: selectedKind,
     scene: selectedScene,
-    status: selectedStatus,
   })) {
     if (value) result[key] = value;
   }
@@ -569,9 +568,10 @@ function card(record, expanded = false) {
     event.stopPropagation();
     if (!editor.active()) return;
     const selection = ++favoriteSelection;
-    void editor.setFavorite(!editor.visibleRecord.favorite).then((saved) => {
+    void editor.setFavorite(!editor.visibleRecord.favorite).then(async (saved) => {
       if (selection !== favoriteSelection || !details.isConnected || !editor.active()) return;
       if (!saved) notice("favoriteSaveFailed", true);
+      else if (!matchesStatus(editor.record, selectedStatus)) await loadRecords(true, true);
     });
   });
   let statusSelection = 0;
@@ -584,7 +584,7 @@ function card(record, expanded = false) {
       if (!saved) {
         if (editor.error === "editConflict" || editor.invalidSceneDraft) details.open = true;
         notice("statusSaveFailed", true);
-      } else if (selectedStatus && editor.record.status !== selectedStatus) await loadRecords(true, true);
+      } else if (!matchesStatus(editor.record, selectedStatus)) await loadRecords(true, true);
     });
   }));
   editors.set(record.id, editor);
@@ -640,7 +640,7 @@ async function restoreHistoryPosition(plan) {
     selectedLanguage = plan.filters.language ?? "";
     selectedKind = plan.filters.kind ?? "";
     selectedScene = plan.filters.scene ?? "";
-    selectedStatus = plan.filters.status ?? "";
+    selectedStatus = statusSelection(plan.filters);
     $("#search").value = plan.filters.keyword ?? "";
     renderSearchClear();
     renderCatalog(); renderKinds(); renderStatus();

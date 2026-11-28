@@ -167,7 +167,7 @@ class DesktopRoutingTests(unittest.TestCase):
         original_items = copy.deepcopy([POINT])
         routed.save("cloud-save-once", original_items, "explicit")
         self.assertEqual(original_items, [POINT])
-        self.assertEqual(routed.query(keyword="rinse", language="en", kind="word", scene="Kitchen", status="new",
+        self.assertEqual(routed.query(keyword="rinse", language="en", kind="word", scene="Kitchen", status="new", favorite=True,
                                       limit=2, offset=4, include_variants=True, needs_enrichment=True)["records"][0]["id"], 900)
         routed.scenes(language="en", kind="word", include_variants=True)
         self.assertEqual(routed.languages()["languages"], ["fr"])
@@ -183,7 +183,7 @@ class DesktopRoutingTests(unittest.TestCase):
         self.assertEqual(calls["update_settings"], {"patch": {"explanation_language": None}})
         self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": [], "favorite": True}, "expected_revision": revision})
         self.assertEqual(calls["save_points"], {"request_id": "cloud-save-once", "items": [POINT], "source": "explicit"})
-        self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen",
+        self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen", favorite=True,
             limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True))
         self.assertEqual(calls["record_review"]["review"], {"result": "correct", "assisted": True, "effort": "standard", "prompt": None, "answer": "wash"})
         self.assertEqual(account.expected_epochs, [1] * 12)

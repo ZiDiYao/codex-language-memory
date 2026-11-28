@@ -36,6 +36,7 @@ class Query(StrictModel):
     scene: SceneName | None = None
     language: Language | None = None
     status: Status | None = None
+    favorite: bool | None = None
     limit: Limit = 20
     offset: Annotated[int, Field(ge=0)] = 0
     include_variants: bool = False
@@ -107,7 +108,7 @@ def query_arguments(request: Request, model):
                 values[name] = int(values[name])
             except ValueError:
                 raise APIError(422, "invalid_request") from None
-    for name in ("include_variants", "needs_enrichment", "include_upcoming"):
+    for name in ("include_variants", "needs_enrichment", "include_upcoming", "favorite"):
         if name in values:
             if values[name] not in ("true", "false", "1", "0"):
                 raise APIError(422, "invalid_request")

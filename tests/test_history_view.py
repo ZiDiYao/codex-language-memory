@@ -66,6 +66,21 @@ class LocalHistoryViewTests(unittest.TestCase):
         self.store.delete(second)
         self.assertEqual(self.store.versions()["latest_point_id"], first)
 
+    def test_favorite_filter_persists_as_a_boolean_without_a_mastery_status(self):
+        before = self.store.versions()
+        self.call("history/view/write", {**payload("saved"), "filters": {"language": "en", "favorite": True}})
+        restored = Store(self.path).history_view_read()
+        self.assertIs(restored["filters"]["favorite"], True)
+        self.assertIsNone(restored["filters"]["status"])
+        self.assertEqual(self.store.versions(), before)
+        for invalid in ("true", 1, "saved"):
+            with self.assertRaises(ValidationError):
+                self.call("history/view/write", {**payload(), "filters": {"favorite": invalid}})
+            with self.assertRaises(ValidationError):
+                self.call("points/query", {"favorite": invalid})
+        with self.assertRaises(ValidationError):
+            self.call("points/query", {"status": "saved"})
+
     def test_filters_and_positions_are_strict_and_bounded(self):
         for invalid in (payload(anchor_id=True), payload(anchor_id=-1), payload(loaded_count=0),
                         payload(loaded_count=2001), payload(scroll_y=-1), payload(scroll_y=float("inf")),

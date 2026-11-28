@@ -54,7 +54,7 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
     "two distinct examples and contextual scenes. A point can belong to several scenes. Reuse existing scene names. " +
     "Retry uncertain results with the same request_id and exact items; never fabricate encounters.", schemas.capture,
   ({ request_id, items, source }) => call("save", request_id, items, source), write);
-  tool("find_points", "Search this learner's current notes, combining language, scene and type filters. Follow next_cursor.",
+  tool("find_points", "Search this learner's current notes, combining language, scene, type, mastery status and favorite filters. Follow next_cursor within the same filter scope.",
     schemas.query.extend({ limit: z.number().int().min(1).max(50).default(10) }), (filters) => call("query", filters));
   tool("list_scenes", "List this learner's scene names and counts, optionally restricted by language or type.",
     schemas.sceneQuery, (filters) => call("scenes", filters));

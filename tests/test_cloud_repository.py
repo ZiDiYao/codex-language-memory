@@ -100,6 +100,37 @@ class CloudRepositoryTests(unittest.TestCase):
         self.assertEqual(captured_again["encounter_count"], before["encounter_count"] + 1)
         self.assertEqual(captured_again["status"], "mastered")
 
+    def test_favorite_filters_combine_with_mastery_and_isolate_cursors(self):
+        identifiers = []
+        for index, title in enumerate(("saved new", "saved mastered", "plain new", "saved regional")):
+            identifier = self.save(request_id=f"saved-filter-{index}", title=title,
+                                   language="en-us" if index == 3 else "en", scenes=["Work"])
+            identifiers.append(identifier)
+            self.repo.update(identifier, Patch(favorite=index != 2, status="mastered" if index == 1 else "new"))
+        before = self.repo.versions()
+        self.assertEqual({r["id"] for r in self.repo.query(favorite=True)["records"]}, {identifiers[0], identifiers[1], identifiers[3]})
+        self.assertEqual([r["id"] for r in self.repo.query(favorite=False)["records"]], [identifiers[2]])
+        self.assertEqual(len(self.repo.query(favorite=None)["records"]), 4)
+        self.assertEqual([r["id"] for r in self.repo.query(favorite=True, status="mastered")["records"]], [identifiers[1]])
+        self.assertEqual({r["id"] for r in self.repo.query(favorite=True, language="en", kind="word", scene="Work")["records"]}, set(identifiers[:2]))
+        self.assertEqual(self.other.query(favorite=True)["records"], [])
+        first = self.repo.query(favorite=True, limit=1)
+        seen, page = [], first
+        while True:
+            seen.extend(r["id"] for r in page["records"])
+            if not page["next_cursor"]:
+                break
+            page = self.repo.query(favorite=True, limit=1, cursor=page["next_cursor"])
+        self.assertEqual(set(seen), {identifiers[0], identifiers[1], identifiers[3]})
+        for favorite in (False, None):
+            with self.assertRaises(ValueError):
+                self.repo.query(favorite=favorite, cursor=first["next_cursor"])
+        for invalid in (1, 0, "true", []):
+            with self.assertRaises(ValueError):
+                self.repo.query(favorite=invalid)
+        self.assertEqual(self.repo.versions(), before)
+        self.assertTrue(all(r["encounter_count"] == 1 for r in self.repo.query()["records"]))
+
     def test_principal_isolation_covers_every_read_write_and_receipt(self):
         identifier = self.save(request_id="same-request")
         self.assertEqual(self.other.query()["records"], [])

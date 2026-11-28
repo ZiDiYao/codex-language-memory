@@ -57,6 +57,36 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.query(keyword="mi", language="ja")["records"]), 0)
         self.assertEqual(self.store.query()["records"][0]["title"], "approach")
 
+    def test_favorite_filters_are_independent_of_mastery_and_scope_pagination(self):
+        identifiers = []
+        for index, title in enumerate(("saved new", "saved mastered", "plain new", "saved regional")):
+            identifier = self.store.save(f"saved-filter-{index}", [dict(APPROACH, title=title,
+                language="en-us" if index == 3 else "en", scenes=["Work"])])["results"][0]["id"]
+            identifiers.append(identifier)
+            self.store.update(identifier, Patch(favorite=index != 2, status="mastered" if index == 1 else "new"))
+        before = self.store.versions()
+        self.assertEqual({r["id"] for r in self.store.query(favorite=True)["records"]}, {identifiers[0], identifiers[1], identifiers[3]})
+        self.assertEqual([r["id"] for r in self.store.query(favorite=False)["records"]], [identifiers[2]])
+        self.assertEqual(len(self.store.query(favorite=None)["records"]), 4)
+        self.assertEqual([r["id"] for r in self.store.query(favorite=True, status="mastered")["records"]], [identifiers[1]])
+        self.assertEqual({r["id"] for r in self.store.query(favorite=True, language="en", kind="word", scene="Work")["records"]}, set(identifiers[:2]))
+        first = self.store.query(favorite=True, limit=1)
+        seen, page = [], first
+        while True:
+            seen.extend(r["id"] for r in page["records"])
+            if not page["next_cursor"]:
+                break
+            page = self.store.query(favorite=True, limit=1, cursor=page["next_cursor"])
+        self.assertEqual(set(seen), {identifiers[0], identifiers[1], identifiers[3]})
+        for favorite in (False, None):
+            with self.assertRaises(ValueError):
+                self.store.query(favorite=favorite, cursor=first["next_cursor"])
+        for invalid in (1, 0, "true", []):
+            with self.assertRaises(ValueError):
+                self.store.query(favorite=invalid)
+        self.assertEqual(self.store.versions(), before)
+        self.assertTrue(all(r["encounter_count"] == 1 for r in self.store.query()["records"]))
+
     def test_pause_is_persistent_and_blocks_only_new_saves(self):
         self.assertEqual(self.store.recording(), {"enabled": True})
         self.store.recording(False)

@@ -24,6 +24,7 @@ class HistoryFilters(StrictModel):
     scene: SceneName | None = None
     language: Language | None = None
     status: Status | None = None
+    favorite: bool | None = None
     include_variants: bool = False
     needs_enrichment: bool = False
 

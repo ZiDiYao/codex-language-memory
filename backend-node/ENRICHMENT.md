@@ -82,6 +82,11 @@ Favorites use the existing point patch/update endpoint with a boolean `favorite`
 field and `expected_revision`. They change the record revision and content feed,
 without changing encounter counts/times, mastery, review evidence or FSRS state.
 Repeated captures and background enrichment preserve the learner's choice.
+Point queries and MCP `find_points` accept an optional `favorite` filter: true
+selects starred records, false selects unstarred records, and null/omission keeps
+both. It combines with language, scene, type, keyword and mastery status. Saved
+is a UI choice mapped to `favorite=true`, not a new mastery status; reset the
+pagination cursor when changing this filter.
 
 Set these **on the backend service only**, in its secret/environment settings:
 

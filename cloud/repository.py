@@ -274,12 +274,16 @@ class Repository:
             session.add(SaveRequest(tenant_id=self.tenant_id, request_id=request_id, fingerprint=digest, results=results))
             return {"status": "processed", "replayed": False, "results": results}
 
-    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, include_variants=False):
+    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, include_variants=False):
+        if favorite is not None and type(favorite) is not bool:
+            raise ValueError("Invalid favorite filter")
         validate_database_text([keyword, kind, language, status, scene])
         filters = [Point.tenant_id == self.tenant_id]
         for column, value in ((Point.kind, kind), (Point.status, status)):
             if value is not None:
                 filters.append(column == value)
+        if favorite is not None:
+            filters.append(Point.favorite == favorite)
         if language is not None:
             language = language.lower()
             filters.append(or_(Point.language == language, Point.language.startswith(language + "-", autoescape=True))
@@ -292,17 +296,17 @@ class Repository:
                 PointScene.scene_key == normalized(scene))))
         return filters
 
-    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None,
+    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
               limit=10, offset=0, include_variants=False, cursor=None, needs_enrichment=False):
         TypeAdapter(Limit).validate_python(limit, strict=True)
         if type(offset) is not int or offset < 0:
             raise ValueError("Invalid query offset")
         filters = self._filters(keyword=keyword, kind=kind, language=language, status=status, scene=scene,
-                                include_variants=include_variants)
+                                include_variants=include_variants, favorite=favorite)
         term = normalized(keyword or "")
         rank = case((Point.title_key == term, 0), (Point.title_key.startswith(term, autoescape=True), 1),
                     (Point.title_key.contains(term, autoescape=True), 2), else_=3) if term else 0
-        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment])
+        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment, favorite])
         rank_column = rank if term else case((Point.id > 0, 0), else_=0)
         if cursor is not None:
             try:

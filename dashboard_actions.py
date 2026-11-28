@@ -20,6 +20,7 @@ class Query(StrictModel):
     scene: SceneName | None = None
     language: Language | None = None
     status: Status | None = None
+    favorite: bool | None = None
     limit: Annotated[int, Field(ge=1)] = 20
     offset: Annotated[int, Field(ge=0)] = 0
     include_variants: bool = False

@@ -230,6 +230,22 @@ class DesktopProtocolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.call("capture_and_context", {"request_id": "changed-during-write", "items": [
                 {"kind": "word", "language": "en", "title": "celery"}]})
 
+    async def test_saved_filter_is_strict_and_forwarded_separately_from_mastery(self):
+        for favorite in (True, False, None):
+            await self.call("find_points", {"favorite": favorite})
+            name, arguments, epoch = self.account.calls[-1]
+            self.assertEqual(name, "find_points")
+            self.assertIs(arguments["favorite"], favorite)
+            self.assertIsNone(arguments["status"])
+            self.assertEqual(epoch, 7)
+        before = len(self.account.calls)
+        for invalid in (1, "true", "saved"):
+            with self.assertRaises(ToolError):
+                await self.call("find_points", {"favorite": invalid})
+        with self.assertRaises(ToolError):
+            await self.call("find_points", {"status": "saved"})
+        self.assertEqual(len(self.account.calls), before)
+
     async def test_conversation_and_page_read_and_edit_the_same_cloud_record(self):
         self.assertEqual((await self.call("get_settings"))["_connection"]["epoch"], 7)
         await self.call("update_point", {"record_id": 900, "patch": {"note": "Edited in conversation"}, "expected_connection_epoch": 7})

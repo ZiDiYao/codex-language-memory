@@ -1,11 +1,11 @@
-const filterFields = new Set(["keyword", "kind", "scene", "language", "status", "include_variants", "needs_enrichment"]);
+const filterFields = new Set(["keyword", "kind", "scene", "language", "status", "favorite", "include_variants", "needs_enrichment"]);
 const integer = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
 export function historyFilterKey(filters) {
   if (!filters || typeof filters !== "object" || Array.isArray(filters) || Object.keys(filters).some((key) => !filterFields.has(key))) return null;
   for (const [key, value] of Object.entries(filters)) {
-    if (["include_variants", "needs_enrichment"].includes(key) ? typeof value !== "boolean" : typeof value !== "string") return null;
+    if (["include_variants", "needs_enrichment", "favorite"].includes(key) ? typeof value !== "boolean" : typeof value !== "string") return null;
   }
   const key = JSON.stringify(filters);
   return key.length <= 1500 ? key : null;
