@@ -59,6 +59,7 @@ const patch = z.object({
   explanation: optional(text), examples: optional(z.array(patchExample).max(5)), scenes: optional(scenes),
   note: optional(string({ min: 0, max: 30000, trim: false })), title: optional(title),
   sense_key: optional(senseKey), status: optional(status), review_result: optional(reviewResult),
+  favorite: z.boolean().optional(),
 }).strict();
 const review = z.object({ result: reviewResult, assisted: z.boolean().default(false),
   effort: z.enum(['standard', 'hard', 'easy']).default('standard'),

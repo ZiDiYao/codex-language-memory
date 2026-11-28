@@ -87,7 +87,9 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
   test('raw SQLite shapes, null/empty notes, scenes, senses, FSRS and archived study data survive without new encounters', async () => {
     const repository = repo('raw-fidelity');
     await repo('sequence-offset').save('sequence-offset-save', [captured]);
-    const source = clone(snapshot), before = JSON.stringify(source);
+    const source = clone(snapshot);
+    source.tables.knowledge[0].favorite = 1;
+    const before = JSON.stringify(source);
     const first = await repository.import_desktop(source);
     assert.equal(JSON.stringify(source), before, 'validation must not change the archived raw TEXT JSON');
     assert.equal(first.status, 'imported');
@@ -99,6 +101,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     const live = (await repository.query({ include_variants: true })).records;
     for (const raw of source.tables.knowledge) {
       const point = live.find(item => item.id === first.point_id_map[raw.id]);
+      assert.equal(point.favorite, Boolean(raw.favorite));
       assert.equal(point.encounter_count, raw.encounter_count);
       assert.equal(point.repeat_priority, raw.repeat_priority);
       assert.equal(point.note_is_custom, raw.note !== null);
@@ -134,7 +137,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
   test('cloud edits, manual scenes, settings and memory win collisions; original local metadata stays archived', async () => {
     const repository = repo('collision');
     const id = (await repository.save('collision-capture', [captured])).results[0].id;
-    await repository.update(id, { note: 'Existing cloud edit', scenes: ['Cloud scene'], status: 'mastered' });
+    await repository.update(id, { note: 'Existing cloud edit', scenes: ['Cloud scene'], status: 'mastered', favorite: true });
     await repository.settings({ first_language: 'ja' });
     await repository.record_review(id, 'collision-review', { result: 'correct', answer: 'Cloud answer' });
     const card = (await pool.query('SELECT card FROM lm_memory_states WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].card;
@@ -142,6 +145,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     const result = await repository.import_desktop(source);
     const current = (await repository.get_point(id)).record;
     assert.equal(current.note, 'Existing cloud edit'); assert.deepEqual(current.scenes, ['Cloud scene']); assert.equal(current.status, 'mastered');
+    assert.equal(current.favorite, true, 'an existing cloud favorite survives imported local defaults');
     assert.equal((await repository.settings()).first_language, 'ja');
     assert.equal(result.counts.settings_imported, 0);
     assert.equal((await pool.query('SELECT card FROM lm_memory_states WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].card, card);
@@ -219,7 +223,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     assert.equal((await migrate(base)).status, 'migrated');
     assert.equal(await checkSchema(base), true);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');
-    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, '0001_remote_storage');
+    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, '0002_point_favorite');
     await base.query("UPDATE lm_node_migrations SET revision='unknown_future'");
     await assert.rejects(migrate(base), /Unsupported Node extension/);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');

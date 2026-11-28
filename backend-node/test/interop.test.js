@@ -44,9 +44,10 @@ async function isolatedSchema(t) {
 
 test('Shared base migration matches Python; Node extensions preserve Python CRUD compatibility', { skip: !enabled }, async t => {
   const first = await isolatedSchema(t);
-  // Alembic owns only the shared base tables. Its exact-metadata check runs
-  // before applying the independently versioned, additive Node extension.
+  // Check shared metadata before Node adds its independently versioned tables.
+  // Python first brings the shared Node-created base up to the favorite head.
   assert.equal((await migrate(first.pool, { baseOnly: true })).status, 'migrated');
+  assert.equal(first.python('migrate').status, 'ok');
   assert.equal(first.python('schema_check').status, 'ok');
   assert.equal((await migrate(first.pool)).status, 'migrated');
   assert.equal((await migrate(first.pool)).status, 'current');
@@ -80,6 +81,14 @@ test('Node and Python share identities, receipts, revisions, scenes, senses and 
   const nodeEdit = await repository.update(id, { scenes: [] }, changed.record.revision);
   assert.equal(nodeEdit.status, 'updated');
   assert.equal(python('get_point', [id]).record.revision, nodeEdit.record.revision);
+  const favorite = python('update', [id, { favorite: true }, nodeEdit.record.revision]);
+  assert.equal(favorite.record.favorite, true);
+  assert.equal((await repository.get_point(id)).record.revision, favorite.record.revision);
+  assert.equal((await repository.get_point(id)).record.encounter_count, 1);
+  const clearFavorite = await repository.update(id, { favorite: false }, favorite.record.revision);
+  assert.equal(clearFavorite.record.favorite, false);
+  assert.equal(python('get_point', [id]).record.favorite, false);
+  assert.equal(python('get_point', [id]).record.revision, clearFavorite.record.revision);
 
   const alternate = { ...point, title: 'STRASSE', sense_key: 'road', meaning: '道路' };
   const pySaved = python('save', ['interop-capture-python', [alternate]]);

@@ -21,7 +21,7 @@ const idValue = (value) => {
 const pointColumns = ['identity_key', 'kind', 'language', 'title', 'title_key', 'sense_key',
   'meaning', 'context', 'corrected_sentence', 'explanation', 'examples', 'additional_senses',
   'note', 'search_text', 'scenes_custom', 'created_at', 'last_seen_at', 'encounter_count',
-  'repeat_priority', 'status', 'last_reviewed_at', 'last_review_result'];
+  'repeat_priority', 'status', 'last_reviewed_at', 'last_review_result', 'favorite'];
 const jsonColumns = new Set(['examples', 'additional_senses']);
 const compactExamples = (examples) => examples.map((example) => Object.fromEntries(
   Object.entries(example).filter(([, value]) => value != null)));
@@ -156,11 +156,13 @@ export class Repository {
   }
 
   async persistPoint(client, point, insert = false) {
-    const values = [this.tenantId, ...pointColumns.map((key) => jsonColumns.has(key) ? json(point[key]) : point[key])];
-    const slots = pointColumns.map((key, index) => `$${index + 2}${jsonColumns.has(key) ? '::jsonb' : ''}`);
+    // Omitted favorites use the DB default; legacy rows may predate the column.
+    const columns = pointColumns.filter(key => key !== 'favorite' || Object.hasOwn(point, key));
+    const values = [this.tenantId, ...columns.map((key) => jsonColumns.has(key) ? json(point[key]) : point[key])];
+    const slots = columns.map((key, index) => `$${index + 2}${jsonColumns.has(key) ? '::jsonb' : ''}`);
     const statement = insert
-      ? `INSERT INTO lm_points(tenant_id,${pointColumns.join(',')}) VALUES($1,${slots.join(',')}) RETURNING *`
-      : `UPDATE lm_points SET ${pointColumns.map((key, index) => `${key}=${slots[index]}`).join(',')}
+      ? `INSERT INTO lm_points(tenant_id,${columns.join(',')}) VALUES($1,${slots.join(',')}) RETURNING *`
+      : `UPDATE lm_points SET ${columns.map((key, index) => `${key}=${slots[index]}`).join(',')}
           WHERE tenant_id=$1 AND id=$${values.length + 1} RETURNING *`;
     if (!insert) values.push(point.id);
     return (await client.query(statement, values)).rows[0];

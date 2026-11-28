@@ -15,6 +15,94 @@ function fixture(api, isCurrent = () => true) {
   return { editor, emitted, reflected };
 }
 
+test("favorite toggles optimistically, coalesces rapid choices and preserves learning metadata", async () => {
+  const first = deferred(), second = deferred(), calls = [];
+  const evidence = { encounter_count: 2, last_seen_at: "2026-11-28T12:00:00Z" };
+  const { editor, emitted } = fixture((action, args) => { calls.push(args); return calls.length === 1 ? first.promise : second.promise; });
+  Object.assign(editor.record, evidence, { favorite: false });
+  const saving = editor.setFavorite(true);
+  assert.equal(editor.visibleRecord.favorite, true);
+  assert.equal(editor.hasUnsavedText, false);
+  await tick();
+  const latest = editor.setFavorite(false);
+  first.resolve(record("new", "r2", { ...evidence, favorite: true }));
+  await tick();
+  assert.equal(emitted.at(-1).favorite, false);
+  assert.deepEqual(calls.map((call) => [call.patch, call.expected_revision]), [[{ favorite: true }, "r1"], [{ favorite: false }, "r2"]]);
+  second.resolve(record("new", "r3", { ...evidence, favorite: false }));
+  assert.equal(await saving, true);
+  assert.equal(await latest, true);
+  assert.equal(editor.record.encounter_count, 2);
+  assert.equal(editor.record.last_seen_at, evidence.last_seen_at);
+  assert.equal(editor.favoriteIntent, null);
+});
+
+test("favorite and mastery share one writer without dropping either choice", async () => {
+  const first = deferred(), calls = [];
+  const { editor } = fixture((action, args) => {
+    calls.push(args);
+    return calls.length === 1 ? first.promise : Promise.resolve(record("mastered", "r3", { favorite: true }));
+  });
+  const favorite = editor.setFavorite(true);
+  await tick();
+  const mastery = editor.setStatus("mastered");
+  first.resolve(record("new", "r2", { favorite: true }));
+  assert.equal(await favorite, true);
+  assert.equal(await mastery, true);
+  assert.deepEqual(calls.map((call) => call.patch), [{ favorite: true }, { status: "mastered" }]);
+  assert.equal(editor.visibleRecord.favorite, true);
+  assert.equal(editor.visibleRecord.status, "mastered");
+});
+
+test("a failed favorite restores the confirmed icon and an explicit reversal verifies an uncertain commit", async () => {
+  const first = deferred(), calls = [];
+  let updates = 0;
+  const { editor } = fixture((action, args) => {
+    calls.push({ action, args });
+    if (action === "points/read") return Promise.resolve(record("new", "r2", { favorite: true }));
+    if (++updates === 1) return first.promise;
+    if (updates === 2) return Promise.reject(new Error("editConflict"));
+    return Promise.resolve(record("new", "r3", { favorite: false }));
+  });
+  editor.record.favorite = false;
+  const saving = editor.setFavorite(true);
+  await tick();
+  first.reject(new Error("disconnected"));
+  assert.equal(await saving, false);
+  assert.equal(editor.visibleRecord.favorite, false);
+  assert.equal(await editor.setFavorite(false), true);
+  assert.deepEqual(calls.map((call) => call.action), ["points/update", "points/update", "points/read", "points/update"]);
+  assert.deepEqual(calls.at(-1).args.patch, { favorite: false });
+  assert.equal(editor.record.favorite, false);
+});
+
+test("favorite conflicts preserve remote notes and an account switch drops pending favorite writes", async () => {
+  const calls = [];
+  const { editor } = fixture(async (action, args) => {
+    calls.push({ action, args });
+    if (action === "points/read") return record("new", "r2", { favorite: false, note: "Remote note", encounter_count: 3, last_seen_at: "2026-11-28T13:00:00Z" });
+    if (calls.length === 1) throw new Error("editConflict");
+    return record("new", "r3", { favorite: true, note: "Remote note", encounter_count: 3, last_seen_at: "2026-11-28T13:00:00Z" });
+  });
+  editor.lastSeenNode = {};
+  editor.savedCountNode = {};
+  editor.t = (key, params) => key === "lastSeen" ? params.date : `Saved ${params.count} times`;
+  assert.equal(await editor.setFavorite(true), true);
+  assert.deepEqual(calls.at(-1).args.patch, { favorite: true });
+  assert.equal(editor.record.note, "Remote note");
+  assert.equal(editor.record.encounter_count, 3);
+  assert.equal(editor.savedCountNode.textContent, "Saved 3 times");
+  assert.equal(editor.lastSeenNode.textContent, "2026-11-28T13:00:00Z");
+  const pending = deferred();
+  const stale = fixture(() => pending.promise);
+  const saving = stale.editor.setFavorite(true);
+  await tick();
+  stale.editor.dispose();
+  pending.resolve(record("new", "r2", { favorite: true }));
+  assert.equal(await saving, false);
+  assert.equal(Object.hasOwn(stale.editor.pending, "favorite"), false);
+});
+
 test("the first status click updates the visible record immediately while confirmed state waits for the server", async () => {
   const pending = deferred(), calls = [];
   const { editor, emitted } = fixture(async (action, args) => { calls.push({ action, args }); return pending.promise; });

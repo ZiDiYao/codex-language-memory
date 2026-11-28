@@ -230,10 +230,11 @@ dbtest('tenant locks skip safely; repeat encounters and mastery do not invalidat
   await client.query('BEGIN'); await client.query('SELECT id FROM lm_tenants WHERE id=$1 FOR UPDATE', [repo.tenantId]);
   assert.equal(await claimEnrichment(pool), null);
   await client.query('COMMIT'); client.release();
-  const [repeat, mastery] = await Promise.all([save(), repo.update(id, { status: 'mastered' })]);
+  const [repeat, mastery] = await Promise.all([save(), repo.update(id, { status: 'mastered', favorite: true })]);
   assert.equal(repeat.results[0].encounter_count, 2); assert.equal(mastery.status, 'updated');
   assert.equal((await completeEnrichment(job, content)).status, 'ready');
   assert.equal((await repo.getPoint(id)).record.status, 'mastered');
+  assert.equal((await repo.getPoint(id)).record.favorite, true);
   assert.equal((await repo.getPoint(id)).record.encounter_count, 2);
   const next = await claimEnrichment(pool); assert.ok(next); await completeEnrichment(next, content);
   assert.equal((await repo.getPoint(id)).record.additional_senses.length, 0);

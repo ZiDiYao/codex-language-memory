@@ -1,5 +1,9 @@
 /** Inline editing with automatic saves and protection for concurrent changes. */
 import { parseScenes } from "./scene-model.js";
+import { savedCount } from "./entry-metadata.js";
+
+const controlKeys = ["status", "favorite"];
+const isControl = (key) => controlKeys.includes(key);
 
 export class EntryEditor {
   constructor(record, helpers) {
@@ -10,6 +14,8 @@ export class EntryEditor {
     this.inflightPatch = null;
     this.error = null;
     this.statusIntent = null;
+    this.favoriteIntent = null;
+    this.favoriteRolledBack = false;
     this.statusSequence = 0;
     this.statusRolledBack = false;
     this.statusUncertain = false;
@@ -22,18 +28,30 @@ export class EntryEditor {
 
   get hasUnsavedText() {
     return !!this.composing || !!this.sceneComposing || !!this.invalidSceneDraft ||
-      [...Object.keys(this.pending), ...Object.keys(this.inflightPatch ?? {})].some((key) => key !== "status");
+      [...Object.keys(this.pending), ...Object.keys(this.inflightPatch ?? {})].some((key) => !isControl(key));
   }
 
   get visibleRecord() {
-    return this.statusIntent && !this.statusRolledBack ? { ...this.record, status: this.statusIntent.value } : this.record;
+    const record = { ...this.record };
+    if (this.statusIntent && !this.statusRolledBack) record.status = this.statusIntent.value;
+    if (this.favoriteIntent && !this.favoriteRolledBack) record.favorite = this.favoriteIntent.value;
+    return record;
   }
 
   active(generation = this.generation) {
     return !this.disposed && generation === this.generation && (!this.isCurrent || this.isCurrent());
   }
 
-  emit() { if (this.active()) this.onChange(this.visibleRecord); }
+  emit() {
+    if (!this.active()) return;
+    const record = this.visibleRecord;
+    if (this.lastSeenNode) this.lastSeenNode.textContent = this.t("lastSeen", { date: record.last_seen_at });
+    if (this.savedCountNode) {
+      this.savedCountNode.textContent = savedCount(record, this.t);
+      this.savedCountNode.hidden = !this.savedCountNode.textContent;
+    }
+    this.onChange(record);
+  }
 
   text(tag, value, className = "") {
     const node = document.createElement(tag);
@@ -68,7 +86,9 @@ export class EntryEditor {
     this.disposed = true;
     this.generation = (this.generation ?? 0) + 1;
     this.statusIntent = null;
+    this.favoriteIntent = null;
     delete this.pending.status;
+    delete this.pending.favorite;
   }
 
   queueNoteResize(input) {
@@ -188,10 +208,11 @@ export class EntryEditor {
     if (!this.active()) return false;
     if (this.running) return this.running;
     const blockedNotes = () => this.composing || this.sceneComposing || this.invalidSceneDraft || this.error === "editConflict";
-    const hasStatus = () => Object.hasOwn(this.pending, "status");
-    if (blockedNotes() && !hasStatus()) return false;
-    if (hasStatus() && this.statusIntent && this.statusRolledBack && this.error !== "editConflict") {
+    const hasControl = () => controlKeys.some((key) => Object.hasOwn(this.pending, key));
+    if (blockedNotes() && !hasControl()) return false;
+    if (hasControl() && (this.statusRolledBack || this.favoriteRolledBack) && this.error !== "editConflict") {
       this.statusRolledBack = false;
+      this.favoriteRolledBack = false;
       this.emit();
     }
     const generation = this.generation;
@@ -200,19 +221,20 @@ export class EntryEditor {
       await Promise.resolve();
       while (Object.keys(this.pending).length) {
         if (!this.active(generation)) return false;
-        if (hasStatus() && !this.statusUncertain && this.pending.status === this.record.status) {
-          delete this.pending.status;
-          if (this.statusIntent?.value === this.record.status) this.statusIntent = null;
+        for (const key of controlKeys) if (Object.hasOwn(this.pending, key) && !this.statusUncertain &&
+            this.pending[key] === (key === "favorite" ? this.record.favorite === true : this.record[key])) {
+          delete this.pending[key];
+          if (this[`${key}Intent`]?.value === (key === "favorite" ? this.record.favorite === true : this.record[key])) this[`${key}Intent`] = null;
           if (this.error === "editConflict" && !this.hasUnsavedText) { this.error = null; this.reflect("saved"); }
           this.emit();
         }
         if (!Object.keys(this.pending).length) break;
-        if (blockedNotes() && !hasStatus()) return false;
+        if (blockedNotes() && !hasControl()) return false;
         let patch;
         const preserveNoteConflict = this.error === "editConflict" && this.hasUnsavedText;
         if (blockedNotes()) {
-          patch = { status: this.pending.status };
-          delete this.pending.status;
+          patch = Object.fromEntries(Object.entries(this.pending).filter(([key]) => isControl(key)));
+          for (const key of Object.keys(patch)) delete this.pending[key];
         } else {
           patch = this.pending;
           this.pending = {};
@@ -220,8 +242,8 @@ export class EntryEditor {
         this.inflightPatch = patch;
         try {
           let result, rebased = false;
-          const mayRebaseStatus = () => Object.keys(patch).length === 1 && Object.hasOwn(patch, "status") &&
-            !Object.keys(this.pending).some((key) => key !== "status") && !this.composing &&
+          const mayRebaseControls = () => Object.keys(patch).length > 0 && Object.keys(patch).every(isControl) &&
+            !Object.keys(this.pending).some((key) => !isControl(key)) && !this.composing &&
             !this.sceneComposing && !this.invalidSceneDraft && !preserveNoteConflict;
           while (true) {
             if (!this.active(generation)) return false;
@@ -232,26 +254,30 @@ export class EntryEditor {
               break;
             } catch (error) {
               if (!this.active(generation)) return false;
-              if (error.message !== "editConflict" || rebased || !mayRebaseStatus()) throw error;
+              if (error.message !== "editConflict" || rebased || !mayRebaseControls()) throw error;
               rebased = true;
               const latest = await this.api("points/read", { record_id: this.record.id });
               if (!this.active(generation)) return false;
               this.record = latest.record;
-              if (mayRebaseStatus()) this.syncSavedText();
+              if (mayRebaseControls()) this.syncSavedText();
               this.emit();
-              if (!mayRebaseStatus()) throw error;
-              patch = { status: this.statusIntent?.value ?? patch.status };
+              if (!mayRebaseControls()) throw error;
+              patch = Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, this[`${key}Intent`]?.value ?? value]));
               this.inflightPatch = patch;
-              if (this.pending.status === patch.status) delete this.pending.status;
-              if (this.record.status === patch.status) { result = latest; break; }
+              for (const [key, value] of Object.entries(patch)) if (this.pending[key] === value) delete this.pending[key];
+              if (Object.entries(patch).every(([key, value]) => this.record[key] === value)) { result = latest; break; }
             }
           }
           if (!this.active(generation)) return false;
           this.record = result.record;
           this.statusUncertain = false;
-          if (this.pending.status === this.record.status) delete this.pending.status;
-          if (!Object.hasOwn(this.pending, "status") && this.statusIntent?.value === this.record.status) this.statusIntent = null;
+          for (const key of controlKeys) {
+            const value = key === "favorite" ? this.record.favorite === true : this.record[key];
+            if (this.pending[key] === value) delete this.pending[key];
+            if (!Object.hasOwn(this.pending, key) && this[`${key}Intent`]?.value === value) this[`${key}Intent`] = null;
+          }
           this.statusRolledBack = false;
+          this.favoriteRolledBack = false;
           this.error = preserveNoteConflict ? "editConflict" : this.invalidSceneDraft ? "invalidScenes" : null;
           this.emit();
           this.reflect(this.error || "saved");
@@ -261,13 +287,14 @@ export class EntryEditor {
           this.error = error.message;
           this.statusUncertain = error.message !== "editConflict";
           this.statusRolledBack = true;
+          this.favoriteRolledBack = true;
           this.emit();
           this.reflect(this.error);
           return false;
         } finally {
           // Keep text copyable after an account change, without reviving its writer.
           if (this.disposed || (this.isCurrent && !this.isCurrent())) {
-            const text = Object.fromEntries(Object.entries(patch).filter(([key]) => key !== "status"));
+            const text = Object.fromEntries(Object.entries(patch).filter(([key]) => !isControl(key)));
             this.pending = { ...text, ...this.pending };
           }
           if (this.inflightPatch === patch) this.inflightPatch = null;
@@ -292,6 +319,8 @@ export class EntryEditor {
       this.pending = {};
       this.inflightPatch = null;
       this.statusIntent = null;
+      this.favoriteIntent = null;
+      this.favoriteRolledBack = false;
       this.statusRolledBack = this.statusUncertain = false;
       this.invalidSceneDraft = false;
       this.error = null;
@@ -304,6 +333,7 @@ export class EntryEditor {
       if (error.message === "notFound") {
         this.pending = {};
         this.statusIntent = null;
+        this.favoriteIntent = null;
         this.statusRolledBack = this.statusUncertain = false;
         this.error = null;
         await this.onDeleted(this.record);
@@ -322,6 +352,18 @@ export class EntryEditor {
     return this.flush();
   }
 
+  async setFavorite(favorite) {
+    if (!this.active() || typeof favorite !== "boolean") return false;
+    if ((this.record.favorite === true) === favorite && !this.favoriteIntent && !this.statusUncertain &&
+        !Object.hasOwn(this.pending, "favorite")) return this.flush();
+    this.favoriteIntent = { value: favorite };
+    this.pending.favorite = favorite;
+    this.favoriteRolledBack = false;
+    if (this.error !== "editConflict") this.error = this.invalidSceneDraft ? "invalidScenes" : null;
+    this.emit();
+    return this.flush();
+  }
+
   render() {
     this.cleanupView();
     const record = this.record;
@@ -329,7 +371,14 @@ export class EntryEditor {
     article.className = "entry-editor";
     article.dataset.id = record.id;
     const meta = this.text("div", `${this.t(record.kind)} · ${this.languageName(record.language)}`, "entry-meta");
-    meta.append(this.text("span", this.t("lastSeen", { date: record.last_seen_at })));
+    const timing = this.text("span", "", "entry-timing");
+    this.lastSeenNode = this.text("span", this.t("lastSeen", { date: record.last_seen_at }));
+    timing.append(this.lastSeenNode);
+    const count = savedCount(record, this.t);
+    this.savedCountNode = this.text("span", count, "entry-save-count");
+    this.savedCountNode.hidden = !count;
+    timing.append(this.savedCountNode);
+    meta.append(timing);
     article.append(meta, this.note(record.note), this.scenes(record.scenes));
     this.footer = this.text("div", "", "entry-footer");
     this.footer.hidden = true;

@@ -2,7 +2,7 @@
 
 from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, Float,
                         ForeignKey, ForeignKeyConstraint, Index, Integer,
-                        String, Text, UniqueConstraint)
+                        String, Text, UniqueConstraint, false)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -46,6 +46,7 @@ class Point(Base):
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[object] = mapped_column(DateTime(timezone=True))
     encounter_count: Mapped[int] = mapped_column(Integer, default=1)
+    favorite: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     repeat_priority: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(12), default="new")
     last_reviewed_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))

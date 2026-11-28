@@ -88,6 +88,7 @@ class Patch(Content):
     meaning: Text | None = None
     status: Status | None = None
     review_result: ReviewResult | None = None
+    favorite: bool = False
 
 
 class Review(StrictModel):
@@ -186,6 +187,7 @@ CREATE TABLE IF NOT EXISTS knowledge (
     created_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     encounter_count INTEGER NOT NULL DEFAULT 1,
+    favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'mastered')),
     last_reviewed_at TEXT,
     last_review_result TEXT,
@@ -302,6 +304,7 @@ def record(row: sqlite3.Row) -> dict:
     result = dict(row)
     result.pop("title_key")
     result.pop("scenes_custom", None)
+    result["favorite"] = bool(result.get("favorite", False))
     result["scenes"] = json.loads(result.get("scenes") or "[]")
     result["examples"] = json.loads(result["examples"]) if result["examples"] else []
     result["additional_senses"] = json.loads(result.get("additional_senses") or "[]")
@@ -309,7 +312,7 @@ def record(row: sqlite3.Row) -> dict:
         result["explanation"] and result["explanation"].strip() and example_count(row["examples"]) >= 2
     )
     result["revision"] = hashlib.sha256(encode({key: result.get(key) for key in (
-        "title", "sense_key", "meaning", "context", "corrected_sentence", "explanation", "examples", "status", "note", "additional_senses", "scenes",
+        "title", "sense_key", "meaning", "context", "corrected_sentence", "explanation", "examples", "status", "note", "additional_senses", "scenes", "favorite",
     )}).encode()).hexdigest()
     result["note_is_custom"] = result["note"] is not None
     if result["note"] is None:
@@ -347,6 +350,8 @@ class Store:
                 db.execute("ALTER TABLE knowledge ADD COLUMN scenes TEXT")
             if "scenes_custom" not in columns:
                 db.execute("ALTER TABLE knowledge ADD COLUMN scenes_custom INTEGER NOT NULL DEFAULT 0")
+            if "favorite" not in columns:
+                db.execute("ALTER TABLE knowledge ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))")
             db.execute("UPDATE knowledge SET status = 'new' WHERE status = 'learning'")
             migrate_words(db)
             for row in db.execute("SELECT * FROM knowledge WHERE scenes IS NULL").fetchall():

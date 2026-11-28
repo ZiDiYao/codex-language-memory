@@ -103,6 +103,14 @@ async def exercise(archive):
                                     {"text": "お手伝いいただき、ありがとうございます。", "translation": "Thank you for your help."}]}]
             saved = await call(session, "save_points", {"request_id": "beta-save-once", "items": points})
             record_id = saved["results"][0]["id"]
+            before_favorite = (await call(session, "find_points", {"keyword": "approach"}))["records"][0]
+            assert before_favorite["favorite"] is False
+            marked = await call(session, "update_point", {"record_id": record_id,
+                "patch": {"favorite": True}, "expected_revision": before_favorite["revision"]})
+            assert marked["record"]["favorite"] is True
+            assert marked["record"]["encounter_count"] == before_favorite["encounter_count"]
+            assert marked["record"]["last_seen_at"] == before_favorite["last_seen_at"]
+            checks.append("Frozen favorite updates persist without changing save counts or last-seen dates")
             view_filters = {"include_variants": True, "language": "en"}
             view_key = json.dumps(view_filters, separators=(",", ":"))
             versions_before_view = await call(session, "memory_app_request", {"route": "api", "payload": {
@@ -140,6 +148,7 @@ async def exercise(archive):
             assert (await call(session, "save_points", repeat_args))["replayed"]
             repeated = (await call(session, "find_points", {"keyword": "approach"}))["records"]
             assert len(repeated) == 1 and repeated[0]["repeat_priority"] == 1
+            assert repeated[0]["favorite"] is True
             assert movement["meaning"] in repeated[0]["note"] and points[0]["meaning"] in repeated[0]["note"]
             priority_queue = await call(session, "review_queue", {"language": "en"})
             assert priority_queue["records"][0]["review_reason"] == "repeated_question"

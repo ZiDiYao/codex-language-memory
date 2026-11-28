@@ -72,10 +72,16 @@ limits, configured explanation language, recording rules or factual accuracy.
 
 The production cloud service uses `backend-node/`. Apply `node src/migration.js`
 before starting the new service. Additive Node migration
-`0003_lightweight_capture` upgrades `0002_desktop_imports`; the shared Python base
-Alembic revision stays `0001_remote_storage`. `/readyz` requires the current Node
+`0003_lightweight_capture` upgrades `0002_desktop_imports`; the current complete
+migration sequence ends at Node `0005_point_favorite` and shared Alembic
+`0002_point_favorite`. `/readyz` requires the current Node
 extension tables and marker. Old Python-only CRUD remains compatible, but the
 Python cloud server does not offer the new observation endpoint/capability.
+
+Favorites use the existing point patch/update endpoint with a boolean `favorite`
+field and `expected_revision`. They change the record revision and content feed,
+without changing encounter counts/times, mastery, review evidence or FSRS state.
+Repeated captures and background enrichment preserve the learner's choice.
 
 Set these **on the backend service only**, in its secret/environment settings:
 

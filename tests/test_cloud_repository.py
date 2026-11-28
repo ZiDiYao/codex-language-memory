@@ -1,6 +1,7 @@
 """Run against isolated SQLite files, or TEST_DATABASE_URL for real PostgreSQL."""
 
 import copy
+import importlib.util
 import os
 import tempfile
 import unittest
@@ -9,8 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 
 from cloud.database import create_database, create_session_factory
 from cloud.models import (Base, Encounter, MemoryState, PointScene, ReviewEvent,
@@ -67,6 +70,35 @@ class CloudRepositoryTests(unittest.TestCase):
         self.assertEqual(self.repo.versions()["latest_point_id"], own_id)
         self.repo.delete(own_id)
         self.assertEqual(self.repo.versions()["latest_point_id"], 0)
+
+    def test_favorite_changes_no_learning_evidence_and_survives_recapture(self):
+        identifier = self.save(request_id="favorite-initial")
+        self.repo.record_review(identifier, "favorite-review", Review(result="correct"))
+        before = self.repo.update(identifier, Patch(status="mastered"))["record"]
+        self.assertIs(before["favorite"], False)
+        with self.factory() as session:
+            counts = {model: session.scalar(select(func.count()).select_from(model).where(model.tenant_id == self.repo.tenant_id))
+                      for model in (Encounter, ReviewEvent, MemoryState, SaveRequest)}
+        starred = self.repo.update(identifier, Patch(favorite=True), before["revision"])["record"]
+        self.assertIs(starred["favorite"], True)
+        self.assertNotEqual(starred["revision"], before["revision"])
+        self.assertEqual({key: value for key, value in starred.items() if key not in {"favorite", "revision"}},
+                         {key: value for key, value in before.items() if key not in {"favorite", "revision"}})
+        self.assertEqual(self.repo.update(identifier, Patch(favorite=False), before["revision"])["error"], "edit_conflict")
+        self.assertEqual(self.other.update(identifier, Patch(favorite=False))["status"], "not_found")
+        reopened = Repository(self.factory, self.alice)
+        self.assertIs(reopened.query()["records"][0]["favorite"], True)
+        self.assertEqual(reopened.update(identifier, Patch(favorite=False), starred["revision"])["record"], before)
+        with self.factory() as session:
+            self.assertEqual(counts, {model: session.scalar(select(func.count()).select_from(model).where(model.tenant_id == self.repo.tenant_id))
+                                     for model in counts})
+        reopened.update(identifier, Patch(favorite=True))
+        reopened.update(identifier, Patch(note="Manual edits keep independent favorites."))
+        reopened.save("favorite-new-encounter", [POINT])
+        captured_again = reopened.get_point(identifier)["record"]
+        self.assertIs(captured_again["favorite"], True)
+        self.assertEqual(captured_again["encounter_count"], before["encounter_count"] + 1)
+        self.assertEqual(captured_again["status"], "mastered")
 
     def test_principal_isolation_covers_every_read_write_and_receipt(self):
         identifier = self.save(request_id="same-request")
@@ -251,6 +283,29 @@ class CloudRepositoryTests(unittest.TestCase):
         self.assertEqual(after["scenes"], before["scenes"])
         second = self.save(title="wipe", scenes=["  SCENE   0  "])
         self.assertEqual(self.repo.get_point(second)["record"]["scenes"], ["Scene 0"])
+
+
+class FavoriteMigrationTests(unittest.TestCase):
+    def test_existing_rows_default_false_and_an_already_migrated_column_is_preserved(self):
+        engine = create_database("sqlite://", allow_sqlite=True)
+        self.addCleanup(engine.dispose)
+        path = Path(__file__).resolve().parents[1] / "alembic/versions/0002_point_favorite.py"
+        spec = importlib.util.spec_from_file_location("point_favorite_migration", path)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE lm_points (id INTEGER PRIMARY KEY, encounter_count INTEGER NOT NULL, last_seen_at TEXT NOT NULL)"))
+            connection.execute(text("INSERT INTO lm_points VALUES (1, 7, '2026-11-20T12:00:00Z')"))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+                row = connection.execute(text("SELECT * FROM lm_points")).mappings().one()
+                self.assertFalse(row["favorite"])
+                self.assertEqual((row["encounter_count"], row["last_seen_at"]), (7, "2026-11-20T12:00:00Z"))
+                connection.execute(text("UPDATE lm_points SET favorite = TRUE WHERE id = 1"))
+                migration.upgrade()
+                self.assertTrue(connection.scalar(text("SELECT favorite FROM lm_points WHERE id = 1")))
+                connection.execute(text("INSERT INTO lm_points (id, encounter_count, last_seen_at) VALUES (2, 1, '2026-11-21T12:00:00Z')"))
+                self.assertFalse(connection.scalar(text("SELECT favorite FROM lm_points WHERE id = 2")))
 
 
 if __name__ == "__main__":

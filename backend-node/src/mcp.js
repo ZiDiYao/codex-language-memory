@@ -59,7 +59,7 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
   tool("list_scenes", "List this learner's scene names and counts, optionally restricted by language or type.",
     schemas.sceneQuery, (filters) => call("scenes", filters));
   tool("list_languages", "List only languages observed in this learner's saved notes.", empty, () => call("languages"));
-  tool("update_point", "Edit this learner's note, scenes or mastery. Pass expected_revision to protect concurrent edits. " +
+  tool("update_point", "Edit this learner's note, scenes, favorite or mastery. Pass expected_revision to protect concurrent edits. " +
     "Record quizzes with record_review.", z.object({ record_id: recordId, patch: schemas.patch, expected_revision: revision }).strict(),
   ({ record_id, patch, expected_revision }) => call("update", record_id, patch, expected_revision), write);
   tool("delete_point", "Delete a specified note belonging to this learner.", z.object({ record_id: recordId }).strict(),

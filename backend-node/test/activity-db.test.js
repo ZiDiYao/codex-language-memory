@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createPool, checkSchema, NODE_SCHEMA_REVISION } from '../src/database.js';
+import { createPool, checkSchema, SCHEMA_REVISION, NODE_SCHEMA_REVISION } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 import { readActivity, recordActivityEvents } from '../src/activity.js';
@@ -30,7 +30,7 @@ const record = (repo, events, now) => repo.transaction(true, client => recordAct
 const read = (repo, timezone, now, year) => repo.transaction(false, client => readActivity(client, repo.tenantId,
   { timezone, ...(year === undefined ? {} : { year }) }, now));
 
-dbtest('0003 upgrades additively to activity0004 and concurrent migrators preserve encounter evidence', async t => {
+dbtest('0003 upgrades additively through favorites and concurrent migrators preserve encounter evidence', async t => {
   const { pool, repo } = await fixture(t, { migrateNow: false });
   for (const filename of ['0001_remote_storage.sql', '0002_desktop_imports.sql', '0003_lightweight_capture.sql'])
     await pool.query(await readFile(new URL('../migrations/' + filename, import.meta.url), 'utf8'));
@@ -41,7 +41,8 @@ dbtest('0003 upgrades additively to activity0004 and concurrent migrators preser
   assert.deepEqual(outcomes.map(value => value.status).sort(), ['current', 'migrated']);
   assert.equal((await pool.query('SELECT revision FROM lm_node_migrations')).rows[0].revision, NODE_SCHEMA_REVISION);
   assert.equal(await checkSchema(pool), true);
-  assert.equal((await pool.query('SELECT version_num FROM alembic_version')).rows[0].version_num, '0001_remote_storage');
+  assert.equal((await pool.query('SELECT version_num FROM alembic_version')).rows[0].version_num, SCHEMA_REVISION);
+  assert.equal((await learner.query()).records[0].favorite, false);
   assert.equal((await pool.query('SELECT count(*)::integer n FROM lm_encounters')).rows[0].n, 1);
   assert.equal((await pool.query('SELECT count(*)::integer n FROM lm_activity_events')).rows[0].n, 0);
   const data = await read(learner, 'UTC', new Date('2026-11-02T12:00:00Z'));

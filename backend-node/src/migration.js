@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createPool, SCHEMA_REVISION, NODE_SCHEMA_REVISION } from './database.js';
+import { createPool, checkSchema, SUPPORTED_BASE_REVISIONS, NODE_SCHEMA_REVISION } from './database.js';
 
 const tables = ['lm_tenants', 'lm_points', 'lm_scenes', 'lm_point_scenes', 'lm_save_requests',
   'lm_encounters', 'lm_memory_states', 'lm_review_events', 'lm_review_requests'];
@@ -15,7 +15,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
     let migrated = false;
     if (versionTable.rows[0].name != null) {
       const versions = await client.query('SELECT version_num FROM alembic_version');
-      if (versions.rows.length !== 1 || versions.rows[0].version_num !== SCHEMA_REVISION) {
+      if (versions.rows.length !== 1 || !SUPPORTED_BASE_REVISIONS.includes(versions.rows[0].version_num)) {
         throw new Error('Unsupported database migration revision');
       }
       for (const table of tables) {
@@ -43,7 +43,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
         migrated = true;
       } else {
         const revisions = (await client.query('SELECT revision FROM lm_node_migrations')).rows;
-        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
+        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
             || (await client.query("SELECT to_regclass('lm_desktop_imports') AS name")).rows[0].name == null)
           throw new Error('Unsupported Node extension revision');
       }
@@ -65,9 +65,16 @@ export async function migrate(pool, { baseOnly = false } = {}) {
       } else if ((await client.query("SELECT to_regclass('lm_activity_events') AS name")).rows[0].name == null) {
         throw new Error('Missing activity table');
       }
+      const favoriteHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
+      if (favoriteHead === '0004_activity_events') {
+        await client.query(await readFile(new URL('../migrations/0005_point_favorite.sql', import.meta.url), 'utf8'));
+        migrated = true;
+      }
+      if (!await checkSchema(client)) throw new Error('Database schema is incomplete');
     }
+    const revision = (await client.query('SELECT version_num FROM alembic_version')).rows[0].version_num;
     await client.query('COMMIT');
-    return { status: migrated ? 'migrated' : 'current', revision: SCHEMA_REVISION,
+    return { status: migrated ? 'migrated' : 'current', revision,
       ...(baseOnly ? {} : { node_revision: NODE_SCHEMA_REVISION }) };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

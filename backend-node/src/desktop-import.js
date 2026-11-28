@@ -35,6 +35,7 @@ const pointSchema = z.object({
   note: nullableText(30000).optional().default(null), scenes: jsonColumn.optional().default('[]'),
   scenes_custom: bit.optional().default(0), additional_senses: jsonColumn.optional().default('[]'),
   repeat_priority: count.optional().default(0),
+  favorite: z.union([bit, z.boolean()]).optional().default(false).transform(Boolean),
 }).strict();
 const encounterSchema = z.object({ id, record_id: id, request_id: rawText(1000, 1), occurred_at: instant,
   context: nullableText(2000), source: z.enum(['automatic', 'explicit']) }).strict();

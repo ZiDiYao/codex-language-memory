@@ -3,6 +3,7 @@ import { Picker } from "./picker.js";
 import { enter, enterResults, reveal, conceal, openDialog, closeDialog, disclosure } from "./motion.js";
 
 import { EntryEditor } from "./entry-editor.js";
+import { savedCount } from "./entry-metadata.js";
 import { RecordFeed } from "./record-feed.js";
 import { languageSelection, enrichmentSummary } from "./history-model.js";
 import { sceneSelection, sceneLabel } from "./scene-model.js";
@@ -384,6 +385,7 @@ function applyLocale() {
 }
 function refreshEditorLocales() {
   for (const editor of editors.values()) {
+    editor.relabelSummary?.();
     if (editor.uiLocale === locale || editor.dirty || editor.node.contains(document.activeElement)) continue;
     const old = editor.node;
     editor.node = editor.render();
@@ -475,6 +477,11 @@ function card(record, expanded = false) {
   body.dataset.studyActivity = "";
   const heading = element("div", undefined, "entry-heading");
   const title = element("h3");
+  const titleGroup = element("div", undefined, "entry-title");
+  const favoriteButton = element("button", undefined, "icon-button entry-favorite");
+  favoriteButton.type = "button";
+  favoriteButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>';
+  titleGroup.append(title, favoriteButton);
   const listenButton = element("button", undefined, "icon-button entry-listen");
   listenButton.type = "button";
   listenButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15 8c2 2 2 6 0 8M18 5c4 4 4 10 0 14"/></svg>';
@@ -502,9 +509,12 @@ function card(record, expanded = false) {
   const enrichment = element("small", undefined, "entry-enrichment");
   enrichment.setAttribute("role", "status");
   const lastSeen = translated("small", "lastSeen", { date: record.last_seen_at }, "entry-last-seen");
+  const saved = element("small", undefined, "entry-save-count");
+  const metadata = element("div", undefined, "entry-summary-meta");
+  metadata.append(lastSeen, saved);
   if (!speechAvailable()) heading.classList.add("without-speech");
-  heading.append(title, listenButton, mastery, element("span", undefined, "entry-chevron"));
-  summary.append(heading, preview, enrichment, lastSeen);
+  heading.append(titleGroup, listenButton, mastery, element("span", undefined, "entry-chevron"));
+  summary.append(heading, preview, enrichment, metadata);
   function renderSummary(point) {
     const presentation = enrichmentSummary(point);
     const fullTitle = presentation.title || t("untitledNote");
@@ -512,6 +522,14 @@ function card(record, expanded = false) {
     title.title = fullTitle;
     title.lang = point.language;
     summary.setAttribute("aria-label", fullTitle);
+    favoriteButton.setAttribute("aria-pressed", String(point.favorite === true));
+    const favoriteLabel = t(point.favorite === true ? "removeFavorite" : "addFavorite");
+    favoriteButton.setAttribute("aria-label", `${favoriteLabel}: ${fullTitle}`);
+    favoriteButton.title = favoriteLabel;
+    saved.textContent = savedCount(point, t);
+    saved.hidden = !saved.textContent;
+    lastSeen.textContent = t("lastSeen", { date: point.last_seen_at });
+    lastSeen.dataset.params = JSON.stringify({ date: point.last_seen_at });
     statusButtons.forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.status === point.status));
     });
@@ -543,7 +561,19 @@ function card(record, expanded = false) {
       notice("deleted");
     },
   });
+  editor.relabelSummary = () => renderSummary(editor.visibleRecord);
   editor.node.dataset.studyActivity = "";
+  let favoriteSelection = 0;
+  favoriteButton.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!editor.active()) return;
+    const selection = ++favoriteSelection;
+    void editor.setFavorite(!editor.visibleRecord.favorite).then((saved) => {
+      if (selection !== favoriteSelection || !details.isConnected || !editor.active()) return;
+      if (!saved) notice("favoriteSaveFailed", true);
+    });
+  });
   let statusSelection = 0;
   statusButtons.forEach((button) => button.addEventListener("click", (event) => {
     event.preventDefault();

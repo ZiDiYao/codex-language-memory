@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { after, before, describe, test } from 'node:test';
-import { createPool, checkSchema, timestamp } from '../src/database.js';
+import { createPool, checkSchema, timestamp, SCHEMA_REVISION } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 
@@ -48,7 +49,34 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
     await pool.query("UPDATE alembic_version SET version_num='future_unsupported'");
     await assert.rejects(migrate(pool), /Unsupported/);
     assert.equal((await repository.getPoint(id)).status, 'found');
-    await pool.query("UPDATE alembic_version SET version_num='0001_remote_storage'");
+    await pool.query('UPDATE alembic_version SET version_num=$1', [SCHEMA_REVISION]);
+  });
+
+  test('0004 upgrade defaults old favorites to false and safely accepts a Python-first favorite column', async t => {
+    for (const pythonFirst of [false, true]) {
+      const name = `favorite_upgrade_${randomUUID().replaceAll('-', '')}`;
+      await admin.query(`CREATE SCHEMA ${name}`);
+      const legacy = createPool(url, { options: `-c search_path=${name}` });
+      t.after(async () => { await legacy.end(); await admin.query(`DROP SCHEMA ${name} CASCADE`); });
+      for (const migration of ['0001_remote_storage', '0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events'])
+        await legacy.query(await readFile(new URL(`../migrations/${migration}.sql`, import.meta.url), 'utf8'));
+      const repository = new Repository(legacy, principal(name));
+      const id = await save(repository);
+      if (pythonFirst) {
+        await legacy.query('ALTER TABLE lm_points ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT FALSE');
+        await legacy.query('UPDATE lm_points SET favorite=TRUE WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id]);
+        await legacy.query('UPDATE alembic_version SET version_num=$1', [SCHEMA_REVISION]);
+      }
+      const before = (await legacy.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id])).rows[0];
+      assert.equal(await checkSchema(legacy), false);
+      const outcomes = await Promise.all([migrate(legacy), migrate(legacy)]);
+      assert.deepEqual(outcomes.map(result => result.status).sort(), ['current', 'migrated']);
+      assert.equal(await checkSchema(legacy), true);
+      const after = (await legacy.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id])).rows[0];
+      assert.deepEqual(after, { ...before, favorite: pythonFirst });
+      assert.equal((await repository.getPoint(id)).record.favorite, pythonFirst);
+      assert.equal((await legacy.query('SELECT count(*)::integer n FROM lm_encounters')).rows[0].n, 1);
+    }
   });
 
   test('principal controls isolation across every query, mutation, and receipt', async () => {
@@ -167,6 +195,44 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
     const second = await save(repository, { title: 'wipe' });
     assert.equal((await repository.update(second, { title: 'rinse', scenes: ['Other'] })).error, 'identity_conflict');
     assert.equal((await repository.getPoint(second)).record.title, 'wipe');
+  });
+
+  test('favorite toggles are tenant scoped, revision protected and independent of learning evidence', async () => {
+    const repository = repo('favorites'), other = repo('other-favorites');
+    const id = await save(repository);
+    assert.equal((await repository.getPoint(id)).record.favorite, false);
+    await repository.recordReview(id, 'favorite-review-fixture', { result: 'correct', answer: 'rinse' });
+    await repository.update(id, { status: 'mastered' });
+    const current = (await repository.getPoint(id)).record;
+    const snapshot = async () => {
+      const point = (await pool.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id])).rows[0];
+      const tables = {};
+      for (const table of ['lm_encounters', 'lm_review_events', 'lm_memory_states'])
+        tables[table] = (await pool.query(`SELECT * FROM ${table} WHERE tenant_id=$1 AND point_id=$2`, [repository.tenantId, id])).rows;
+      return { point, tables };
+    };
+    const before = await snapshot(), versions = await repository.versions();
+    const updated = await repository.update(id, { favorite: true }, current.revision);
+    assert.equal(updated.status, 'updated'); assert.equal(updated.record.favorite, true);
+    assert.notEqual(updated.record.revision, current.revision);
+    assert.equal((await repository.query()).records[0].favorite, true);
+    const after = await snapshot();
+    assert.deepEqual(after.point, { ...before.point, favorite: true }, 'only favorite changes, including encounter/review timestamps and mastery');
+    assert.deepEqual(after.tables, before.tables, 'favorite never inserts encounters, reviews or FSRS state');
+    assert.deepEqual(await repository.versions(), { ...versions, content: versions.content + 1 });
+    assert.equal((await other.update(id, { favorite: false })).status, 'not_found');
+    assert.equal((await repository.update(id, { favorite: false }, current.revision)).error, 'edit_conflict');
+    assert.equal((await repository.getPoint(id)).record.favorite, true);
+    await repository.save('favorite-rich-reencounter', [point]);
+    await repository.observe('favorite-minimal-reencounter', [{ kind: point.kind, language: point.language, title: point.title }]);
+    const repeated = (await repository.getPoint(id)).record;
+    assert.equal(repeated.favorite, true); assert.equal(repeated.encounter_count, current.encounter_count + 2);
+    assert.equal(repeated.status, 'mastered');
+    const beforeClear = await snapshot();
+    assert.equal((await repository.update(id, { favorite: false }, repeated.revision)).record.favorite, false);
+    const cleared = await snapshot();
+    assert.deepEqual(cleared.point, { ...beforeClear.point, favorite: false });
+    assert.deepEqual(cleared.tables, beforeClear.tables);
   });
 
   test('concurrent saves and reviews commit once while mastery remains user controlled', async () => {

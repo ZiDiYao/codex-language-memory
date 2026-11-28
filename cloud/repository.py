@@ -154,7 +154,7 @@ class Repository:
     def _record(self, session, point):
         keys = ("id", "kind", "language", "title", "title_key", "sense_key", "meaning",
                 "context", "corrected_sentence", "explanation", "note", "status",
-                "encounter_count", "repeat_priority", "last_review_result")
+                "encounter_count", "favorite", "repeat_priority", "last_review_result")
         result = {key: getattr(point, key) for key in keys}
         result.update(examples=encode(point.examples), additional_senses=encode(point.additional_senses),
                       scenes=encode(self._labels(session, point.id)))

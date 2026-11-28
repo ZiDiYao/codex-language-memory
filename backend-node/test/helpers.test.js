@@ -34,6 +34,11 @@ test('strict schemas preserve Python defaults and patch omission semantics', () 
   assert.equal(result.context, null);
   assert.equal(result.examples[0].translation, null);
   assert.deepEqual(validatePatch({ examples: [{ text: 'Updated.' }] }), { examples: [{ text: 'Updated.' }] });
+  assert.deepEqual(validatePatch({ favorite: true }), { favorite: true });
+  assert.deepEqual(validatePatch({ favorite: false }), { favorite: false });
+  assert.deepEqual(validatePatch({ note: 'Updated.' }), { note: 'Updated.' }, 'omitted favorite cannot clear a previous choice');
+  for (const favorite of [null, 0, 1, 'true', 'false'])
+    assert.throws(() => validatePatch({ favorite }), /invalid_request/u);
   assert.deepEqual(validateReview({ result: 'correct' }), { result: 'correct', assisted: false, effort: 'standard', prompt: null, answer: null });
   assert.deepEqual(settingsWithDefaults({}), { enabled: true, ui_language: 'en', first_language: null, explanation_language: null, enabled_types: ['word','expression','grammar','correction'], english_learning_instructions: '' });
   assert.equal(validatePoint({ ...point, title: '😀'.repeat(350) }).title.length, 700);
@@ -47,6 +52,16 @@ test('strict schemas preserve Python defaults and patch omission semantics', () 
   assert.throws(() => validateReview({ result: 'partial', effort: 'hard' }), /invalid_request/u);
   // Capture validation leaves per-item failures to the repository.
   assert.equal(validateCapture({ request_id: 'capture-raw-batch', items: [{ title: '\u0000' }, point] }).items.length, 2);
+});
+
+test('favorite serializes as a boolean default and participates in optimistic revisions', () => {
+  const raw = fixtures.records[0].raw;
+  const original = serializeRecord(raw), marked = serializeRecord({ ...raw, favorite: true });
+  assert.equal(original.favorite, false);
+  assert.equal(serializeRecord({ ...raw, favorite: 0 }).favorite, false);
+  assert.equal(serializeRecord({ ...raw, favorite: 1 }).favorite, true);
+  assert.notEqual(marked.revision, original.revision);
+  assert.equal(serializeRecord({ ...raw, favorite: false }).revision, original.revision);
 });
 
 test('supplementary English instructions accept trimmed empty values and enforce Unicode scalar limits', () => {

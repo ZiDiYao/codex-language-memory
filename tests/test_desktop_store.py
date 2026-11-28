@@ -172,7 +172,7 @@ class DesktopRoutingTests(unittest.TestCase):
         routed.scenes(language="en", kind="word", include_variants=True)
         self.assertEqual(routed.languages()["languages"], ["fr"])
         revision = "a" * 64
-        routed.update(900, Patch(context=None, scenes=[]), revision)
+        routed.update(900, Patch(context=None, scenes=[], favorite=True), revision)
         routed.delete(900)
         routed.review(language="en", scene="Kitchen", exclude_ids=[1, 2], include_upcoming=True)
         routed.record_review(900, "cloud-review-once", Review(result="correct", assisted=True, answer="wash"))
@@ -181,7 +181,7 @@ class DesktopRoutingTests(unittest.TestCase):
             "list_scenes", "list_languages", "update_point", "delete_point", "review_queue", "record_review"})
         calls = dict(account.calls)
         self.assertEqual(calls["update_settings"], {"patch": {"explanation_language": None}})
-        self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": []}, "expected_revision": revision})
+        self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": [], "favorite": True}, "expected_revision": revision})
         self.assertEqual(calls["save_points"], {"request_id": "cloud-save-once", "items": [POINT], "source": "explicit"})
         self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen",
             limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True))

@@ -40,7 +40,7 @@ function isolatedStorage() {
         const results = items.map((item) => {
           const id = nextId++;
           state.records.set(id, { ...structuredClone(item), id, revision: "a".repeat(64), encounter_count: 1,
-            status: "new", note: item.title, note_title: item.title });
+            status: "new", note: item.title, note_title: item.title, favorite: false });
           return { status: "added", id };
         });
         const result = { results, replayed: false };
@@ -362,6 +362,24 @@ test("REST records, retries, edits, scenes and reviews remain isolated by verifi
   assert.equal((await call("/v1/settings", { subject: "bob" })).body.enabled, true);
   assert.equal((await call("/v1/points?user_id=bob")).status, 422);
   assert.equal((await call("/v1/settings", { method: "PATCH", body: { user_id: "bob" } })).status, 422);
+});
+
+test('REST favorite patch accepts booleans, preserves counts and rejects another tenant', async t => {
+  const { call } = await fixture(t);
+  const saved = await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-rest-fixture', items: [point] } });
+  const id = saved.body.results[0].id;
+  const original = (await call(`/v1/points/${id}`)).body.record;
+  assert.equal(original.favorite, false);
+  assert.equal((await call(`/v1/points/${id}`, { subject: 'bob', method: 'PATCH', body: { patch: { favorite: true } } })).status, 404);
+  const updated = await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: true }, expected_revision: original.revision } });
+  assert.equal(updated.status, 200); assert.equal(updated.body.record.favorite, true);
+  assert.equal(updated.body.record.encounter_count, original.encounter_count);
+  assert.equal((await call('/v1/points')).body.records[0].favorite, true);
+  for (const favorite of [null, 'true', 1])
+    assert.equal((await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite } } })).status, 422);
+  assert.equal((await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: original.revision } })).status, 409);
+  const cleared = await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: updated.body.record.revision } });
+  assert.equal(cleared.body.record.favorite, false);
 });
 
 test("fresh stateless MCP requests initialize/list/call and concurrent users never share tool responses", async (t) => {

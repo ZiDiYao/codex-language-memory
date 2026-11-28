@@ -90,7 +90,8 @@ it must not block a learning answer or a page action. Capture-off settings do
 not fabricate or erase retained encounter history.
 
 Migration `0004_activity_events` adds the separate minimal UI event table and
-date indexes, retaining the shared Python Alembic head `0001_remote_storage`.
+date indexes. The subsequent `0005_point_favorite` changes the shared Python
+Alembic head to `0002_point_favorite` without modifying activity evidence.
 Node migrations upgrade existing `0002`/`0003` extensions transactionally and
 reject unknown or incomplete heads. There is no UI-event backfill and no change
 to saved notes, encounters, mastery or reviews. Settings advertise

@@ -160,6 +160,46 @@ class StoreTests(unittest.TestCase):
         recreated = self.store.save("fresh-after-delete", [APPROACH])["results"][0]
         self.assertGreater(recreated["id"], max(ids))
 
+    def test_favorite_is_a_persistent_toggle_separate_from_learning_evidence(self):
+        identifier = self.store.save("favorite-initial", [APPROACH])["results"][0]["id"]
+        self.store.record_review(identifier, "favorite-review", Review(result="correct"))
+        before = self.store.update(identifier, Patch(status="mastered"))["record"]
+        self.assertIs(before["favorite"], False)
+        with self.store.connection() as db:
+            evidence = {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in (
+                "encounters", "review_events", "memory_states", "save_requests", "review_requests")}
+        starred = self.store.update(identifier, Patch(favorite=True), before["revision"])["record"]
+        self.assertIs(starred["favorite"], True)
+        self.assertNotEqual(starred["revision"], before["revision"])
+        self.assertEqual({key: value for key, value in starred.items() if key not in {"favorite", "revision"}},
+                         {key: value for key, value in before.items() if key not in {"favorite", "revision"}})
+        self.assertEqual(self.store.update(identifier, Patch(favorite=False), before["revision"])["error"], "edit_conflict")
+        restarted = Store(self.path)
+        self.assertIs(restarted.query()["records"][0]["favorite"], True)
+        unstarred = restarted.update(identifier, Patch(favorite=False), starred["revision"])["record"]
+        self.assertEqual(unstarred, before)
+        with restarted.connection() as db:
+            self.assertEqual(evidence, {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in evidence})
+        restarted.update(identifier, Patch(favorite=True))
+        restarted.update(identifier, Patch(note="A manual note edit keeps the favorite."))
+        restarted.save("favorite-new-encounter", [APPROACH])
+        captured_again = restarted.get_point(identifier)["record"]
+        self.assertIs(captured_again["favorite"], True)
+        self.assertEqual(captured_again["encounter_count"], before["encounter_count"] + 1)
+        self.assertEqual(captured_again["status"], "mastered")
+
+    def test_existing_sqlite_records_gain_false_favorite_without_new_learning_evidence(self):
+        identifier = self.store.save("favorite-old-row", [APPROACH])["results"][0]["id"]
+        before = self.store.get_point(identifier)["record"]
+        with self.store.connection(write=True) as db:
+            db.execute("ALTER TABLE knowledge DROP COLUMN favorite")
+        upgraded = Store(self.path)
+        self.assertEqual(upgraded.get_point(identifier)["record"], before)
+        self.assertIs(upgraded.get_point(identifier)["record"]["favorite"], False)
+        with upgraded.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM encounters").fetchone()[0], 1)
+        self.assertEqual(Store(self.path).get_point(identifier)["record"], before)
+
 
 class MCPTests(unittest.IsolatedAsyncioTestCase):
     async def call(self, session, name, arguments=None):

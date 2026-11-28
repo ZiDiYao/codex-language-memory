@@ -146,21 +146,25 @@ def create_server(store: Store) -> FastMCP:
         No preliminary settings/search call is needed. Send only kind, language,
         title and necessary original context/correction. The backend enforces
         recording/types, deduplicates and enriches later. Use returned _context
-        for the answer language and any supplemental english_learning_instructions
+        for this answer and supplemental english_learning_instructions
         when teaching English. Reuse request_id and exact items on uncertain
         retries. Account changes require reconnecting Sayrove; never rebind an
         old request automatically. Pending enrichment is not a finished note.
         Automatic captures are silent: do not announce the tool or append saved,
         pending or error notices. Explain record outcomes only when explicitly asked.
-        For ordinary learning, first give useful teaching: the meaning and a
-        usable pattern/example, or a correction and its key reason. Do not call
-        immediately after a one-line gloss or an opening sentence. Submit at a
-        natural break or after a short answer, without recording narration.
-        Use current requests and confirmed same-account preferences initially;
-        missing supplemental guidance alone must not delay useful teaching.
-        Apply fresh _context to the remaining explanation. Never infer a first
-        language; resolve context first only if a missing explanation preference
-        genuinely prevents a useful answer.
+        For ordinary learning, call this once before the user-facing answer,
+        then teach once in a nonempty final response: the meaning and useful
+        usage/example, or a correction and its key reason. Do not put the lesson
+        in a commentary/progress message before capture: the desktop host may
+        collapse it. Never use an empty final answer. If teaching was already
+        streamed, still provide a complete final response to keep it visible.
+        Give the final learning answer even for paused, skipped, failed or timed
+        out captures; do not wait for enrichment, poll or run a retry loop.
+        Only definitive pre-write unavailability permits the skill's legacy
+        fallback; uncertain results never permit switching capture paths.
+        If context is unavailable, use the current request and confirmed
+        same-account preferences. Never infer a first language.
+        Explicit save/status requests still receive an honest outcome response.
         """
         if capture_binding is None or capture_binding["mode"] != "cloud" or not hasattr(store, "capture_with_context"):
             return {"status": "failed", "error": "single_call_unavailable"}

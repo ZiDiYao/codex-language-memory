@@ -612,6 +612,14 @@ input[role="switch"]:checked::after {
 .history-entry summary:focus-visible { outline: 2px solid var(--muted); border-radius: 12px; }
 .entry-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 10px; align-items: center; gap: 10px; }
 .entry-heading.without-speech { grid-template-columns: minmax(0, 1fr) auto 10px; }
+.entry-title { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.entry-title h3 { flex: 0 1 auto; }
+.entry-favorite { flex: 0 0 28px; width: 28px; height: 28px; padding: 5px; color: var(--muted); }
+.entry-favorite[aria-pressed="true"] { color: var(--text); }
+.entry-favorite[aria-pressed="true"] svg { fill: currentColor; }
+.entry-summary-meta, .entry-timing { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px; color: var(--muted); font-size: 11px; }
+.entry-save-count { font-size: inherit; white-space: nowrap; }
+.entry-summary-meta small { font-size: inherit; }
 .entry-listen { width: 30px; height: 30px; padding: 5px; color: var(--muted); }
 .entry-listen.is-speaking { color: var(--text); background: var(--surface); }
 .entry-heading h3 { min-width: 0; font-size: 16px; font-weight: 550; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
@@ -628,7 +636,7 @@ summary[aria-expanded="true"] .entry-chevron { transform: translateY(2px) rotate
 .entry-preview { margin: 3px 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .entry-enrichment { display: block; margin: 4px 0; color: var(--muted); font-size: 12px; }
 summary[aria-expanded="true"] .entry-preview,
-summary[aria-expanded="true"] .entry-last-seen { display: none; }
+summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .entry-preview, .entry-note { text-align: start; text-indent: 0; text-spacing-trim: trim-start; font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-feature-settings: "halt" 1; }
 .entry-body { border-top: 1px solid var(--line); }
 .entry-editor { padding: 12px 16px; }

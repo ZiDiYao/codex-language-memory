@@ -1,6 +1,6 @@
 # Sayrove Web deployment
 
-Sayrove (拾语 in Chinese) reuses the existing learning-library UI as a separate
+Sayrove reuses the existing learning-library UI as a separate
 authenticated Web app. The Node.js API and private PostgreSQL service continue
 to hold account-scoped records; the Web service never receives database
 credentials or an OAuth client secret. The Python backend remains available.

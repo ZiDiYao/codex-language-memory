@@ -1394,8 +1394,9 @@
         "created_at": "2026-01-01T10:20:30.012345+00:00",
         "last_seen_at": "2026-01-01T10:20:30.012345+00:00",
         "last_reviewed_at": null,
+        "favorite": false,
         "content_ready": true,
-        "revision": "586075be97b5e54c19fcc08b0db2461d92618fbf5b24814f0a997fdddc4c105f",
+        "revision": "f894315b1cd1ecd5fe2367e82f80cd8f8e1b3972b0ee8b9495998d0618ad282f",
         "note_is_custom": false,
         "note_title": "credential",
         "note_preview": "\u8d44\u683c\u8bc1\u660e"
@@ -1473,8 +1474,9 @@
         "created_at": "2026-01-01T10:20:30.012345+00:00",
         "last_seen_at": "2026-01-01T10:20:30.012345+00:00",
         "last_reviewed_at": null,
+        "favorite": false,
         "content_ready": true,
-        "revision": "371e108b48e66162a7789c8a2d6581541cefdd4965c74db9275e641faf2e0ace",
+        "revision": "2ed1d026989a772369ed5abd40729696da441ca48aef1ba7ce5ccd598eb0231a",
         "note_is_custom": true,
         "note_title": "",
         "note_preview": ""
@@ -1552,8 +1554,9 @@
         "created_at": "2026-01-01T10:20:30.012345+00:00",
         "last_seen_at": "2026-01-01T10:20:30.012345+00:00",
         "last_reviewed_at": null,
+        "favorite": false,
         "content_ready": true,
-        "revision": "3f3b0822f7561a5bd90c4abd43ea64cfdaaca13c7da63f2a9394eee4ef0f542b",
+        "revision": "bb5ec60bcd18fdbca9420a28618ed5395ee5665af158ceafc8686ac0c05d653e",
         "note_is_custom": true,
         "note_title": "Custom first line",
         "note_preview": "My custom second line"
@@ -1631,8 +1634,9 @@
         "created_at": "2026-01-01T10:20:30.012345+00:00",
         "last_seen_at": "2026-01-01T10:20:30.012345+00:00",
         "last_reviewed_at": null,
+        "favorite": false,
         "content_ready": true,
-        "revision": "699cfc63966385ce969c3cff93cfcf5b347f55051e92ad646484e16df6daad27",
+        "revision": "bb826c89f33dde669daa81af0f92785424fcbf726d432786aaf4429e0d02afaa",
         "note_is_custom": true,
         "note_title": "\ufeffThis mark is not stripped in Python",
         "note_preview": "\u4e0b\u4e00\u884c"
