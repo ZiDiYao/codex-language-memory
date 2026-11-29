@@ -32,6 +32,11 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 82 preloads All entries, Saved and Not saved totals in the background as
+the library initializes, including when restoring saved filters. Opening the
+dropdown reuses completed or in-flight totals instead of clearing and requesting
+them again. Changes to entries still refresh the counts.
+
 Beta 81 adds totals beside All entries, Saved and Not saved. Counts cover the
 complete results under the other active filters and refresh after edits, bookmarks,
 deletions and viewing changes. Old filter and account responses cannot replace

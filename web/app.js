@@ -194,9 +194,9 @@ const savedCounts = new SavedCountLoader({
     JSON.stringify(scope) === JSON.stringify(savedCountScope(filters())),
   onChange: () => renderSaved(),
 });
-savedPicker.button.addEventListener("click", () => { if (savedPicker.expanded) void refreshSavedCounts(true); });
+savedPicker.button.addEventListener("click", () => { if (savedPicker.expanded) void refreshSavedCounts(); });
 savedPicker.button.addEventListener("keydown", (event) => {
-  if (["ArrowDown", "ArrowUp"].includes(event.key)) void refreshSavedCounts(true);
+  if (["ArrowDown", "ArrowUp"].includes(event.key)) void refreshSavedCounts();
 });
 $("#saved").hidden = !savedPicker;
 $(".history-selectors").classList.toggle("has-saved-filter", !!savedPicker);
@@ -751,6 +751,7 @@ async function restoreHistoryPosition(plan) {
     $("#search").value = plan.filters.keyword ?? "";
     renderSearchClear();
     renderCatalog(); renderKinds(); renderSaved(); renderAdvancedFilters();
+    void refreshSavedCounts();
     await loadScenes();
     if (!plan.isCurrent()) return false;
   }
@@ -1136,6 +1137,7 @@ async function initialize(promptSettings = true) {
     applyLocale();
     localePicker.button.disabled = false;
     ready = true;
+    void refreshSavedCounts();
     historyPosition.observe(versions.latest_point_id);
     if (activityRoot?.closest("dialog")?.open) void activity.open();
     const interaction = historyInteractionVersion;
