@@ -26,6 +26,17 @@ actual encounter keeps its own receipt and encounter count. Processing, complete
 or failed tasks are not reused as a content cache: different snapshots or new
 contexts may require another meaning. Changed context/correction schedules its own work.
 
+Scene assignment stays in the existing background enrichment request. At claim
+time, the worker includes the authenticated tenant's complete scene-name catalog,
+without a 100-name cutoff. The provider is instructed to match the observed
+meaning and context to that catalog first, reuse a suitable scene's exact original
+name, and introduce a concise stable name only when no existing scene fits.
+Multiple relevant labels remain supported and manual scene assignments are
+preserved. Semantic matching remains a backend model decision, not a separate
+semantic deduplication guarantee. Database writes reuse normalized existing keys
+and their original display names; distinct synonymous names can still have
+different keys, and the provider sees a claim-time catalog snapshot.
+
 ## Single-call capture and answer context
 
 `POST /v1/observations/context` and MCP `capture_and_context` accept the same

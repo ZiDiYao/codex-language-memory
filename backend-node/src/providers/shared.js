@@ -36,7 +36,11 @@ export const LEARNING_INSTRUCTIONS =
   'Use 4-5 distinct natural examples when they help cover different meanings or patterns, otherwise at least two; include translations unless explanation_language equals the target language. ' +
   'Keep every meaning, example text and translation within 2000 characters and sense_key within 150. ' +
   'The stable short semantic sense_key represents the observed sense, not every supporting use in the explanation. ' +
-  'Reuse an existing sense_key only when that meaning matches; infer a few relevant real-life scenes and reuse equivalent scene_names. ' +
+  'Reuse an existing sense_key only when that meaning matches. ' +
+  'For scenes, first compare the observed meaning and context with the existing scene_names by meaning. ' +
+  'When an existing scene fits, reuse its exact original name from scene_names. ' +
+  'Only introduce a new concise, stable real-life scene name when no existing scene is suitable; never create a new scene merely to rename an existing one with a synonym. ' +
+  'Use multiple relevant scene labels when the observed use belongs to more than one real-life setting. ' +
   'Provide corrected_sentence for a correction, otherwise null. Never change the target identity.';
 
 // JSON-only providers need an explicit instruction and example, rather than only

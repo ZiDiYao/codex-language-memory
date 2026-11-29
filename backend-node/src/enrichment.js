@@ -49,7 +49,7 @@ export async function claimEnrichment(pool, { leaseMs = 60000 } = {}) {
       lease_until=CURRENT_TIMESTAMP + ($3 * INTERVAL '1 millisecond'),last_error=NULL WHERE id=$1`, [job.id, token, leaseMs]);
     await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [job.tenant_id]);
     const settings = settingsWithDefaults(job.settings);
-    const scenes = (await client.query('SELECT name FROM lm_scenes WHERE tenant_id=$1 ORDER BY key LIMIT 100', [job.tenant_id])).rows.map(row => row.name);
+    const scenes = (await client.query('SELECT name FROM lm_scenes WHERE tenant_id=$1 ORDER BY key', [job.tenant_id])).rows.map(row => row.name);
     await client.query('COMMIT');
     return { ...job, repository, token, attempts: job.attempts + 1, revision: contentRevision(current),
       prompt: { target: job.input, explanation_language: settings.explanation_language ?? settings.first_language ?? job.input.language,

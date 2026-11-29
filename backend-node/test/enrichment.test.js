@@ -179,6 +179,45 @@ dbtest('background completion adds content and scenes without a new encounter or
   assert.equal(await runEnrichmentOnce(pool, async () => content), false);
 });
 
+dbtest('enrichment receives the complete scene catalog beyond 100 names for only its own tenant', async t => {
+  const { repo, pool, save, principal } = await fixture(t);
+  const names = Array.from({ length: 125 }, (_, index) => `Scene ${String(index).padStart(3, '0')}`);
+  await pool.query(`INSERT INTO lm_scenes(tenant_id,key,name)
+    SELECT $1, 'scene ' || lpad(n::text,3,'0'), 'Scene ' || lpad(n::text,3,'0')
+    FROM generate_series(0,124) n`, [repo.tenantId]);
+  const other = new Repository(pool, { ...principal, subject: 'other-scene-catalog' });
+  await other.settings();
+  await pool.query('INSERT INTO lm_scenes(tenant_id,key,name) VALUES($1,$2,$3)',
+    [other.tenantId, 'private scene', 'Private scene']);
+  await save('complete-scene-catalog');
+  const job = await claimEnrichment(pool);
+  assert.deepEqual(job.prompt.scene_names, names);
+  assert.equal(job.prompt.scene_names.includes('Private scene'), false);
+});
+
+dbtest('normalized generated scene labels reuse original names without extra scenes or learning evidence', async t => {
+  const { repo, pool, save } = await fixture(t);
+  await repo.save('scene-catalog-fixture', [{ ...rich, title: 'prepare dinner', scenes: ['Food & cooking', 'Everyday life'] }]);
+  const id = (await save('normalized-scene-target')).results[0].id;
+  const before = (await repo.getPoint(id)).record;
+  const evidence = async () => {
+    const counts = {};
+    for (const table of ['lm_scenes', 'lm_encounters', 'lm_review_events', 'lm_memory_states'])
+      counts[table] = (await pool.query(`SELECT count(*)::integer n FROM ${table} WHERE tenant_id=$1`, [repo.tenantId])).rows[0].n;
+    return counts;
+  };
+  const originalCounts = await evidence();
+  assert.equal(await runEnrichmentOnce(pool, async prompt => {
+    assert.deepEqual(prompt.scene_names, ['Everyday life', 'Food & cooking']);
+    return { ...content, scenes: ['Ｆｏｏｄ　＆　ｃｏｏｋｉｎｇ', '  EVERYDAY   LIFE  '] };
+  }), true);
+  const record = (await repo.getPoint(id)).record;
+  assert.deepEqual(record.scenes, ['Food & cooking', 'Everyday life']);
+  assert.deepEqual(await evidence(), originalCounts);
+  for (const key of ['encounter_count', 'last_seen_at', 'last_reviewed_at', 'last_review_result', 'status'])
+    assert.equal(record[key], before[key]);
+});
+
 dbtest('a substantial word lesson preserves supporting phrases inside one point and one real encounter', async t => {
   const { repo, pool } = await fixture(t);
   const target = { kind: 'word', language: 'en', title: 'secure', context: 'They secured funding for the project.' };
