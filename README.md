@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 88 removes the inner focus frame from inline note editing, keeping the
+note's appearance and layout the same when it receives focus.
+
 Beta 87 displays Quiz meaning clues as plain text. Prepared images keep their
 original aspect ratio within the compact dialog, including square, landscape and
 portrait images; unavailable images retain their placeholder and meaning clue.

@@ -667,7 +667,6 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .entry-footer button { border-color: transparent; font-size: 12px; }
 .entry-note { display: block; width: 100%; max-width: 96ch; min-height: 140px; padding: 0; resize: none; overflow: hidden; border: 0; background: transparent; border-radius: 0; font-size: 14px; line-height: 1.65; }
 .entry-note:focus { outline: none; box-shadow: none; }
-.entry-note:focus-visible { outline: 1px solid var(--line); outline-offset: 8px; border-radius: 3px; }
 .entry-note::placeholder { color: var(--muted); }
 .entry-scenes { display: flex; align-items: baseline; gap: 12px; margin-top: 20px; color: var(--muted); font-size: 11px; }
 .entry-scenes > span { flex-shrink: 0; }
