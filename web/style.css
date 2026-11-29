@@ -253,9 +253,9 @@ input::placeholder {
   position: absolute;
   top: calc(100% + 5px);
   left: 0;
-  min-width: 100%;
-  width: max-content;
-  max-width: min(320px, 85vw);
+  min-width: 0;
+  width: 100%;
+  max-width: none;
   max-height: 280px;
   overflow: auto;
   padding: 4px;
@@ -287,6 +287,7 @@ input::placeholder {
   min-height: 36px;
   font-size: 12px;
   background: transparent;
+  overflow-wrap: anywhere;
 }
 .picker-options button:hover,
 .picker-options button:focus {
@@ -749,9 +750,9 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .activity-year .picker-trigger { height: 28px; min-height: 28px; padding: 3px 7px; gap: 7px; border-color: transparent; border-radius: 6px; background: transparent; font-size: 12px; line-height: 1.2; color: var(--muted); }
 .activity-year .picker-trigger::after { width: 4px; height: 4px; }
 .activity-year .picker-trigger:hover:not(:disabled), .activity-year .picker-trigger[aria-expanded="true"] { background: var(--hover); }
-.activity-year .picker-options { left: auto; right: 0; border-radius: 6px; }
-.activity-year .picker-options button { min-height: 26px; padding-top: 3px; padding-bottom: 3px; font-size: 11px; }
-.activity-year .picker-options [aria-selected="true"] span::before { top: 7px; }
+.activity-year .picker-options { left: auto; right: 0; padding: 3px; border-radius: 6px; }
+.activity-year .picker-options button { min-height: 26px; padding: 3px 6px 3px 19px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.activity-year .picker-options [aria-selected="true"] span::before { left: 6px; top: 8px; width: 3px; height: 6px; }
 .activity-retry { padding: 4px 8px; font-size: 11px; }
 .activity-range { margin-top: 7px; color: var(--muted); font-size: 10px; }
 .activity-calendar { --activity-gap: 1.5px; width: 100%; min-width: 0; margin-top: 13px; }

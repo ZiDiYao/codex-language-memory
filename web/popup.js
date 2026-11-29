@@ -68,13 +68,7 @@ export class AnchoredPopup {
       this.onDismiss();
       return;
     }
-    let preferredWidth = Math.max(320, Math.min(460, rect.width));
-    if (this.kind === "menu") {
-      // Compact triggers (such as the activity year) still need room for each
-      // option's label and selection mark. Measure before clamping to viewport.
-      this.panel.style.width = "max-content";
-      preferredWidth = Math.max(80, rect.width, this.panel.getBoundingClientRect().width);
-    }
+    const preferredWidth = this.kind === "menu" ? rect.width : Math.max(320, Math.min(460, rect.width));
     const width = Math.max(0, Math.min(rightEdge - leftEdge, preferredWidth));
     const maximum = Math.max(0, bottomEdge - topEdge);
     this.panel.style.width = `${width}px`;

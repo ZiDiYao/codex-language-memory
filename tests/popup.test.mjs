@@ -113,12 +113,73 @@ test("a browser-dismissed native popover clears its component's open state", asy
   assert.equal(f.document.listeners("scroll"), 0);
 });
 
-test("compact menu triggers allow selection marks and natural labels while staying viewport-bounded", async () => {
-  for (const [naturalWidth, expected] of [[70, "80px"], [180, "180px"], [500, "296px"]]) {
-    const f = fixture({ kind: "menu", anchorWidth: 56, naturalWidth });
+test("menu surfaces match both trigger edges even when natural labels are wider or narrower", async () => {
+  for (const native of [true, false]) for (const naturalWidth of [30, 70, 180, 500]) {
+    const f = fixture({ kind: "menu", anchorWidth: 56, naturalWidth, naturalHeight: 100, native });
     await f.popup.show();
-    assert.equal(f.panel.style.width, expected);
-    assert.ok(parseFloat(f.panel.style.width) > f.rect.width);
+    assert.equal(f.panel.style.width, "56px", "compact triggers do not inherit a minimum or natural content width");
+    assert.equal(parseFloat(f.panel.style.left), f.rect.left);
+    assert.equal(parseFloat(f.panel.style.left) + parseFloat(f.panel.style.width), f.rect.right);
+    assert.equal(parseFloat(f.panel.style.top), f.rect.bottom + 6, "the menu extends below the trigger when room is available");
     await f.popup.hide();
   }
+});
+
+test("fractional trigger measurements remain exact rather than rounding a menu edge", async () => {
+  const f = fixture({ kind: "menu", left: 17.5, top: 120.25, anchorWidth: 68.375, naturalWidth: 500, naturalHeight: 100 });
+  await f.popup.show();
+  assert.equal(f.panel.style.width, "68.375px");
+  assert.equal(f.panel.style.left, "17.5px");
+  assert.equal(parseFloat(f.panel.style.left) + parseFloat(f.panel.style.width), f.rect.right);
+  assert.equal(f.panel.style.top, "162.25px");
+  await f.popup.hide();
+});
+
+test("open menus keep matching their trigger after anchor and viewport resize", async () => {
+  const f = fixture({ kind: "menu", width: 1280, height: 720, left: 800, anchorWidth: 68, naturalWidth: 500, naturalHeight: 100 });
+  const observers = [];
+  f.view.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(node) { this.node = node; }
+    disconnect() { this.disconnected = true; }
+  };
+  await f.popup.show();
+  assert.equal(f.panel.style.width, "68px");
+  assert.equal(observers.length, 1);
+  assert.equal(observers[0].node, f.anchor);
+  Object.assign(f.rect, { left: 802.5, width: 94.5, right: 897 });
+  observers[0].callback();
+  assert.equal(f.panel.style.width, "94.5px");
+  assert.equal(f.panel.style.left, "802.5px");
+  assert.equal(parseFloat(f.panel.style.left) + parseFloat(f.panel.style.width), f.rect.right);
+  Object.assign(f.rect, { left: 250.25, width: 70.25, right: 320.5 });
+  f.viewport.width = 400;
+  f.viewport.fire("resize");
+  assert.equal(f.panel.style.width, "70.25px");
+  assert.equal(f.panel.style.left, "250.25px");
+  assert.equal(parseFloat(f.panel.style.left) + parseFloat(f.panel.style.width), f.rect.right);
+  assert.equal(parseFloat(f.panel.style.top), f.rect.bottom + 6);
+  await f.popup.hide();
+  assert.equal(observers[0].disconnected, true);
+  assert.equal(f.viewport.listeners("resize"), 0);
+});
+
+test("menus clamp to the visible viewport only when the trigger cannot fit within its bounds", async () => {
+  const oversized = fixture({ kind: "menu", width: 320, anchorWidth: 450, naturalWidth: 900, naturalHeight: 100 });
+  await oversized.popup.show();
+  assert.equal(oversized.panel.style.width, "296px");
+  assert.equal(oversized.panel.style.left, "12px");
+  assert.equal(parseFloat(oversized.panel.style.left) + parseFloat(oversized.panel.style.width), 308);
+  oversized.viewport.offsetLeft = 40;
+  Object.assign(oversized.rect, { left: 56, right: 506 });
+  oversized.viewport.fire("scroll");
+  assert.equal(oversized.panel.style.width, "296px");
+  assert.equal(oversized.panel.style.left, "52px");
+  await oversized.popup.hide();
+  const atEdge = fixture({ kind: "menu", width: 320, left: 280, anchorWidth: 68, naturalWidth: 900, naturalHeight: 100 });
+  await atEdge.popup.show();
+  assert.equal(atEdge.panel.style.width, "68px", "viewport repositioning preserves the trigger width when it fits");
+  assert.equal(atEdge.panel.style.left, "240px");
+  assert.equal(parseFloat(atEdge.panel.style.left) + parseFloat(atEdge.panel.style.width), 308);
+  await atEdge.popup.hide();
 });

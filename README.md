@@ -32,6 +32,10 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 78 makes dropdown menus match their trigger width and edge alignment,
+including the compact Profile year selector. Long option labels wrap within the
+menu, and calendars retain their independent sizing.
+
 Beta 77 simplifies entries to a right-side bookmark and Delete action, with
 Saved / Not saved filters. Deletion removes the entry’s live learning data,
 related activity and cached speech, and scrubs retained import and retry payloads.
