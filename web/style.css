@@ -431,6 +431,7 @@ dialog[data-closing]::backdrop {
 .learning-instructions summary:focus-visible { outline: 2px solid var(--muted); outline-offset: 5px; border-radius: 2px; }
 .learning-instructions-body { margin-top: 12px; }
 .learning-instructions textarea { display: block; width: 100%; min-height: 108px; max-height: 240px; resize: vertical; margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12px; line-height: 1.6; }
+.learning-instructions textarea:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
 .learning-instructions textarea:disabled { opacity: .5; }
 .learning-instructions-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .learning-instructions-actions button { min-height: 28px; padding: 4px 8px; font-size: 11px; }
