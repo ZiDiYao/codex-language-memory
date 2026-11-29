@@ -188,12 +188,9 @@
             <p class="help" data-i18n="filterViewsHelp"></p>
           </section>
           <section class="filter-section">
-            <h3 data-i18n="filterSaveCount">Saved count</h3>
+            <h3 data-i18n="filterSaveCount">Times saved</h3>
             <div id="filter-countMode"></div>
-            <div id="filter-count-fields" class="filter-input-grid" hidden>
-              <label><span class="field-label" data-i18n="filterCountValue">Count</span><input id="filter-count" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" /></label>
-              <label id="filter-maximum-field" hidden><span class="field-label" data-i18n="filterMaximum">Maximum</span><input id="filter-maximum" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" /></label>
-            </div>
+            <div class="filter-count-status"><small id="filter-counts-state" class="help" role="status"></small><button id="filter-counts-retry" type="button" class="subtle" data-i18n="retry" hidden>Retry</button></div>
             <p class="help" data-i18n="filterCountHelp"></p>
           </section>
         </fieldset>

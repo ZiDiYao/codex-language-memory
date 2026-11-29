@@ -200,6 +200,42 @@ class CloudRepositoryTests(unittest.TestCase):
         with self.factory() as session:
             self.assertIsNone(session.get(PointView, (self.repo.tenant_id, identifier)))
 
+    def test_save_counts_aggregate_all_matching_records_without_learning_writes(self):
+        points = [dict(POINT, title=f"count fixture {index}", scenes=["Count test"]) for index in range(75)]
+        ids = []
+        with patch("cloud.repository.instant", return_value=datetime.fromisoformat("2026-11-10T00:00:00+00:00")):
+            for start in range(0, len(points), 20):
+                ids.extend(row["id"] for row in self.repo.save(f"count-seed-{start}", points[start:start + 20])["results"])
+        with patch("cloud.repository.instant", return_value=datetime.fromisoformat("2026-11-20T00:00:00+00:00")):
+            self.repo.save("count-repeated", points[:12])
+        for index, identifier in enumerate(ids):
+            self.repo.update(identifier, Patch(favorite=index % 2 == 0, status="mastered" if index % 3 == 0 else "new"))
+        for identifier in ids[:15]:
+            self.repo.record_view(identifier)
+        self.repo.update(ids[0], Patch(examples=[{"text": "Straße"}, {"text": "STRASSE"}]))
+        before, versions = self.repo.query(limit=50), self.repo.versions()
+        self.assertEqual(len(before["records"]), 50)
+        scope = {"keyword": "count fixture", "language": "en", "kind": "word", "scene": "Count test",
+                 "status": "mastered", "favorite": True, "viewed": True}
+        with patch.object(self.repo, "query", side_effect=AssertionError("Counts must not sum paginated records")):
+            self.assertEqual(self.repo.save_counts(), {"total": 75, "once": 63, "repeated": 12})
+            self.assertEqual(self.repo.save_counts(**scope), {"total": 3, "once": 1, "repeated": 2})
+            self.assertEqual(self.repo.save_counts(**scope, needs_enrichment=True), {"total": 1, "once": 0, "repeated": 1})
+            self.assertEqual(self.repo.save_counts(start_at="2026-11-20T00:00:00Z", end_at="2026-11-21T00:00:00Z"),
+                             {"total": 12, "once": 0, "repeated": 12})
+            self.assertEqual(self.repo.save_counts(date_field="created_at", start_at="2026-11-20T00:00:00Z"),
+                             {"total": 0, "once": 0, "repeated": 0})
+        self.assertEqual(self.other.save_counts(), {"total": 0, "once": 0, "repeated": 0})
+        self.assertEqual(self.other.save_counts(needs_enrichment=True), {"total": 0, "once": 0, "repeated": 0})
+        with self.factory() as session:
+            self.assertIsNone(session.get(Tenant, self.other.tenant_id), "A count read must not create an empty tenant")
+        for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 20}, {"offset": 0}, {"cursor": "opaque"},
+                        {"favorite": "true"}, {"start_at": "2026-11-20T00:00:00-05:00"}):
+            with self.assertRaises(ValueError):
+                self.repo.save_counts(**invalid)
+        self.assertEqual(self.repo.query(limit=50), before)
+        self.assertEqual(self.repo.versions(), versions)
+
     def test_principal_isolation_covers_every_read_write_and_receipt(self):
         identifier = self.save(request_id="same-request")
         self.assertEqual(self.other.query()["records"], [])

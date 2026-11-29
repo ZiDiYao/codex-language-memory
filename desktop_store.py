@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from store import AdvancedFilters, LearnerPreferences, Patch, Review, SettingsPatch, Store
+from store import AdvancedFilters, LearnerPreferences, Patch, Review, SaveCountScope, SettingsPatch, Store
 
 
 class CloudFeatureUnavailable(ValueError):
@@ -258,6 +258,11 @@ class RoutingStore:
                        offset=offset, include_variants=include_variants, cursor=cursor, needs_enrichment=needs_enrichment,
                        **advanced.model_dump(mode="json"))
         return self._dispatch("query", keywords=filters, cloud=lambda epoch: self._tool("find_points", filters, epoch=epoch))
+
+    def save_counts(self, **scope):
+        filters = SaveCountScope.model_validate(scope).model_dump(mode="json")
+        return self._dispatch("save_counts", keywords=filters, cloud=lambda epoch: self._response(
+            self._account.request_api("GET", "/v1/points/save-counts", params=filters, expected_epoch=epoch)), migrate=False)
 
     def scenes(self, *, language=None, kind=None, include_variants=False):
         filters = dict(language=language, kind=kind, include_variants=include_variants)

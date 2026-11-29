@@ -35,6 +35,7 @@ function target(action, arguments_) {
       return { method: "POST", path: "/v1/activity/events", body: { events } };
     }
     case "points/query": return { ...get("/v1/points"), query: arguments_ };
+    case "points/save-counts": return { ...get("/v1/points/save-counts"), query: arguments_ };
     case "scenes/list": return { ...get("/v1/scenes"), query: arguments_ };
     case "points/read": return get("/v1/points/" + identifier(arguments_.record_id));
     case "points/view":

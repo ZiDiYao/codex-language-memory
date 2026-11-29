@@ -85,6 +85,26 @@ class AdvancedFilters(StrictModel):
                 self.min_encounters, self.max_encounters, self.viewed]
 
 
+class SaveCountScope(StrictModel):
+    keyword: Title | None = None
+    kind: Kind | None = None
+    scene: SceneName | None = None
+    language: Language | None = None
+    status: Status | None = None
+    favorite: bool | None = None
+    include_variants: bool = False
+    needs_enrichment: bool = False
+    date_field: QueryDateField = "last_seen_at"
+    start_at: QueryDatetime | None = None
+    end_at: QueryDatetime | None = None
+    viewed: bool | None = None
+
+    @model_validator(mode="after")
+    def ordered_dates(self):
+        AdvancedFilters(date_field=self.date_field, start_at=self.start_at, end_at=self.end_at, viewed=self.viewed)
+        return self
+
+
 class Example(StrictModel):
     text: Text
     translation: Text | None = None
@@ -724,6 +744,17 @@ class Store:
             position = [rows[limit - 1]["search_rank"], last["last_seen_at"], last["id"], scope]
             next_cursor = base64.urlsafe_b64encode(encode(position).encode()).decode()
         return {"records": records, "has_more": more, "next_cursor": next_cursor}
+
+    def save_counts(self, **scope):
+        selection = SaveCountScope.model_validate(scope)
+        clauses, params = self._filters(**selection.model_dump())
+        where = " AND ".join(clauses) or "1"
+        with self.connection() as db:
+            row = db.execute(f"""SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN encounter_count = 1 THEN 1 ELSE 0 END), 0) AS once,
+                COALESCE(SUM(CASE WHEN encounter_count > 1 THEN 1 ELSE 0 END), 0) AS repeated
+                FROM knowledge WHERE {where}""", params).fetchone()
+            return dict(row)
 
     def export_records(self, *, kinds=None, date_field="created_at", start_at=None, end_at=None, **filters):
         if date_field not in {"created_at", "last_seen_at"}:

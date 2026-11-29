@@ -1,34 +1,51 @@
 import { Picker } from "./picker.js";
 import { openDialog, closeDialog } from "./motion.js";
-import { filterDraft, draftFilters } from "./advanced-filter-model.js";
+import { filterDraft, draftFilters, saveCountScope, saveCountScopeMatches, SaveCountLoader } from "./advanced-filter-model.js";
 
 /** Draft changes are applied together, and cancel never changes the history scope. */
 export class AdvancedFilters {
-  constructor(root, { t, getFilters, apply }) {
-    Object.assign(this, { root, t, getFilters, apply });
+  constructor(root, { t, api, getFilters, getContext, apply }) {
+    Object.assign(this, { root, t, getFilters, getContext, apply });
     this.generation = 0;
     this.pick = (name) => root.querySelector(`#filter-${name}`);
     this.pickers = {};
     for (const name of ["dateField", "viewed", "countMode"]) {
       this.pickers[name] = new Picker(this.pick(name), {
-        label: name, onChange: (value) => { this.draft[name] = value; this.renderCount(); this.feedback(); },
+        label: name, showSelectedCount: name === "countMode", onChange: (value) => {
+          this.draft[name] = value; this.feedback();
+          if (name !== "countMode") this.refreshCounts();
+        },
       });
     }
-    for (const name of ["from", "through", "count", "maximum"]) {
-      this.pick(name).addEventListener("input", (event) => { this.draft[name] = event.target.value; this.feedback(); });
+    this.countLoader = new SaveCountLoader({
+      fetchCounts: (scope) => api("points/save-counts", scope),
+      canCommit: (scope) => root.open && !root.dataset.closing &&
+        saveCountScopeMatches(scope, this.getContext(), this.draft),
+      onChange: ({ state, counts }) => { this.countState = state; this.counts = counts; this.renderCount(); },
+    });
+    for (const name of ["from", "through"]) {
+      this.pick(name).addEventListener("input", (event) => {
+        this.draft[name] = event.target.value; this.feedback();
+        this.countLoader.invalidate("loading");
+        clearTimeout(this.countTimer);
+        this.countTimer = setTimeout(() => this.refreshCounts(), 180);
+      });
     }
     this.pick("form").addEventListener("submit", (event) => { event.preventDefault(); void this.submit(); });
-    this.pick("reset").addEventListener("click", () => { this.draft = filterDraft(); this.render(); this.feedback(); });
+    this.pick("reset").addEventListener("click", () => { this.draft = filterDraft(); this.render(); this.feedback(); this.refreshCounts(); });
+    this.pick("counts-retry").addEventListener("click", () => this.refreshCounts());
     this.pick("cancel").addEventListener("click", () => closeDialog(root));
-    root.addEventListener("close", () => { ++this.generation; });
+    root.addEventListener("close", () => { ++this.generation; clearTimeout(this.countTimer); this.countLoader.invalidate(); });
   }
 
   open() {
     if (this.busy) return;
     ++this.generation;
     this.draft = filterDraft(this.getFilters());
+    this.countLoader.invalidate();
     this.render(); this.feedback();
     openDialog(this.root);
+    this.refreshCounts();
   }
 
   render() {
@@ -39,20 +56,34 @@ export class AdvancedFilters {
     };
     options("dateField", "filterDateField", [["last_seen_at", "filterLastSeen"], ["created_at", "filterDateAdded"]]);
     options("viewed", "filterViews", [["", "filterAnyViews"], ["yes", "filterViewed"], ["no", "filterNotViewed"]]);
-    options("countMode", "filterSaveCount", [["", "filterAnyCount"], ["gt", "filterMoreThan"], ["gte", "filterAtLeast"], ["eq", "filterExactly"], ["lte", "filterAtMost"], ["between", "filterBetween"]]);
-    for (const name of ["from", "through", "count", "maximum"]) this.pick(name).value = this.draft[name];
+    for (const name of ["from", "through"]) this.pick(name).value = this.draft[name];
     this.renderCount();
   }
 
   relabel() { if (this.draft) this.render(); }
 
   renderCount() {
-    this.pick("count-fields").hidden = !this.draft.countMode;
-    this.pick("maximum-field").hidden = this.draft.countMode !== "between";
-    this.pick("count").required = !!this.draft.countMode;
-    this.pick("maximum").required = this.draft.countMode === "between";
-    this.pick("count").disabled = this.busy || !this.draft.countMode;
-    this.pick("maximum").disabled = this.busy || this.draft.countMode !== "between";
+    if (!this.draft) return;
+    const picker = this.pickers.countMode;
+    picker.setLabel(this.t("filterSaveCount"));
+    picker.setOptions([["", "filterAnyCount", "total"], ["once", "filterOnce", "once"], ["repeated", "filterRepeated", "repeated"]]
+      .map(([value, label, key]) => ({ value, label: this.t(label), ...(this.counts ? { count: this.counts[key] } : {}) })));
+    picker.setValue(this.draft.countMode);
+    picker.host.setAttribute("aria-busy", String(this.countState === "loading"));
+    const status = this.pick("counts-state");
+    const key = ({ loading: "filterCountsLoading", error: "filterCountsFailed", invalid: "filterDateInvalid" })[this.countState];
+    status.textContent = key ? this.t(key) : "";
+    status.classList.toggle("error", this.countState === "error" || this.countState === "invalid");
+    this.pick("counts-retry").hidden = this.countState !== "error";
+  }
+
+  refreshCounts() {
+    clearTimeout(this.countTimer);
+    if (!this.root.open || this.root.dataset.closing) return;
+    let scope;
+    try { scope = saveCountScope(this.getContext(), this.draft); }
+    catch { this.countLoader.invalidate("invalid"); return; }
+    void this.countLoader.load(scope);
   }
 
   feedback(key, error = false) {

@@ -1164,6 +1164,14 @@ class AccountManager:
 
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
         import re
+        if method == "GET" and path == "/v1/points/save-counts" and json is None:
+            from store import SaveCountScope
+            scope = SaveCountScope.model_validate(params if params is not None else {}).model_dump(mode="json", exclude_none=True)
+            values = {key: str(value).lower() if isinstance(value, bool) else value for key, value in scope.items()}
+            return self._call(path=path, method=method, params=values, expected_epoch=expected_epoch)
+        if (method == "POST" and isinstance(path, str) and re.fullmatch(r"/v1/points/[1-9][0-9]{0,15}/view", path)
+                and int(path.split("/")[-2]) <= 9007199254740991 and not params and json is None):
+            return self._call(path=path, method=method, expected_epoch=expected_epoch)
         if method == "GET" and path == "/v1/activity" and json is None:
             from activity import ActivityScope
             scope = ActivityScope.model_validate(params if params is not None else {})

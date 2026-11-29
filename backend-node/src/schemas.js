@@ -102,6 +102,10 @@ const query = z.object({ ...sceneScope, keyword: defaultNull(title), scene: defa
   (value.start_at == null || value.end_at == null || value.start_at < value.end_at)
   && (value.min_encounters == null || value.max_encounters == null || value.min_encounters <= value.max_encounters),
 { message: 'invalid_request' });
+const saveCountScope = z.object(Object.fromEntries(Object.entries(query.shape)
+  .filter(([key]) => !['min_encounters', 'max_encounters', 'limit', 'offset', 'cursor'].includes(key))))
+  .strict().refine(value => value.start_at == null || value.end_at == null || value.start_at < value.end_at,
+    { message: 'invalid_request' });
 const sceneQuery = z.object(sceneScope).strict();
 const reviewQuery = z.object({ ...sceneScope, scene: defaultNull(sceneName), limit: limit.default(5), include_upcoming: z.boolean().default(false) }).strict();
 const capture = z.object({ request_id: requestId, items: z.array(z.record(z.string(), z.unknown())).min(1).max(20), source: z.enum(['automatic','explicit']).default('automatic') }).strict();
@@ -121,7 +125,7 @@ const activityEvent = z.object({ event_id: z.string().uuid().transform(value => 
   kind: z.enum(['button', 'pronunciation']), occurred_at: z.string().max(40).datetime({ offset: true }),
 }).strict();
 const activityEvents = z.object({ events: z.array(activityEvent).min(1).max(20) }).strict();
-export const schemas = { activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
+export const schemas = { activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
   KnowledgePoint: point, Patch: patch, Review: review, LearningSettings: settings, SettingsPatch: settingsPatch,
   Query: query, SceneQuery: sceneQuery, ReviewQuery: reviewQuery, Capture: capture, PointUpdate: pointUpdate, ReviewAttempt: reviewAttempt,
 };

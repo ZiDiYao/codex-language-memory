@@ -2,12 +2,13 @@ import { reveal, conceal } from "./motion.js";
 
 /** Small accessible listbox with the same styling as the surrounding page. */
 export class Picker {
-  constructor(host, { label, options = [], value = "", onChange }) {
+  constructor(host, { label, options = [], value = "", onChange, showSelectedCount = false }) {
     this.host = host;
     this.label = label;
     this.options = options;
     this.value = value;
     this.onChange = onChange;
+    this.showSelectedCount = showSelectedCount;
     this.expanded = false;
     this.button = document.createElement("button");
     this.button.type = "button";
@@ -90,8 +91,14 @@ export class Picker {
     this.button.setAttribute("aria-label", this.label);
     this.list.setAttribute("aria-label", this.label);
     const selectedLabel = document.createElement("span");
-    selectedLabel.textContent = this.options.find((option) => option.value === this.value)?.label || this.label;
+    const selected = this.options.find((option) => option.value === this.value);
+    selectedLabel.textContent = selected?.label || this.label;
     this.button.replaceChildren(selectedLabel);
+    if (this.showSelectedCount && selected?.count !== undefined) {
+      const count = document.createElement("small");
+      count.textContent = selected.count;
+      this.button.append(count);
+    }
     this.list.replaceChildren(
       ...this.options.map((option) => {
         const button = document.createElement("button");

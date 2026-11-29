@@ -81,7 +81,7 @@ async def exercise(archive):
             await session.initialize()
             tools = (await session.list_tools()).tools
             assert len(tools) == 26 and {"list_scenes", "capture_points", "capture_and_context"} <= {tool.name for tool in tools}
-            assert not {"record_view", "record_point_view", "mark_viewed"} & {tool.name for tool in tools}
+            assert not {"record_view", "record_point_view", "mark_viewed", "save_counts"} & {tool.name for tool in tools}
             sidebar = (await session.read_resource("ui://language-memory/sidebar-v1.html")).contents[0]
             assert sidebar.mimeType == "text/html;profile=mcp-app"
             assert '<div id="records"' in sidebar.text
@@ -166,6 +166,16 @@ async def exercise(archive):
             exclusive = await call(session, "find_points", {"date_field": "created_at", "end_at": created})
             assert exclusive["records"] == []
             checks.append("Frozen advanced filters combine inclusive UTC dates, exclusive end dates, save counts and existing filters")
+            before_count_read = snapshot()
+            save_counts = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "points/save-counts", "arguments": {}}})
+            assert save_counts == {"status": 200, "data": {"total": 2, "once": 1, "repeated": 1}}
+            scoped_counts = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "points/save-counts", "arguments": {"favorite": True, "viewed": False,
+                    "language": "en", "date_field": "created_at", "start_at": created, "end_at": just_after_created}}})
+            assert scoped_counts == {"status": 200, "data": {"total": 1, "once": 0, "repeated": 1}}
+            assert snapshot() == before_count_read
+            checks.append("Frozen save-count option totals use the other filter scope without changing records or adding an MCP tool")
             before_expansion = snapshot()
             expansion_versions = await call(session, "memory_app_request", {"route": "api", "payload": {
                 "action": "changes/read", "arguments": {}}})

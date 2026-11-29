@@ -104,6 +104,8 @@ class IntegrationAccount:
         self.calls.append((method, path, expected_epoch))
         if method == "POST" and path == "/v1/points/900/view" and not params and json is None:
             return {"status": "recorded", "record_id": 900, "viewed": True}
+        if method == "GET" and path == "/v1/points/save-counts" and json is None:
+            return {"total": 2, "once": 1, "repeated": 1}
         if method != "GET" or params or json is not None:
             raise AssertionError("unexpected remote REST operation")
         if path == "/v1/changes":
@@ -333,6 +335,22 @@ class DesktopActionIntegrationTests(unittest.TestCase):
             for action in ("account/connect", "account/disconnect", "account/use-local"):
                 with self.assertRaises(ValueError):
                     dispatch(local, {"action": action, "arguments": {}})
+
+    def test_save_counts_are_a_page_only_read_with_strict_other_filter_scope(self):
+        # The routed REST fixture records filters separately from MCP calls.
+        response = {"total": 2, "once": 1, "repeated": 1}
+        with patch.object(self.account, "request_api", return_value=response) as request:
+            self.assertEqual(dispatch(self.store, {"action": "points/save-counts", "arguments": {
+                "favorite": True, "viewed": False, "language": "en"}, "expected_epoch": 7}), response)
+            method, path = request.call_args.args
+            self.assertEqual((method, path), ("GET", "/v1/points/save-counts"))
+            self.assertIs(request.call_args.kwargs["params"]["favorite"], True)
+            self.assertIs(request.call_args.kwargs["params"]["viewed"], False)
+            self.assertEqual(request.call_args.kwargs["expected_epoch"], 7)
+            for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 1}, {"offset": 0}, {"cursor": "opaque"}):
+                with self.assertRaises(ValueError):
+                    dispatch(self.store, {"action": "points/save-counts", "arguments": invalid, "expected_epoch": 7})
+            self.assertEqual(request.call_count, 1)
 
     def test_point_view_is_a_page_only_epoch_bound_empty_rest_write(self):
         envelope = {"action": "points/view", "arguments": {"record_id": 900}}

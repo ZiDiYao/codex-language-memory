@@ -148,6 +148,38 @@ class StoreTests(unittest.TestCase):
         with self.store.connection() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM knowledge_views").fetchone()[0], 0)
 
+    def test_save_count_totals_cover_the_full_other_filter_scope_without_writes(self):
+        points = [dict(APPROACH, title=f"count fixture {index}", scenes=["Count test"]) for index in range(75)]
+        ids = []
+        with patch("store.now", return_value="2026-11-10T00:00:00.000000+00:00"):
+            for start in range(0, len(points), 20):
+                ids.extend(row["id"] for row in self.store.save(f"count-seed-{start}", points[start:start + 20])["results"])
+        with patch("store.now", return_value="2026-11-20T00:00:00.000000+00:00"):
+            self.store.save("count-repeated", points[:12])
+        for index, identifier in enumerate(ids):
+            self.store.update(identifier, Patch(favorite=index % 2 == 0, status="mastered" if index % 3 == 0 else "new"))
+        for identifier in ids[:15]:
+            self.store.record_view(identifier)
+        self.store.update(ids[0], Patch(examples=[{"text": "Straße"}, {"text": "STRASSE"}]))
+        before, versions = self.store.query(limit=50), self.store.versions()
+        self.assertEqual(len(before["records"]), 50)
+        scope = {"keyword": "count fixture", "language": "en", "kind": "word", "scene": "Count test",
+                 "status": "mastered", "favorite": True, "viewed": True}
+        with patch.object(self.store, "query", side_effect=AssertionError("Counts must not sum paginated records")):
+            self.assertEqual(self.store.save_counts(), {"total": 75, "once": 63, "repeated": 12})
+            self.assertEqual(self.store.save_counts(**scope), {"total": 3, "once": 1, "repeated": 2})
+            self.assertEqual(self.store.save_counts(**scope, needs_enrichment=True), {"total": 1, "once": 0, "repeated": 1})
+            self.assertEqual(self.store.save_counts(start_at="2026-11-20T00:00:00Z", end_at="2026-11-21T00:00:00Z"),
+                             {"total": 12, "once": 0, "repeated": 12})
+            self.assertEqual(self.store.save_counts(date_field="created_at", start_at="2026-11-20T00:00:00Z"),
+                             {"total": 0, "once": 0, "repeated": 0})
+        for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 20}, {"offset": 0}, {"cursor": "opaque"},
+                        {"favorite": "true"}, {"start_at": "2026-11-20T00:00:00-05:00"}):
+            with self.assertRaises(ValueError):
+                self.store.save_counts(**invalid)
+        self.assertEqual(self.store.query(limit=50), before)
+        self.assertEqual(self.store.versions(), versions)
+
     def test_pause_is_persistent_and_blocks_only_new_saves(self):
         self.assertEqual(self.store.recording(), {"enabled": True})
         self.store.recording(False)

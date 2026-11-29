@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advancedFilters, advancedFilterCount, filterDraft, draftFilters } from "../web/advanced-filter-model.js";
+import { advancedFilters, advancedFilterCount, filterDraft, draftFilters, saveCountScope, saveCountScopeMatches, validSaveCounts, SaveCountLoader } from "../web/advanced-filter-model.js";
 import { EntryViews } from "../web/entry-views.js";
 import { messages } from "../web/i18n.js";
 
 test("advanced conditions combine without dropping false or changing basic filters", () => {
-  const draft = { ...filterDraft(), from: "2026-11-28", through: "2026-11-28", viewed: "no", countMode: "gt", count: "1" };
+  const draft = { ...filterDraft(), from: "2026-11-28", through: "2026-11-28", viewed: "no", countMode: "repeated" };
   const scope = draftFilters(draft);
   assert.equal(scope.date_field, "last_seen_at");
   assert.equal(scope.viewed, false);
@@ -35,20 +35,71 @@ test("calendar ranges include the entire end date and round trip over DST", () =
     assert.throws(() => draftFilters({ ...base, ...patch }), /filterDateInvalid/);
 });
 
-test("count comparisons have exact inclusive bounds and reject unsafe values", () => {
-  const draft = { ...filterDraft(), count: "2", maximum: "4" };
-  for (const [countMode, expected] of Object.entries({
-    gt: { min_encounters: 3 }, gte: { min_encounters: 2 }, eq: { min_encounters: 2, max_encounters: 2 },
-    lte: { max_encounters: 2 }, between: { min_encounters: 2, max_encounters: 4 },
-  })) {
-    const scope = draftFilters({ ...draft, countMode });
-    assert.deepEqual(scope, expected);
-    assert.deepEqual(draftFilters(filterDraft(scope)), scope);
+test("saved-frequency choices are only once or more than once", () => {
+  for (const [countMode, scope] of Object.entries({ once: { min_encounters: 1, max_encounters: 1 }, repeated: { min_encounters: 2 } })) {
+    assert.deepEqual(draftFilters({ ...filterDraft(), countMode }), scope);
+    assert.equal(filterDraft(scope).countMode, countMode);
+    assert.deepEqual(advancedFilters(scope), scope);
   }
-  for (const count of ["", "0", "-1", "1.5", "1e3", "true", "9007199254740992"])
-    assert.throws(() => draftFilters({ ...draft, countMode: "gte", count }), /filterCountInvalid/);
-  assert.throws(() => draftFilters({ ...draft, countMode: "gt", count: "9007199254740991" }), /filterCountInvalid/);
-  assert.throws(() => draftFilters({ ...draft, countMode: "between", maximum: "1" }), /filterCountInvalid/);
+  for (const countMode of ["gt", "gte", "eq", "lte", "between"])
+    assert.throws(() => draftFilters({ ...filterDraft(), countMode }), /invalid/);
+  assert.deepEqual(advancedFilters({ language: "en", viewed: false, max_encounters: 3 }), { viewed: false }, "retired preview ranges cannot hide behind an Any label");
+  assert.equal("count" in filterDraft(), false);
+  assert.equal("maximum" in filterDraft(), false);
+});
+
+test("option counts follow all other draft filters and ignore the current frequency selection", () => {
+  const context = { include_variants: true, language: "en", kind: "word", keyword: "term", scene: "Food", favorite: true, status: "new", min_encounters: 2, start_at: "2026-01-01T00:00:00Z", viewed: true };
+  const draft = { ...filterDraft(), from: "2026-11-28", through: "2026-11-28", viewed: "no", countMode: "once" };
+  const scope = saveCountScope(context, draft);
+  assert.deepEqual(scope, { include_variants: true, keyword: "term", kind: "word", scene: "Food", language: "en", status: "new", favorite: true, ...draftFilters({ ...draft, countMode: "" }) });
+  assert.deepEqual(saveCountScope(context, { ...draft, countMode: "repeated" }), scope);
+  assert.equal("min_encounters" in scope, false); assert.equal("max_encounters" in scope, false);
+  assert.equal("start_at" in saveCountScope(context, filterDraft()), false);
+  assert.equal("viewed" in saveCountScope(context, filterDraft()), false);
+  assert.equal(validSaveCounts({ total: 0, once: 0, repeated: 0 }), true);
+  assert.equal(validSaveCounts({ total: 95, once: 50, repeated: 45 }), true);
+  for (const counts of [{ total: 3, once: 1, repeated: 1 }, { total: 0, once: -1, repeated: 1 }, { total: "3", once: 1, repeated: 2 }])
+    assert.equal(validSaveCounts(counts), false);
+});
+
+test("count loading rejects stale scope/account responses and retries without showing invented zeros", async () => {
+  const pending = [], states = [];
+  let current = true;
+  const loader = new SaveCountLoader({ fetchCounts: (scope) => new Promise((resolve, reject) => pending.push({ scope, resolve, reject })), canCommit: () => current, onChange: (state) => states.push(state) });
+  const old = loader.load({ viewed: true });
+  const latest = loader.load({ viewed: false });
+  pending[1].resolve({ total: 3, once: 2, repeated: 1 }); assert.equal(await latest, true);
+  pending[0].resolve({ total: 7, once: 5, repeated: 2 }); assert.equal(await old, false);
+  assert.equal(states.at(-1).counts.total, 3);
+  const failed = loader.load({}); assert.deepEqual(states.at(-1), { state: "loading", counts: null });
+  pending[2].reject(new Error("offline")); await failed; assert.deepEqual(states.at(-1), { state: "error", counts: null });
+  const retry = loader.load({}); pending[3].resolve({ total: 0, once: 0, repeated: 0 }); assert.equal(await retry, true);
+  const switched = loader.load({}); loader.invalidate(); pending[4].resolve({ total: 2, once: 1, repeated: 1 }); await switched;
+  assert.deepEqual(states.at(-1), { state: "idle", counts: null });
+  const closed = loader.load({}); current = false; pending[5].resolve({ total: 2, once: 1, repeated: 1 }); assert.equal(await closed, false);
+});
+
+test("a background change to the basic scope cannot commit old frequency totals", async () => {
+  const pending = [], states = [];
+  let context = { include_variants: true, language: "en", scene: "Food" }, draft = filterDraft();
+  const loader = new SaveCountLoader({
+    fetchCounts: (scope) => new Promise((resolve) => pending.push({ scope, resolve })),
+    canCommit: (scope) => saveCountScopeMatches(scope, context, draft),
+    onChange: (state) => states.push(state),
+  });
+  const old = loader.load(saveCountScope(context, draft));
+  context = { ...context, language: "fr", scene: "" };
+  pending[0].resolve({ total: 8, once: 5, repeated: 3 });
+  assert.equal(await old, false);
+  assert.equal(states.some(({ state }) => state === "ready"), false, "totals for the old basic filters never appear");
+  const current = loader.load(saveCountScope(context, draft));
+  pending[1].resolve({ total: 2, once: 2, repeated: 0 });
+  assert.equal(await current, true);
+  assert.deepEqual(states.at(-1), { state: "ready", counts: { total: 2, once: 2, repeated: 0 } });
+  const previousScope = saveCountScope(context, draft);
+  draft = { ...draft, from: "2026-02-30" };
+  assert.equal(saveCountScopeMatches(previousScope, context, draft), false, "an invalid in-progress draft safely rejects a pending result");
 });
 
 test("view writes are deduplicated, retry on failure and never survive an account switch", async () => {

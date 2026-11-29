@@ -180,6 +180,28 @@ class CloudAPITests(unittest.TestCase):
         self.client.patch("/v1/settings", headers=self.headers(), json={"enabled": False})
         self.assertTrue(self.client.get("/v1/settings", headers=self.headers("bob")).json()["enabled"])
 
+    def test_save_count_endpoint_is_read_only_scoped_and_rejects_its_own_bounds(self):
+        identifier = self.capture(request_id="count-route-first").json()["results"][0]["id"]
+        self.capture(request_id="count-route-other", point=dict(POINT, title="other count fixture"))
+        self.capture(request_id="count-route-repeat")
+        self.client.patch(f"/v1/points/{identifier}", headers=self.headers(), json={"patch": {"favorite": True}})
+        self.client.post(f"/v1/points/{identifier}/view", headers=self.headers())
+        path = "/v1/points/save-counts"
+        before = self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"]
+        self.assertEqual(self.client.get(path).status_code, 401)
+        all_counts = self.client.get(path, headers=self.headers())
+        self.assertEqual(all_counts.status_code, 200)
+        self.assertEqual(all_counts.json(), {"total": 2, "once": 1, "repeated": 1})
+        scoped = self.client.get(path, headers=self.headers(), params={"favorite": "true", "viewed": "true", "language": "en"})
+        self.assertEqual(scoped.json(), {"total": 1, "once": 0, "repeated": 1})
+        self.assertEqual(self.client.get(path, headers=self.headers("bob")).json(), {"total": 0, "once": 0, "repeated": 0})
+        for invalid in ({"min_encounters": 2}, {"max_encounters": 2}, {"limit": 1}, {"offset": 0}, {"cursor": "opaque"},
+                        {"viewed": "yes"}, {"start_at": "2026-11-20T00:00:00-05:00"}):
+            self.assertEqual(self.client.get(path, headers=self.headers(), params=invalid).status_code, 422)
+        self.assertEqual(self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"], before)
+        tool_names = {tool["name"] for tool in self.rpc().json()["result"]["tools"]}
+        self.assertNotIn("save_counts", tool_names)
+
     def test_first_view_requires_write_scope_and_empty_body_without_changing_learning(self):
         timestamp = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
         with patch("cloud.repository.instant", return_value=timestamp):

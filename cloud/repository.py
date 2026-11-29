@@ -21,7 +21,7 @@ from cloud.models import (Encounter, MemoryState, Point, PointScene, PointView, 
                           ReviewRequest, SaveRequest, Scene, Tenant)
 from learning import ALGORITHM, advance, memory_snapshot, recall_rating
 from scenes import infer_scenes, unique_scenes
-from store import (AdvancedFilters, CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch,
+from store import (AdvancedFilters, CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch, SaveCountScope,
                    RequestId, Review, SettingsPatch, encode, normalized, record)
 from word_records import merge_sense
 
@@ -355,6 +355,31 @@ class Repository:
             point, score = rows[limit - 1]
             next_cursor = base64.urlsafe_b64encode(encode([score, stamp(point.last_seen_at), point.id, scope]).encode()).decode()
         return {"records": records, "has_more": more, "next_cursor": next_cursor}
+
+    def save_counts(self, **scope):
+        selection = SaveCountScope.model_validate(scope)
+        filters = selection.model_dump()
+        needs_enrichment = filters.pop("needs_enrichment")
+        clauses = self._filters(**filters)
+        with self.session_factory() as session, session.begin():
+            if needs_enrichment:
+                # Reuse query's Unicode-aware content predicate over all owned
+                # records, then aggregate the complete filtered scope in SQL.
+                # The tenant lock prevents point edits between these reads;
+                # no tenant or learning record is created by this read path.
+                if session.get_bind().dialect.name == "postgresql":
+                    session.scalar(select(Tenant.id).where(Tenant.id == self.tenant_id).with_for_update())
+                else:
+                    session.connection().exec_driver_sql("BEGIN")
+                eligible = [point.id for point in session.scalars(select(Point).where(
+                    Point.tenant_id == self.tenant_id, Point.note.is_(None)))
+                    if not point.explanation or len({normalized(example["text"]) for example in point.examples}) < 2]
+                clauses.append(Point.id.in_(eligible))
+            row = session.execute(select(func.count(Point.id).label("total"),
+                func.coalesce(func.sum(case((Point.encounter_count == 1, 1), else_=0)), 0).label("once"),
+                func.coalesce(func.sum(case((Point.encounter_count > 1, 1), else_=0)), 0).label("repeated"))
+                .where(*clauses)).mappings().one()
+            return dict(row)
 
     def get_point(self, record_id):
         with self._transaction() as (session, _):

@@ -91,6 +91,23 @@ test("view recording uses a bodyless authenticated POST and preserves advanced q
   await assert.rejects(transport.request("api", { action: "points/view", arguments: { record_id: 7, viewed: false } }), /invalid/);
 });
 
+test("saved-frequency totals use the authenticated read route and the full other-filter scope", async () => {
+  const { session } = sessionFixture(), calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return Response.json({ total: 31, once: 20, repeated: 11 });
+  } });
+  await transport.request("api", { action: "points/save-counts", arguments: { language: "en", favorite: true, viewed: false, keyword: "term", date_field: "created_at", start_at: "2026-11-28T05:00:00.000Z" } });
+  const url = new URL(calls[0].url);
+  assert.equal(url.pathname, "/v1/points/save-counts");
+  assert.equal(url.searchParams.get("viewed"), "false");
+  assert.equal(url.searchParams.get("favorite"), "true");
+  assert.equal(url.searchParams.get("keyword"), "term");
+  assert.equal(url.searchParams.get("date_field"), "created_at");
+  assert.equal(calls[0].options.method, "GET");
+  assert.equal(calls[0].options.body, undefined);
+  assert.match(calls[0].options.headers.Authorization, /^Bearer /);
+});
+
 test("activity routes send only timezone or bounded interaction events under the authenticated account", async () => {
   const { session } = sessionFixture();
   const calls = [];

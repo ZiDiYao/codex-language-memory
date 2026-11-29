@@ -25,6 +25,17 @@ const pointColumns = ['identity_key', 'kind', 'language', 'title', 'title_key', 
 const jsonColumns = new Set(['examples', 'additional_senses']);
 const compactExamples = (examples) => examples.map((example) => Object.fromEntries(
   Object.entries(example).filter(([, value]) => value != null)));
+const needsEnrichment = point => point.note == null
+  && (!point.explanation || new Set(point.examples.map(example => normalized(example.text))).size < 2);
+function applyAdvancedFilters(input, { clauses, add }) {
+  const { date_field, start_at, end_at, min_encounters, max_encounters, viewed } = input;
+  if (start_at != null) clauses.push(`p.${date_field}>=${add(start_at)}::timestamptz`);
+  if (end_at != null) clauses.push(`p.${date_field}<${add(end_at)}::timestamptz`);
+  if (min_encounters != null) clauses.push(`p.encounter_count>=${add(min_encounters)}::bigint`);
+  if (max_encounters != null) clauses.push(`p.encounter_count<=${add(max_encounters)}::bigint`);
+  if (viewed != null) clauses.push(`${viewed ? '' : 'NOT '}EXISTS(SELECT 1 FROM lm_point_views pv
+    WHERE pv.tenant_id=$1 AND pv.point_id=p.id)`);
+}
 
 export function tenantIdentity(principal) {
   if (!principal || typeof principal.issuer !== 'string' || !principal.issuer
@@ -44,12 +55,12 @@ export class Repository {
     this.subject = principal.subject;
   }
 
-  async transaction(write, operation) {
+  async transaction(write, operation, { ensureTenant = true } = {}) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       let result = await client.query('SELECT * FROM lm_tenants WHERE id=$1', [this.tenantId]);
-      if (!result.rowCount) {
+      if (!result.rowCount && ensureTenant) {
         await client.query(`INSERT INTO lm_tenants
           (id,issuer,subject,settings,content_version,preferences_version)
           VALUES ($1,$2,$3,'{}'::jsonb,0,0) ON CONFLICT(id) DO NOTHING`,
@@ -390,13 +401,9 @@ export class Repository {
     const { date_field, start_at, end_at, min_encounters, max_encounters, viewed } = advanced;
     const limit = limitValue(scopeInput.limit);
     if (!Number.isInteger(offset) || offset < 0) throw new ValidationError();
-    const { clauses, values, add } = this.filters(scopeInput);
-    if (start_at != null) clauses.push(`p.${date_field}>=${add(start_at)}::timestamptz`);
-    if (end_at != null) clauses.push(`p.${date_field}<${add(end_at)}::timestamptz`);
-    if (min_encounters != null) clauses.push(`p.encounter_count>=${add(min_encounters)}::bigint`);
-    if (max_encounters != null) clauses.push(`p.encounter_count<=${add(max_encounters)}::bigint`);
-    if (viewed != null) clauses.push(`${viewed ? '' : 'NOT '}EXISTS(SELECT 1 FROM lm_point_views pv
-      WHERE pv.tenant_id=$1 AND pv.point_id=p.id)`);
+    const filter = this.filters(scopeInput);
+    const { clauses, values, add } = filter;
+    applyAdvancedFilters(advanced, filter);
     const term = normalized(keyword ?? '');
     const termSlot = term ? add(term) : null;
     const rank = term ? `CASE WHEN p.title_key=${termSlot} THEN 0 WHEN starts_with(p.title_key,${termSlot}) THEN 1
@@ -421,8 +428,7 @@ export class Repository {
         ORDER BY search_rank ASC,last_seen_at DESC,id DESC`;
       let rows;
       if (needs_enrichment) {
-        rows = (await client.query(statement, values)).rows.filter((point) => point.note == null
-          && (!point.explanation || new Set(point.examples.map((e) => normalized(e.text))).size < 2))
+        rows = (await client.query(statement, values)).rows.filter(needsEnrichment)
           .slice(offset, offset + limit + 1);
       } else {
         rows = (await client.query(`${statement} LIMIT ${add(limit + 1)} OFFSET ${add(offset)}`, values)).rows;
@@ -435,6 +441,28 @@ export class Repository {
         .toString('base64').replaceAll('+', '-').replaceAll('/', '_') : null;
       return { records, has_more: more, next_cursor: nextCursor };
     });
+  }
+
+  async save_counts(input = {}) {
+    const scope = parse('saveCountScope', input);
+    // Normal counts need one aggregate statement. The legacy readiness filter
+    // needs Python-compatible Unicode normalization; serialize content writes
+    // only for that scope, then aggregate its eligible IDs in SQL. View metadata
+    // is evaluated by the final statement, never by an earlier view snapshot.
+    return this.transaction(scope.needs_enrichment, async (client, tenant) => {
+      if (!tenant) return { total: 0, once: 0, repeated: 0 };
+      const filter = this.filters(scope);
+      const { clauses, values, add } = filter;
+      applyAdvancedFilters(scope, filter);
+      if (scope.needs_enrichment) {
+        const points = (await client.query('SELECT id,note,explanation,examples FROM lm_points WHERE tenant_id=$1', [this.tenantId])).rows;
+        clauses.push(`p.id=ANY(${add(points.filter(needsEnrichment).map(point => point.id))}::integer[])`);
+      }
+      return (await client.query(`SELECT COUNT(*)::integer AS total,
+        (COUNT(*) FILTER (WHERE p.encounter_count=1))::integer AS once,
+        (COUNT(*) FILTER (WHERE p.encounter_count>1))::integer AS repeated
+        FROM lm_points p WHERE ${clauses.join(' AND ')}`, values)).rows[0];
+    }, { ensureTenant: false });
   }
 
   async getPoint(id) {

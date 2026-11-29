@@ -8,6 +8,7 @@ import { ACTIVITY_MAX_BODY } from "./activity.js";
 export const MAX_BODY = 1024 * 1024;
 const REST_METHODS = Object.freeze({
   "/v1/settings": ["GET", "PATCH"], "/v1/points": ["GET"], "/v1/captures": ["POST"], "/v1/observations": ["POST"],
+  "/v1/points/save-counts": ["GET"],
   "/v1/observations/context": ["POST"],
   "/v1/scenes": ["GET"], "/v1/review-queue": ["GET"], "/v1/reviews": ["POST"],
   "/v1/languages": ["GET"], "/v1/changes": ["GET"],
@@ -167,6 +168,11 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         result = await call(path === "/v1/languages" ? "languages" : "versions");
       }
       else if (path === "/v1/points" && request.method === "GET") result = await call("query", queryArguments(url.searchParams, "query"));
+      else if (path === "/v1/points/save-counts" && request.method === "GET") {
+        if (request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+          throw new APIError(422, 'invalid_request');
+        result = await call('save_counts', queryArguments(url.searchParams, 'saveCountScope'));
+      }
       else if (path === "/v1/activity" && request.method === "GET") {
         if (request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
           throw new APIError(422, "invalid_request");

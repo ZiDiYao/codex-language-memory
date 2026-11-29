@@ -10,7 +10,7 @@ from exports import ExportSelection, export_history, preview_export
 from desktop_actions import ACCOUNT_ACTIONS, account_action
 from ui_state import HistoryViewRead, HistoryViewWrite
 import speech
-from store import (AdvancedFilters, Kind, Language, Patch, RecordId, Revision, SceneName, SettingsPatch,
+from store import (AdvancedFilters, Kind, Language, Patch, RecordId, Revision, SaveCountScope, SceneName, SettingsPatch,
                    Status, Store, StrictModel, Title)
 
 
@@ -80,6 +80,7 @@ ACTIONS = {
     "exports/preview": Action(ExportSelection, preview_export),
     "exports/history": Action(ExportSelection, export_history),
     "points/query": Action(Query, lambda store, query: store.query(**query.model_dump())),
+    "points/save-counts": Action(SaveCountScope, lambda store, scope: store.save_counts(**scope.model_dump())),
     "points/read": Action(PointReference, lambda store, point: store.get_point(point.record_id)),
     "points/view": Action(PointReference, lambda store, point: store.record_view(point.record_id)),
     "points/update": Action(PointUpdate, lambda store, update: store.update(

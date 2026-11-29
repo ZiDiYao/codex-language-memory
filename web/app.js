@@ -212,7 +212,7 @@ const exportDialog = new ExportDialog($("#export-dialog"), {
   getFilters: filters, getCatalog: () => catalog, getLocale: () => locale,
 });
 const filterDialog = new AdvancedFilters($("#filters-dialog"), {
-  t, getFilters: () => selectedAdvanced, apply: applyAdvancedFilters,
+  t, api, getFilters: () => selectedAdvanced, getContext: filters, apply: applyAdvancedFilters,
 });
 const entryViews = new EntryViews({
   request: (record_id) => api("points/view", { record_id }),
@@ -917,7 +917,10 @@ async function synchronize() {
       catalog = latestCatalog;
       renderCatalog();
       if (!(await loadScenes(true))) return;
-      if (await loadRecords(true, true)) versions.content = latest.content;
+      if (await loadRecords(true, true)) {
+        versions.content = latest.content;
+        filterDialog.refreshCounts();
+      }
     }
     if (latest.preferences !== versions.preferences && !pendingSettingWrites) {
       await loadSettings();

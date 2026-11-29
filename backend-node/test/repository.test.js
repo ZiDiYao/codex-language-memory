@@ -158,6 +158,11 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
 
   test('advanced date/count/viewed filters compose with all existing filters and scoped pagination', async () => {
     const repository = repo('advanced-filter');
+    const empty = repo('counts-without-tenant');
+    assert.deepEqual(await empty.save_counts(), { total: 0, once: 0, repeated: 0 });
+    assert.deepEqual(await empty.save_counts({ needs_enrichment: true }), { total: 0, once: 0, repeated: 0 });
+    assert.equal((await pool.query('SELECT count(*)::integer n FROM lm_tenants WHERE id=$1', [empty.tenantId])).rows[0].n, 0,
+      'a distribution read does not create an empty tenant');
     const start = '2026-11-01T00:00:00Z', end = '2026-11-04T00:00:00Z';
     const inputs = [
       ['needle start', start, 2, true, 'new', true, 'en', 'Kitchen'],
@@ -198,6 +203,31 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
     for (const invalid of [{ viewed: 'true' }, { min_encounters: true }, { min_encounters: 3, max_encounters: 2 },
       { start_at: end, end_at: start }, { date_field: 'viewed_at' }])
       await assert.rejects(repository.query(invalid), /invalid_request/);
+    const countScope = { favorite: true, language: 'en', include_variants: true, kind: 'word', scene: 'Kitchen',
+      status: 'new', keyword: 'needle', date_field: 'created_at', start_at: start, end_at: end, viewed: true };
+    const other = repo('advanced-count-other'); await save(other, { title: 'needle private' });
+    const versions = await repository.versions();
+    assert.equal((await repository.query()).records.length, 10, 'the ordinary query is paginated');
+    assert.deepEqual(await repository.save_counts(), { total: 12, once: 1, repeated: 11 }, 'counts cover every matching record');
+    assert.deepEqual(await other.save_counts(), { total: 1, once: 1, repeated: 0 });
+    assert.deepEqual(await repository.save_counts(countScope), { total: 4, once: 1, repeated: 3 });
+    assert.deepEqual(await repository.save_counts({ ...countScope, viewed: false }), { total: 1, once: 0, repeated: 1 });
+    assert.deepEqual(await repository.save_counts({ ...countScope, viewed: null }), { total: 5, once: 1, repeated: 4 });
+    assert.deepEqual(await repository.save_counts({ ...countScope, date_field: 'last_seen_at' }), { total: 0, once: 0, repeated: 0 });
+    assert.deepEqual(await repository.save_counts({ ...countScope, favorite: false }), { total: 1, once: 0, repeated: 1 });
+    assert.deepEqual(await repository.save_counts({ ...countScope, status: 'mastered' }), { total: 1, once: 0, repeated: 1 });
+    assert.deepEqual(await repository.versions(), versions, 'count reads never change the content/preferences feed');
+    for (const field of ['min_encounters', 'max_encounters', 'limit', 'offset', 'cursor'])
+      await assert.rejects(repository.save_counts({ ...countScope, [field]: 1 }), /invalid_request/);
+    assert.deepEqual(await repository.save_counts({ needs_enrichment: true }), { total: 0, once: 0, repeated: 0 });
+    await pool.query('UPDATE lm_points SET examples=$3::jsonb WHERE tenant_id=$1 AND id=$2',
+      [repository.tenantId, ids[4], JSON.stringify([{ text: 'Same.' }, { text: 'ＳＡＭＥ．' }])]);
+    await repository.observe('count-pending-fixture', [{ kind: 'word', language: 'en', title: 'pending count fixture' }]);
+    assert.deepEqual(await repository.save_counts({ needs_enrichment: true }), { total: 2, once: 2, repeated: 0 });
+    assert.equal((await repository.query({ needs_enrichment: true, limit: 50 })).records.length, 2,
+      'readiness counts use the same Unicode-distinct example rule as record queries');
+    await repository.update(ids[4], { note: '' });
+    assert.deepEqual(await repository.save_counts({ needs_enrichment: true }), { total: 1, once: 1, repeated: 0 });
   });
 
   test('word senses and retries share one encounter, preserve edits, and cannot resurrect deleted points', async () => {

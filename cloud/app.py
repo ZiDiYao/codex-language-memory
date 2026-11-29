@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from cloud.auth import AuthenticationError, JWTVerifier, current_principal
 from cloud.config import CloudSettings
 from cloud.mcp import create_mcp
-from store import (AdvancedFilters, CaptureMode, Kind, Language, Limit, Patch, RecordId, RequestId,
+from store import (AdvancedFilters, CaptureMode, Kind, Language, Limit, Patch, RecordId, RequestId, SaveCountScope,
                    Review, Revision, SceneName, SettingsPatch, Status, StrictModel, Title)
 
 
@@ -166,6 +166,11 @@ def create_app(
     async def points(request):
         current_principal(settings)
         return response(await call(request, "query", **query_arguments(request, Query)))
+
+    @server.custom_route("/v1/points/save-counts", methods=["GET"])
+    async def point_save_counts(request):
+        current_principal(settings)
+        return response(await call(request, "save_counts", **query_arguments(request, SaveCountScope)))
 
     @server.custom_route("/v1/captures", methods=["POST"])
     async def capture(request):

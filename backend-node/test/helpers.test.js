@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fixtures from './python-parity-fixtures.json' with { type: 'json' };
 import { encode, encodeAscii, fingerprint, normalized, serializeRecord } from '../src/parity.js';
-import { validatePoint, validatePatch, validateReview, validateCapture, validateQuery, settingsWithDefaults, validateSettingsPatch } from '../src/schemas.js';
+import { validatePoint, validatePatch, validateReview, validateCapture, validateQuery, settingsWithDefaults, validateSettingsPatch, parse } from '../src/schemas.js';
 import { advance, memorySnapshot, recallRating } from '../src/learning.js';
 import { inferScenes, uniqueScenes } from '../src/scenes.js';
 
@@ -88,6 +88,18 @@ test('advanced query dates, counts and viewed flags are strict and have canonica
     ...['0000-01-01T00:00:00Z', '2026-02-30T00:00:00Z', '2026-11-01', '2026-11-01T00:00:00', '2026-11-01T00:00:00+01:00',
       '2026-11-01T00:00:00.1234567Z'].map(start_at => ({ start_at })),
   ]) assert.throws(() => validateQuery(invalid), /invalid_request/u);
+});
+
+test('save-count scope preserves other filters while rejecting count bounds and every pagination field', () => {
+  const scope = parse('saveCountScope', { keyword: 'rinse', language: 'en', kind: 'word', scene: 'Kitchen',
+    status: 'mastered', favorite: true, viewed: false, date_field: 'created_at', start_at: '2026-11-01T00:00:00Z' });
+  assert.equal(scope.start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(scope.favorite, true); assert.equal(scope.viewed, false);
+  assert.equal(scope.needs_enrichment, false);
+  for (const key of ['min_encounters', 'max_encounters', 'limit', 'offset', 'cursor'])
+    for (const value of [null, 1]) assert.throws(() => parse('saveCountScope', { [key]: value }), /invalid_request/u);
+  assert.throws(() => parse('saveCountScope', { start_at: '2026-11-02T00:00:00Z', end_at: '2026-11-01T00:00:00Z' }), /invalid_request/u);
+  assert.throws(() => parse('saveCountScope', { viewed: 'true' }), /invalid_request/u);
 });
 
 test('supplementary English instructions accept trimmed empty values and enforce Unicode scalar limits', () => {

@@ -111,6 +111,14 @@ rank followed by most recent encounter and ID.
 expansion entry, and null/omission keeps both. Omitted/null date or count bounds
 are unrestricted; counts are strict positive integers up to `9007199254740991`.
 
+`GET /v1/points/save-counts` returns exact `{total,once,repeated}` for the complete
+matching scope, where once means `encounter_count=1` and repeated means greater
+than one. It accepts every other point-query filter, including dates and viewed,
+but rejects `min_encounters`, `max_encounters`, `limit`, `offset` and `cursor`.
+It is a read-only REST endpoint with no MCP tool; counts are SQL aggregates,
+never totals from the current page. The legacy `needs_enrichment` filter retains
+the same Unicode-normalized distinct-example rule as record queries.
+
 `POST /v1/points/:id/view` requires `memory:write` and a zero-byte request body.
 Do not send `{}` or a client timestamp; nonempty bodies and query parameters are rejected.
 It records only the first server timestamp in tenant-scoped `lm_point_views`,

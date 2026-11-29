@@ -136,6 +136,11 @@ test('Node and Python share identities, receipts, revisions, scenes, senses and 
   assert.deepEqual(new Set([...firstViewed.records, ...secondViewed.records].map(record => record.id)), new Set([id, avenue]));
   assert.equal(secondViewed.next_cursor, null);
   assert.deepEqual((await repository.query({ viewed: false })).records.map(record => record.id), [boulevard]);
+  const countScope = { favorite: true, viewed: true, date_field: 'created_at', start_at: '2000-01-01T00:00:00Z',
+    end_at: '2100-01-01T00:00:00Z' };
+  assert.deepEqual(await repository.save_counts(countScope), { total: 2, once: 1, repeated: 1 });
+  assert.deepEqual(python('save_counts', [], countScope), await repository.save_counts(countScope));
+  assert.deepEqual(python('save_counts'), { total: 3, once: 2, repeated: 1 });
 
   assert.equal((await repository.settings({ explanation_language: 'zh' })).explanation_language, 'zh');
   assert.equal(python('settings').explanation_language, 'zh');

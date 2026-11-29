@@ -98,6 +98,7 @@ class MockCloud:
         self.imports = []
         self.import_status = 200
         self.requests = []
+        self.point_metadata_requests = []
         self.lightweight_capture = False
         self.single_call_status = 200
         self.audio_requests = []
@@ -140,6 +141,13 @@ class MockCloud:
             if not request.headers.get("authorization"):
                 return httpx.Response(401, headers={"WWW-Authenticate": 'Bearer resource_metadata="' + account.PRM + '"'})
             if request.url.path.startswith("/v1/"):
+                if request.url.path == "/v1/points/save-counts" or request.url.path.endswith("/view"):
+                    self.point_metadata_requests.append({"method": request.method, "path": request.url.path,
+                        "params": dict(request.url.params), "body": request.content})
+                    if request.url.path == "/v1/points/save-counts":
+                        return httpx.Response(200, json={"total": 7, "once": 3, "repeated": 4})
+                    return httpx.Response(200, json={"status": "recorded",
+                        "record_id": int(request.url.path.split("/")[-2]), "viewed": True})
                 if request.url.path.endswith("/audio"):
                     self.audio_requests.append(request)
                     values = {"stream": self.audio_stream} if self.audio_stream is not None else {"content": b"RIFF-fixture-audio"}
@@ -655,6 +663,37 @@ class DesktopAccountTests(unittest.TestCase):
             with self.assertRaises(account.AccountError) as raised:
                 pending.result(timeout=5)
         self.assertEqual(raised.exception.code, "account_changed")
+
+    def test_save_counts_and_point_view_use_exact_authenticated_rest_contracts(self):
+        self.login()
+        epoch = self.manager.status()["epoch"]
+        result = self.manager.request_api("GET", "/v1/points/save-counts", params={"favorite": True, "viewed": False,
+            "language": "en", "date_field": "created_at", "start_at": "2026-11-01T00:00:00Z"}, expected_epoch=epoch)
+        self.assertEqual(result, {"total": 7, "once": 3, "repeated": 4})
+        counts = self.cloud.point_metadata_requests[-1]
+        self.assertEqual((counts["method"], counts["body"]), ("GET", b""))
+        self.assertEqual(counts["params"]["favorite"], "true")
+        self.assertEqual(counts["params"]["viewed"], "false")
+        self.assertEqual(counts["params"]["start_at"], "2026-11-01T00:00:00Z")
+        self.assertNotIn("end_at", counts["params"])
+        self.assertEqual(self.manager.request_api("POST", "/v1/points/900/view", expected_epoch=epoch),
+                         {"status": "recorded", "record_id": 900, "viewed": True})
+        self.assertEqual(self.cloud.point_metadata_requests[-1], {"method": "POST", "path": "/v1/points/900/view", "params": {}, "body": b""})
+        before = len(self.cloud.point_metadata_requests)
+        for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 1}, {"cursor": "opaque"}, {"favorite": "true"}):
+            with self.assertRaises(ValueError):
+                self.manager.request_api("GET", "/v1/points/save-counts", params=invalid, expected_epoch=epoch)
+        for method, path, body in (("GET", "/v1/points/900/view", None), ("POST", "/v1/points/900/view", {}),
+                                    ("POST", "/v1/points/0/view", None), ("POST", "/v1/points/9007199254740992/view", None)):
+            with self.assertRaises(ValueError):
+                self.manager.request_api(method, path, json=body, expected_epoch=epoch)
+        self.assertEqual(len(self.cloud.point_metadata_requests), before)
+        self.manager.disconnect()
+        for method, path in (("GET", "/v1/points/save-counts"), ("POST", "/v1/points/900/view")):
+            with self.assertRaises(account.AccountError) as raised:
+                self.manager.request_api(method, path, expected_epoch=epoch)
+            self.assertEqual(raised.exception.code, "account_changed")
+        self.assertEqual(len(self.cloud.point_metadata_requests), before)
 
     def test_rest_boundary_404_and_expected_epoch_reject_before_any_write(self):
         self.login()

@@ -466,6 +466,31 @@ test('REST and MCP advanced query arguments normalize UTC dates and reject inval
   for (const key of ['date_field', 'start_at', 'end_at', 'min_encounters', 'max_encounters', 'viewed']) assert.ok(schema.properties[key]);
 });
 
+test('save-count distribution is a strict tenant-scoped REST read without count or pagination bounds', async t => {
+  const seen = [];
+  const { call, rpc } = await fixture(t, { repositoryFactory: principal => ({ async save_counts(scope) {
+    seen.push({ principal, scope }); return principal.subject === 'bob'
+      ? { total: 0, once: 0, repeated: 0 } : { total: 17, once: 5, repeated: 12 };
+  } }), webAllowedOrigins: 'https://learn.example' });
+  const params = new URLSearchParams({ keyword: 'needle', language: 'en', kind: 'word', scene: 'Kitchen', status: 'new',
+    favorite: 'true', date_field: 'created_at', start_at: '2026-11-01T00:00:00Z', end_at: '2026-11-04T00:00:00Z',
+    viewed: 'false', include_variants: 'true', needs_enrichment: 'true' });
+  const result = await call(`/v1/points/save-counts?${params}`, { headers: { Origin: 'https://learn.example' } });
+  assert.equal(result.status, 200); assert.deepEqual(result.body, { total: 17, once: 5, repeated: 12 });
+  assert.equal(result.headers.get('access-control-allow-origin'), 'https://learn.example');
+  assert.equal(seen[0].principal.subject, 'alice');
+  assert.equal(seen[0].scope.start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(seen[0].scope.viewed, false); assert.equal(seen[0].scope.needs_enrichment, true);
+  assert.deepEqual((await call('/v1/points/save-counts', { subject: 'bob' })).body, { total: 0, once: 0, repeated: 0 });
+  assert.equal((await call('/v1/points/save-counts', { authorization: '' })).status, 401);
+  assert.equal((await call('/v1/points/save-counts', { method: 'POST' })).status, 405);
+  for (const query of ['min_encounters=1', 'max_encounters=1', 'min_encounters=0', 'limit=50', 'offset=0', 'cursor=',
+    'viewed=null', 'date_field=viewed_at', 'start_at=2026-11-04T00%3A00%3A00Z&end_at=2026-11-01T00%3A00%3A00Z'])
+    assert.equal((await call(`/v1/points/save-counts?${query}`)).status, 422);
+  const tools = (await rpc()).body.result.tools;
+  assert.equal(tools.length, 14); assert.equal(tools.some(tool => tool.name === 'save_counts'), false);
+});
+
 test("fresh stateless MCP requests initialize/list/call and concurrent users never share tool responses", async (t) => {
   const { rpc, call } = await fixture(t);
   const init = await rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "api-tests", version: "1" } });
