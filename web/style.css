@@ -644,6 +644,7 @@ input[role="switch"]:checked::after {
 .entry-action > span { display: none; }
 .entry-favorite:hover:not(:disabled), .entry-favorite[aria-pressed="true"] { color: var(--text); background: transparent; border-color: transparent; }
 .entry-favorite[aria-pressed="true"] svg { fill: currentColor; }
+.entry-listen:hover:not(:disabled), .entry-delete:hover:not(:disabled) { background: transparent; border-color: transparent; }
 .entry-delete:hover:not(:disabled) { color: var(--error); }
 .delete-confirm { border-color: var(--error); background: var(--error); color: var(--bg); }
 .delete-confirm:hover:not(:disabled) { background: var(--error); opacity: .88; }
@@ -652,7 +653,7 @@ input[role="switch"]:checked::after {
 .entry-save-count { font-size: inherit; white-space: nowrap; }
 .entry-summary-meta small { font-size: inherit; }
 .entry-listen { display: inline-flex; flex: 0 0 var(--entry-icon-size); align-items: center; justify-content: center; width: var(--entry-icon-size); height: var(--entry-icon-size); min-height: var(--entry-icon-size); padding: 6px; color: var(--muted); }
-.entry-listen.is-speaking { color: var(--text); background: var(--surface); }
+.entry-listen.is-speaking { color: var(--text); background: transparent; }
 .entry-heading h3 { min-width: 0; font-size: 16px; font-weight: 550; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .entry-chevron { justify-self: center; width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateY(-2px) rotate(45deg); transition: transform 200ms var(--ease); }
 summary[aria-expanded="true"] .entry-chevron { transform: translateY(2px) rotate(225deg); }

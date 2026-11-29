@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 89 keeps the entry pronunciation and delete buttons transparent like the
+bookmark, including hover and pronunciation playback states.
+
 Beta 88 removes the inner focus frame from inline note editing, keeping the
 note's appearance and layout the same when it receives focus.
 
