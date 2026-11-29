@@ -600,8 +600,9 @@ input[role="switch"]:checked::after {
 .history-selectors.has-status-filter { display: grid; grid-template-columns: minmax(95px, .8fr) minmax(130px, 1.2fr) minmax(130px, 1fr) auto; flex-basis: 670px; }
 .history-status { min-width: 0; }
 .history-more-filters { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; white-space: nowrap; }
+.history-more-filters > svg { display: block; flex: none; }
+.history-more-filters > span { line-height: 1; }
 .history-more-filters[data-active="true"] { border-color: var(--muted); background: var(--raised); }
-.history-more-filters small { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; font-size: 10px; color: var(--bg); background: var(--text); }
 #filters-dialog { width: min(500px, calc(100vw - 32px)); }
 #filter-fields { padding: 0; margin: 0; border: 0; min-width: 0; }
 .filter-section { padding: 16px 0; border-bottom: 1px solid var(--line); }

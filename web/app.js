@@ -276,12 +276,9 @@ function renderStatus() {
   statusPicker.setValue(selectedStatus);
 }
 function renderAdvancedFilters() {
-  const count = advancedFilterCount(selectedAdvanced);
-  const badge = $("#filters-count");
-  badge.textContent = count;
-  badge.hidden = !count;
-  $("#filters-open").dataset.active = String(count > 0);
-  $("#filters-open").setAttribute("aria-label", count ? t("filterActiveCount", { count }) : t("filterButton"));
+  const active = advancedFilterCount(selectedAdvanced) > 0;
+  $("#filters-open").dataset.active = String(active);
+  $("#filters-open").setAttribute("aria-label", t(active ? "filterActive" : "filterButton"));
   $("#filters-dialog .dialog-close").setAttribute("aria-label", t("close"));
 }
 async function applyAdvancedFilters(next, isCurrent) {
