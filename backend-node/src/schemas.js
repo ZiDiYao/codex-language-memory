@@ -138,7 +138,13 @@ const quizValid = value => value.mode !== 'combined' || value.modes === undefine
 const quizPreview = z.object({ ...quizOptions, request_id: requestId.optional() }).strict().refine(quizValid, { message: 'invalid_request' });
 const quizStart = z.object({ ...quizOptions, request_id: requestId }).strict().refine(quizValid, { message: 'invalid_request' });
 const quizSessionId = z.string().uuid().transform(value => value.toLowerCase());
-const quizAnswer = z.object({ question_id: quizSessionId, answer: string({ min: 1, max: 500, trim: false }), request_id: requestId }).strict();
+const quizAnswer = z.preprocess(value => value && typeof value === 'object' && !Array.isArray(value)
+  && !Object.hasOwn(value, 'answer_kind') ? { ...value, answer_kind: 'typed' } : value,
+z.discriminatedUnion('answer_kind', [
+  z.object({ question_id: quizSessionId, answer_kind: z.literal('typed'),
+    answer: string({ min: 1, max: 500, trim: false }), request_id: requestId }).strict(),
+  z.object({ question_id: quizSessionId, answer_kind: z.literal('unknown'), request_id: requestId }).strict(),
+]));
 const quizNext = z.object({ question_id: quizSessionId, request_id: requestId }).strict();
 export const schemas = { quizPreview, quizStart, quizAnswer, quizNext, quizSessionId, activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
   KnowledgePoint: point, Patch: patch, Review: review, LearningSettings: settings, SettingsPatch: settingsPatch,

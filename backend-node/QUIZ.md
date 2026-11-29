@@ -5,9 +5,10 @@ sends choices and actual answers; the server chooses words, prepares prompts,
 checks spelling, records the attempt, advances the round and restores progress.
 No quiz action creates a learning encounter or an inferred FSRS/mastery rating.
 
-The Node extension migration is `0007_quiz`. It adds `lm_quiz_materials`,
-`lm_quiz_sessions` and `lm_quiz_questions`, while retaining the shared Python
-Alembic revision. Quiz rows cascade when their tenant or word is deleted.
+The Node extension head is `0008_quiz_attempts`. `0007_quiz` adds materials,
+sessions and questions; `0008_quiz_attempts` adds the independent word-linked
+result ledger `lm_quiz_attempts`, while retaining the shared Python Alembic
+revision. Quiz rows cascade when their tenant or word is deleted.
 
 ## Preparation
 
@@ -38,7 +39,9 @@ currently loaded page.
 - `POST /v1/quiz/sessions`: the same choices with a required `request_id`.
 - `GET /v1/quiz/sessions/:session_id`: restore the server round.
 - `POST /v1/quiz/sessions/:session_id/answers`:
-  `{question_id,answer,request_id}`; at most 500 Unicode code points.
+  typed answers use `{question_id,answer,request_id,answer_kind?:"typed"}`;
+  at most 500 Unicode code points. Explicit **I don't know** uses
+  `{question_id,request_id,answer_kind:"unknown"}` without an `answer` property.
 - `POST /v1/quiz/sessions/:session_id/next`: `{question_id,request_id}`.
 - `GET /v1/quiz/sessions/:session_id/questions/:question_id/audio`: binary audio
   for the owned, current question, only if that question includes the audio cue.
@@ -52,18 +55,39 @@ remain eligible for image/meaning questions, while explicit audio rounds select
 only supported words and random rounds omit the audio cue for unsupported words.
 
 Round responses are `{session:{id,status,phase,mode,modes,count,total,answered,
-correct,skipped,question,feedback}}`. Active questions expose their UUID and cue
+correct,incorrect,unknown,skipped,question,feedback}}`. Active questions expose their UUID and cue
 prompt, plus `record_id` only for audio. Expected answers are absent until an
-actual answer has been accepted. Feedback is `{correct,answer,expected_answer}`.
+actual response has been accepted. Feedback is `{correct,outcome,answer_kind,
+knowledge_rank,answer,expected_answer,word_stats}`. Outcomes are `correct`,
+`incorrect` and `unknown`, with ranks 2, 1 and 0 respectively. `correct` remains
+a compatible boolean; an unknown response has `answer:null`, rather than
+invented text or an empty typed answer. Session and resume summaries count
+incorrect and unknown separately.
 Matching uses the existing Unicode NFKC/case/whitespace normalization without
 fuzzy spelling correction or punctuation removal. Feedback remains current until
 an explicit Next request; a recreated repository/process can restore it.
 
-Request IDs bind creation and attempts to their original content. Replays cannot
+Each accepted response inserts one ledger row in the same transaction as the
+question state. It links the tenant, source word, session and question, and stores
+the original content source, server attempt time, request key, answer kind and
+outcome. The database derives the rank and rejects incompatible kind/outcome
+combinations. Unique question/request constraints prevent duplicate attempts.
+Migration backfills only definitive actual old typed submissions; absent data
+is never inferred to mean unknown. Original typed request digests remain valid.
+
+Feedback's `word_stats` contains `attempts`, `correct_count`, `incorrect_count`,
+`unknown_count`, `last_outcome` and `last_knowledge_rank`. These counts are
+aggregated from the separate tenant-and-word ledger across historical source
+versions; latest results use persisted attempt time and row ID as a stable
+tiebreak. Vocabulary rows, encounter counts and FSRS state remain independent.
+
+Request IDs bind creation and attempts to their original content and answer kind. Replays cannot
 score twice or advance twice. A preparing round can fill using the same creation
 request ID once its material is ready. Changed word content invalidates a stale
-question, clears its answer/prompt and skips it. Deletion removes the retained
-question and prepared payload through the owned composite foreign keys.
+question, clears its active answer/prompt and skips it. Its actual historical
+attempt remains in the separate ledger, with the original source snapshot.
+Per-round totals exclude invalidated questions. Deletion removes the retained
+question, attempts and prepared payload through the owned composite foreign keys.
 
 Quiz audio checks the current question and saved-content source both before and
 after synthesis. A word edit, deletion or question advance during synthesis

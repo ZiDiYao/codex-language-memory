@@ -108,7 +108,9 @@ dbtest('server answers and progression are durable and idempotent without reveal
   assert.equal((await repo.quiz_next(initial.id, { question_id: initial.question.id, request_id: randomUUID() })).error, 'answer_required');
   const answer = { question_id: initial.question.id, answer: ' ＣＥＬＥＲＹ ', request_id: randomUUID() };
   const feedback = (await repo.quiz_answer(initial.id, answer)).session;
-  assert.deepEqual(feedback.feedback, { correct: true, answer: answer.answer, expected_answer: 'celery' });
+  assert.deepEqual(feedback.feedback, { correct: true, outcome: 'correct', answer_kind: 'typed', knowledge_rank: 2,
+    answer: answer.answer, expected_answer: 'celery', word_stats: { attempts: 1, correct_count: 1,
+      incorrect_count: 0, unknown_count: 0, last_outcome: 'correct', last_knowledge_rank: 2 } });
   assert.equal(feedback.answered, 1); assert.equal(feedback.correct, 1); assert.equal(feedback.phase, 'feedback');
   assert.deepEqual((await repo.quiz_answer(initial.id, answer)).session, feedback);
   assert.equal((await repo.quiz_answer(initial.id, { ...answer, answer: 'wrong' })).error, 'request_id_conflict');

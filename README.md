@@ -32,6 +32,12 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 90 adds an explicit “I don't know” Quiz response. Independent Quiz attempts
+link to the source word and distinguish correct, incorrect and unknown outcomes,
+with unknown ranked below an incorrect attempt and counted separately. Quiz
+setup keeps controls stable while choices refresh. Audio prompts use a centered
+speaker icon with a gentle continuous pulse (static with reduced motion).
+
 Beta 89 keeps the entry pronunciation and delete buttons transparent like the
 bookmark, including hover and pronunciation playback states.
 

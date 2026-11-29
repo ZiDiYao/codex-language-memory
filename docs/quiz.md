@@ -12,8 +12,8 @@ word. Scope defaults to Saved words and supports all entries or Not saved,
 language, scene and inclusive local dates added. Rounds contain at most the
 selected 10, 20 or 50 eligible prepared words, sampled across the complete scope.
 
-The server returns one question without its answer. The learner types an answer,
-submits it, sees feedback and advances explicitly. Case and Unicode whitespace
+The server returns one question without its answer. The learner types an answer
+or explicitly chooses **I don't know**, sees feedback and advances explicitly. Case and Unicode whitespace
 are normalized; spelling is not graded by a fuzzy browser comparison. An
 ambiguous network failure retains the same idempotency key for a retry. Closing
 the modal or reloading does not erase a round: the preview discovers an unfinished
@@ -27,6 +27,16 @@ saves and enrichment commits refresh materials; starting a round does not invoke
 a language model. Current material is derived from a saved word's meaning or
 explanation, with the answer masked out of the clue. Unready words are reported
 separately from ready words.
+
+Migration `0008_quiz_attempts` adds an independent Quiz result table linked to
+the tenant, word, round and question. Correct, incorrect and unknown are distinct
+stored outcomes, ordered as ranks 2, 1 and 0. Typed mistakes and explicit unknown
+responses have separate counters in round results and per-word aggregates.
+An unknown response has no fabricated answer text. Each request is committed
+once; retries cannot add another result or change the original response kind.
+Historical attempts retain their content source when a word is edited, while
+word deletion removes its retained Quiz data. Only definite actual legacy typed
+submissions are backfilled; missing history is never treated as unknown.
 
 Audio uses the authenticated saved-record speech service. Audio-only starts are
 unavailable when that service is disabled, and Random excludes audio in that

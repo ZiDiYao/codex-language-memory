@@ -356,18 +356,19 @@
           </div>
           <p id="quiz-meaning" class="quiz-meaning" hidden></p>
           <button id="quiz-play-audio" type="button" class="quiz-audio" hidden>
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></svg>
-            <span data-i18n="quizPlayAudio"></span>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></svg>
+            <span class="sr-only" data-i18n="quizPlayAudio"></span>
           </button>
           <form id="quiz-answer-form" autocomplete="off">
             <label for="quiz-answer" class="field-label" data-i18n="quizAnswerLabel"></label>
             <input id="quiz-answer" class="quiz-answer" type="text" maxlength="500" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-            <div class="dialog-actions"><button id="quiz-check" class="quiz-primary" type="submit" data-i18n="quizCheck"></button><button id="quiz-next" class="quiz-primary" type="button" data-i18n="quizNext" hidden></button></div>
+            <div class="dialog-actions quiz-answer-actions"><button id="quiz-unknown" type="button" class="subtle" data-i18n="quizDontKnow"></button><button id="quiz-check" class="quiz-primary" type="submit" data-i18n="quizCheck"></button><button id="quiz-next" class="quiz-primary" type="button" data-i18n="quizNext" hidden></button></div>
           </form>
         </section>
         <section id="quiz-results" class="quiz-results" hidden>
           <h3 data-i18n="quizComplete"></h3>
           <p id="quiz-score" class="quiz-score"></p>
+          <p id="quiz-outcomes" class="help" hidden></p>
           <p id="quiz-skipped" class="help" hidden></p>
           <div class="dialog-actions"><button id="quiz-new" type="button" class="subtle" data-i18n="quizNew"></button><button id="quiz-finish" class="quiz-primary" type="button" data-i18n="quizDone"></button></div>
         </section>

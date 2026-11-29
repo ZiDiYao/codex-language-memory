@@ -62,6 +62,58 @@ test("ambiguous answer failures preserve the original answer and request ID for 
   assert.equal(f.run.answerUnconfirmed, false);
 });
 
+test("I don't know records an explicit unknown intent without answer text and blocks a racing typed submit", async () => {
+  const response = deferred(), f = fixture(() => response.promise);
+  f.run.session = active();
+  const pending = f.run.unknown();
+  assert.equal(await f.run.answer("a racing answer"), false);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0], { action: "quiz/answer", args: {
+    session_id: "session-a", question_id: "question-a", request_id: "request-1", answer_kind: "unknown",
+  } });
+  assert.equal(Object.hasOwn(f.calls[0].args, "answer"), false);
+  response.resolve({ session: active({ phase: "feedback", answered: 1, incorrect: 0, unknown: 1,
+    feedback: { correct: false, outcome: "unknown", answer_kind: "unknown", knowledge_rank: 0,
+      answer: null, expected_answer: "Server answer" } }) });
+  assert.equal(await pending, true);
+  assert.equal(f.run.session.feedback.outcome, "unknown");
+  assert.equal(f.run.session.incorrect, 0);
+  assert.equal(f.run.session.unknown, 1);
+});
+
+test("an unknown retry keeps its original request and never invents answer text after an ambiguous failure", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw new Error("network");
+    return { session: active({ phase: "feedback", answered: 1, incorrect: 0, unknown: 1,
+      feedback: { correct: false, outcome: "unknown", answer_kind: "unknown", knowledge_rank: 0,
+        answer: null, expected_answer: "Server answer" } }) };
+  });
+  f.run.session = active();
+  assert.equal(await f.run.unknown(), false);
+  assert.equal(f.run.pendingAnswerKind, "unknown");
+  assert.equal(f.run.session.answered, 0);
+  assert.equal(await f.run.answer("must not become a new typed attempt"), true);
+  assert.deepEqual(f.calls[0].args, f.calls[1].args);
+  assert.equal(Object.hasOwn(f.calls[1].args, "answer"), false);
+  assert.equal(f.run.pendingAnswerKind, null);
+});
+
+test("a typed retry cannot be changed to unknown when its save is unconfirmed", async () => {
+  let attempts = 0;
+  const f = fixture(async () => {
+    if (++attempts === 1) throw new Error("network");
+    return { session: active({ phase: "feedback", answered: 1,
+      feedback: { correct: false, answer: "typed attempt", expected_answer: "Server answer" } }) };
+  });
+  f.run.session = active();
+  assert.equal(await f.run.answer("typed attempt"), false);
+  assert.equal(f.run.pendingAnswerKind, "typed");
+  assert.equal(await f.run.unknown(), true);
+  assert.deepEqual(f.calls[0].args, f.calls[1].args);
+  assert.equal(Object.hasOwn(f.calls[1].args, "answer_kind"), false);
+});
+
 test("a definite stale-question conflict reads the server's next question without submitting the old answer again", async () => {
   const f = fixture(async (action) => {
     if (action === "quiz/answer") throw new Error("stale_question");
@@ -117,4 +169,20 @@ test("malformed or empty success envelopes never pretend that an answer was save
   assert.equal(f.run.answerUnconfirmed, true);
   assert.equal(f.run.session.answered, 0);
   assert.equal(f.run.error, "quizRequestFailed");
+});
+
+test("null answers are accepted only for a consistent explicit unknown result", async () => {
+  for (const patch of [
+    { answer_kind: "typed", outcome: "incorrect", answer: null },
+    { answer_kind: "unknown", outcome: "unknown", answer: "invented text" },
+    { answer_kind: "unknown", outcome: "incorrect", answer: null },
+    { answer_kind: "unknown", outcome: "unknown", answer: null, correct: true },
+  ]) {
+    const f = fixture(async () => ({ session: active({ phase: "feedback", answered: 1,
+      feedback: { correct: false, expected_answer: "Server answer", ...patch } }) }));
+    f.run.session = active();
+    assert.equal(await f.run.unknown(), false);
+    assert.equal(f.run.pendingAnswerKind, "unknown");
+    assert.equal(f.run.session.answered, 0);
+  }
 });

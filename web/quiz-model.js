@@ -26,13 +26,19 @@ function requestId() {
 
 function checkedSession(response) {
   const session = response?.session;
+  const feedback = session?.feedback;
+  const unknown = feedback?.answer_kind === "unknown";
   if (!session || typeof session.id !== "string" || !["active", "complete", "empty", "preparing"].includes(session.status)
       || ![session.total, session.answered, session.correct].every((value) => Number.isSafeInteger(value) && value >= 0)
       || session.answered > session.total || session.correct > session.answered
+      || [session.incorrect, session.unknown].some((value) => value !== undefined && (!Number.isSafeInteger(value) || value < 0))
+      || (session.incorrect !== undefined && session.unknown !== undefined && session.correct + session.incorrect + session.unknown !== session.answered)
       || (session.status === "active" && (!session.total || !["question", "feedback"].includes(session.phase)
         || !session.question || typeof session.question.id !== "string"))
-      || (session.phase === "feedback" && (typeof session.feedback?.correct !== "boolean"
-        || typeof session.feedback?.answer !== "string" || typeof session.feedback?.expected_answer !== "string")))
+      || (session.phase === "feedback" && (typeof feedback?.correct !== "boolean" || typeof feedback?.expected_answer !== "string"
+        || (unknown ? feedback.answer !== null || feedback.outcome !== "unknown" || feedback.correct
+          : typeof feedback.answer !== "string" || (feedback.answer_kind !== undefined && feedback.answer_kind !== "typed")
+            || (feedback.outcome !== undefined && !["correct", "incorrect"].includes(feedback.outcome))))))
     throw new Error("quizRequestFailed");
   return session;
 }
@@ -60,6 +66,10 @@ export class QuizRun {
 
   get answerUnconfirmed() {
     return !!this.pendingAnswer && this.pendingAnswer.question_id === this.session?.question?.id;
+  }
+
+  get pendingAnswerKind() {
+    return this.answerUnconfirmed ? this.pendingAnswer.answer_kind || "typed" : null;
   }
 
   async request(action, args) {
@@ -111,11 +121,18 @@ export class QuizRun {
   }
 
   answer(answer) {
-    if (this.busy || this.session?.status !== "active" || this.session.phase !== "question" || !answer.trim())
+    if (typeof answer !== "string" || (!answer.trim() && !this.answerUnconfirmed)) return Promise.resolve(false);
+    return this.submitAnswer({ answer });
+  }
+
+  unknown() { return this.submitAnswer({ answer_kind: "unknown" }); }
+
+  submitAnswer(intent) {
+    if (this.busy || this.session?.status !== "active" || this.session.phase !== "question")
       return Promise.resolve(false);
     const questionId = this.session.question.id;
     if (this.pendingAnswer?.question_id !== questionId) this.pendingAnswer = {
-      session_id: this.session.id, question_id: questionId, answer, request_id: this.makeRequestId(),
+      session_id: this.session.id, question_id: questionId, request_id: this.makeRequestId(), ...intent,
     };
     return this.request("quiz/answer", this.pendingAnswer);
   }

@@ -59,8 +59,20 @@ test('quiz transport binds every request to verified principal and exposes the b
   assert.equal(f.calls[0].principal.subject, 'alice'); assert.equal(f.calls[1].principal.subject, 'bob');
   assert.equal(f.calls[1].options.audioAvailable, true);
   assert.equal(f.calls[3].input.answer, 'actual answer');
+  assert.equal(f.calls[3].input.answer_kind, 'typed');
   assert.equal((await (await f.call('/v1/settings')).json())._capabilities.quiz, true);
   assert.deepEqual(f.logs, []);
+});
+
+test('unknown submissions preserve explicit intent and cannot carry fabricated answer or outcome data', async t => {
+  const f = await fixture(t), path = '/v1/quiz/sessions/' + f.session.id + '/answers';
+  const unknown = { question_id: f.session.question.id, request_id: randomUUID(), answer_kind: 'unknown' };
+  assert.equal((await f.call(path, { method: 'POST', body: unknown })).status, 200);
+  assert.deepEqual(f.calls[0].input, unknown); assert.equal('answer' in f.calls[0].input, false);
+  for (const patch of [{ answer: null }, { answer: '' }, { answer: 'I do not know' }, { outcome: 'correct' }, { knowledge_rank: 2 }])
+    assert.equal((await f.call(path, { method: 'POST', body: { ...unknown, ...patch } })).status, 422);
+  assert.equal((await f.call(path, { method: 'POST', body: { question_id: unknown.question_id, request_id: randomUUID(), answer_kind: 'typed' } })).status, 422);
+  assert.equal(f.calls.length, 1);
 });
 
 test('quiz routes reject forged scopes, wrong methods, query parameters and invalid payloads before repository access', async t => {

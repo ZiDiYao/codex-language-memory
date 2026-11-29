@@ -59,15 +59,29 @@ class QuizRead(StrictModel):
 
 class QuizAnswerBody(StrictModel):
     question_id: QuizId
-    answer: Annotated[str, StringConstraints(min_length=1, max_length=500)]
+    answer: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
+    answer_kind: Literal["typed", "unknown"] | None = None
     request_id: RequestId
 
     @field_validator("answer")
     @classmethod
     def valid_answer_text(cls, value):
+        if value is None:
+            return value
         if any(char == "\x00" or 0xD800 <= ord(char) <= 0xDFFF for char in value):
             raise ValueError("Invalid answer text")
         return value
+
+    @model_validator(mode="after")
+    def explicit_unknown_or_typed_answer(self):
+        if "answer_kind" in self.model_fields_set and self.answer_kind is None:
+            raise ValueError("Invalid answer kind")
+        if self.answer_kind == "unknown":
+            if "answer" in self.model_fields_set:
+                raise ValueError("Unknown responses must not contain an answer")
+        elif self.answer is None:
+            raise ValueError("Typed responses require an answer")
+        return self
 
 
 class QuizAnswer(QuizAnswerBody):

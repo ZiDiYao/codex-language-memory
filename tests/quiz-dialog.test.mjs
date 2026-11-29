@@ -6,22 +6,28 @@ globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeE
 const { QuizDialog } = await import("../web/quiz-dialog.js");
 
 class Node {
-  constructor() { this.textContent = ""; this.children = []; this.value = ""; this.hidden = false; this.classes = new Set();
+  constructor(tag = "div") { this.tag = tag; this.textContent = ""; this.children = []; this.value = ""; this.hidden = false; this.classes = new Set();
+    this.dataset = {}; this.attributes = new Map(); this.events = new Map(); this.replacements = 0;
     this.classList = { toggle: (name, value) => value ? this.classes.add(name) : this.classes.delete(name) }; }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) { this.replacements++; this.children = children; }
   append(...children) { this.children.push(...children); }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name); }
+  addEventListener(name, callback) { this.events.set(name, callback); }
+  fire(name) { this.events.get(name)?.({ target: this }); }
+  querySelectorAll(tag) { return this.children.flatMap((node) => [...(node.tag === tag ? [node] : []), ...node.querySelectorAll(tag)]); }
   removeAttribute(name) { delete this[name]; }
-  focus(options) { this.focused = options; }
+  focus(options) { this.focused = options; document.activeElement = this; }
 }
 
 function fixture() {
   const nodes = new Map(), dialog = Object.create(QuizDialog.prototype);
   const pick = (name) => { if (!nodes.has(name)) nodes.set(name, new Node()); return nodes.get(name); };
-  globalThis.document = { createElement: () => new Node() };
+  globalThis.document = { createElement: (tag) => new Node(tag) };
   let source = 1;
   const picker = () => ({ value: "", setValue(value) { this.value = value; }, setLabel() {}, setOptions() {}, button: {} });
   Object.assign(dialog, {
-    root: { open: true, dataset: {} }, pick, generation: 0, previewVersion: 0, sceneVersion: 0,
+    root: { open: true, dataset: {}, setAttribute() {} }, pick, generation: 0, previewVersion: 0, sceneVersion: 0,
     view: "round", mode: "random", cues: new Set(["image", "audio", "meaning"]),
     pickers: { language: picker(), saved: picker(), scene: picker(), count: { ...picker(), value: "10" } },
     dates: { from: "", through: "" }, sceneCatalog: [],
@@ -69,6 +75,43 @@ test("audio-only questions hide image and meaning while results use server score
   assert.equal(pick("round").hidden, true);
   assert.equal(pick("results").hidden, false);
   assert.equal(pick("score").textContent, "1 / 2 correct");
+});
+
+test("unknown feedback and results remain separate from wrong typed answers", () => {
+  const { dialog, pick } = fixture();
+  dialog.run.session = session({ phase: "feedback", answered: 1, incorrect: 0, unknown: 1,
+    feedback: { correct: false, outcome: "unknown", answer_kind: "unknown", answer: null, expected_answer: "Server answer" } });
+  pick("answer").value = "unfinished typing";
+  dialog.renderRun();
+  assert.equal(pick("answer").value, "");
+  assert.equal(pick("feedback").children[0].className, "quiz-unknown");
+  assert.equal(pick("feedback").children[0].textContent, messages.en.quizUnknown);
+  assert.equal(pick("feedback").children[1].textContent, "Answer: Server answer");
+  assert.equal(pick("unknown").hidden, true);
+  dialog.run.session = session({ status: "complete", phase: "complete", question: null, total: 3,
+    answered: 3, correct: 1, incorrect: 1, unknown: 1 });
+  dialog.renderRun();
+  assert.equal(pick("score").textContent, "1 / 3 correct");
+  assert.equal(pick("outcomes").textContent, "1 incorrect · 1 didn't know");
+  assert.equal(pick("outcomes").hidden, false);
+});
+
+test("an unresolved answer keeps the opposite action disabled while allowing an explicit retry", () => {
+  const { dialog, pick } = fixture();
+  delete dialog.updateControls;
+  dialog.dates.trigger = {};
+  dialog.run.session = session();
+  pick("answer").value = "partial answer";
+  dialog.run.answerUnconfirmed = true;
+  dialog.run.pendingAnswerKind = "unknown";
+  dialog.updateControls();
+  assert.equal(pick("answer").readOnly, true);
+  assert.equal(pick("check").disabled, true);
+  assert.equal(pick("unknown").disabled, false);
+  dialog.run.pendingAnswerKind = "typed";
+  dialog.updateControls();
+  assert.equal(pick("check").disabled, false);
+  assert.equal(pick("unknown").disabled, true);
 });
 
 test("prepared images replace the placeholder only after loading and restore the clue on failure", () => {
@@ -157,4 +200,53 @@ test("removing unavailable audio from Combined refreshes the usable word count",
   assert.deepEqual(calls[1].modes, ["image", "meaning"]);
   assert.equal(dialog.preview.ready_count, 2);
   assert.equal(dialog.previewLoading, false);
+});
+
+test("a known resumable round stays in place during preview loading and errors until a confirmed response clears it", async () => {
+  const { dialog, pick } = fixture(), pending = [];
+  dialog.view = "setup";
+  dialog.api = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  const ready = { eligible_count: 2, ready_count: 2, preparing_count: 0, audio_available: true };
+  const first = dialog.refreshPreview();
+  pending[0].resolve({ ...ready, resume_session: { id: "round-to-resume" } });
+  await first;
+  assert.equal(pick("resume-region").hidden, false);
+  const changed = dialog.refreshPreview();
+  assert.equal(dialog.preview, null);
+  assert.equal(pick("resume-region").hidden, false, "loading counts must not remove the region above the controls");
+  assert.equal(dialog.resumeSessionId, "round-to-resume");
+  pending[1].reject(new Error("network"));
+  await changed;
+  assert.equal(pick("resume-region").hidden, false);
+  const confirmed = dialog.refreshPreview();
+  pending[2].resolve(ready);
+  await confirmed;
+  assert.equal(pick("resume-region").hidden, true);
+  assert.equal(dialog.resumeSessionId, undefined);
+});
+
+test("mode and cue controls retain their DOM nodes, focus and single event handlers through refreshes", () => {
+  const { dialog, pick } = fixture();
+  delete dialog.renderModes;
+  let previews = 0;
+  dialog.refreshPreview = () => { previews++; };
+  dialog.renderModes();
+  const mode = dialog.modeButtons.get("meaning"), cue = dialog.cueControls.get("meaning").input;
+  mode.focus({ preventScroll: true });
+  dialog.preview = { audio_available: false };
+  dialog.mode = "combined";
+  dialog.cues.delete("audio");
+  dialog.renderModes();
+  assert.equal(dialog.modeButtons.get("meaning"), mode);
+  assert.equal(dialog.cueControls.get("meaning").input, cue);
+  assert.equal(document.activeElement, mode);
+  assert.equal(pick("modes").replacements, 1);
+  assert.equal(pick("cues").replacements, 1);
+  cue.checked = false;
+  cue.fire("change");
+  assert.equal(dialog.cues.has("meaning"), false);
+  mode.fire("click");
+  assert.equal(dialog.mode, "meaning");
+  assert.equal(previews, 2, "relabeling must not register duplicate click or change listeners");
+  assert.equal(mode.getAttribute("aria-pressed"), "true");
 });

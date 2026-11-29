@@ -26,6 +26,7 @@ SETUP = {"scope": {"language": "en", "favorite": True, "date_field": "created_at
                    "start_at": "2026-11-01T00:00:00Z", "end_at": "2026-11-29T00:00:00Z"},
          "mode": "combined", "modes": ["image", "meaning"], "count": 10}
 ANSWER = {"session_id": SESSION, "question_id": QUESTION, "answer": "  actual learner answer  ", "request_id": REQUEST}
+UNKNOWN = {"session_id": SESSION, "question_id": QUESTION, "answer_kind": "unknown", "request_id": REQUEST}
 NEXT = {"session_id": SESSION, "question_id": QUESTION, "request_id": REQUEST}
 REQUESTS = {"preview": SETUP, "start": {**SETUP, "request_id": REQUEST}, "read": {"session_id": SESSION},
             "answer": ANSWER, "next": NEXT}
@@ -87,6 +88,16 @@ class QuizModelTests(unittest.TestCase):
             with self.subTest(answer=repr(answer)), self.assertRaises(ValidationError):
                 QuizAnswer.model_validate({**ANSWER, "answer": answer})
         self.assertEqual(len(QuizAnswer.model_validate({**ANSWER, "answer": "字" * 500}).answer), 500)
+
+    def test_unknown_is_an_explicit_response_without_invented_answer_text(self):
+        unknown = QuizAnswer.model_validate(UNKNOWN)
+        self.assertEqual(unknown.model_dump(exclude_none=True), UNKNOWN)
+        self.assertIsNone(unknown.answer)
+        self.assertEqual(QuizAnswer.model_validate(ANSWER).model_dump(exclude_none=True), ANSWER)
+        for patch_value in ({"answer": "a guess"}, {"answer": ""}, {"answer": None},
+                            {"answer_kind": "typed"}, {"answer_kind": None}, {"answer_kind": "incorrect"}):
+            with self.subTest(value=patch_value), self.assertRaises(ValidationError):
+                QuizAnswer.model_validate({**UNKNOWN, **patch_value})
 
 
 class QuizRoutingTests(unittest.TestCase):
@@ -150,6 +161,20 @@ class QuizRoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.quiz("delete", {})
 
+    def test_native_unknown_submission_preserves_kind_request_id_and_account_boundary(self):
+        account, store, _ = self.fixture()
+        transport = AppTransport(store)
+        for _ in range(2):
+            result = transport.request("api", {"action": "quiz/answer", "arguments": UNKNOWN, "expected_epoch": 7})
+            self.assertEqual(result["status"], 200)
+        self.assertEqual(account.calls[-1], account.calls[-2])
+        self.assertEqual(account.calls[-1], ("POST", REST["answer"][1],
+                         {key: value for key, value in UNKNOWN.items() if key != "session_id"}, 7))
+        calls = len(account.calls)
+        rejected = transport.request("api", {"action": "quiz/answer", "arguments": UNKNOWN, "expected_epoch": 6})
+        self.assertEqual(rejected["status"], 409)
+        self.assertEqual(len(account.calls), calls)
+
     def test_native_app_generic_api_dispatch_supports_quiz_without_a_new_mcp_tool(self):
         account, store, _ = self.fixture()
         transport = AppTransport(store)
@@ -163,6 +188,18 @@ class QuizRoutingTests(unittest.TestCase):
 
 
 class QuizRestBoundaryTests(unittest.TestCase):
+    def test_unknown_rest_body_does_not_gain_a_null_or_typed_answer(self):
+        manager = AccountManager.__new__(AccountManager)
+        manager._call = Mock(return_value={"status": "active", "id": SESSION})
+        body = {key: value for key, value in UNKNOWN.items() if key != "session_id"}
+        manager.request_api("POST", REST["answer"][1], json=body, expected_epoch=7)
+        self.assertEqual(manager._call.call_args.kwargs["body"], body)
+        for bad in ({**body, "answer": "guess"}, {**body, "answer": None}):
+            manager._call.reset_mock()
+            with self.assertRaises(ValueError):
+                manager.request_api("POST", REST["answer"][1], json=bad, expected_epoch=7)
+            manager._call.assert_not_called()
+
     def test_request_api_validates_bodies_before_transport_and_excludes_session_from_body(self):
         manager = AccountManager.__new__(AccountManager)
         manager._call = Mock(return_value={"status": "active", "id": SESSION})

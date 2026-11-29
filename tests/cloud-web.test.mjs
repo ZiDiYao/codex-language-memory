@@ -57,6 +57,28 @@ test("cloud transport preserves compound filters/cursors and revision writes wit
   }
 });
 
+test("cloud Quiz forwards unknown separately from a typed answer without inventing answer text", async () => {
+  const { session } = sessionFixture(), calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return Response.json({ status: "active" });
+  } });
+  const identifiers = { session_id: "e711b9b8-9226-4c58-9443-80642cdf95ad",
+    question_id: "2cfed98e-ad4b-4b99-bd31-82c4466d83a1", request_id: "request-unknown" };
+  await transport.request("api", { action: "quiz/answer", arguments: { ...identifiers, answer_kind: "unknown" } });
+  assert.equal(calls[0].url, `https://memory.example/v1/quiz/sessions/${identifiers.session_id}/answers`);
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    question_id: identifiers.question_id, request_id: identifiers.request_id, answer_kind: "unknown",
+  });
+  await transport.request("api", { action: "quiz/answer", arguments: { ...identifiers, answer: "an actual guess" } });
+  assert.equal(JSON.parse(calls[1].options.body).answer, "an actual guess");
+  assert.equal(JSON.parse(calls[1].options.body).answer_kind, undefined);
+  for (const extra of [{ answer_kind: "unknown", answer: "guess" }, { answer_kind: "unknown", answer: null },
+    { answer_kind: "incorrect" }, { answer_kind: null }, { tenant_id: "other" }]) {
+    await assert.rejects(transport.request("api", { action: "quiz/answer", arguments: { ...identifiers, ...extra } }), /invalid/);
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("an API 401 pauses all requests and never retries an autosave under another credential", async () => {
   const { session, notifications, state } = sessionFixture();
   let fetches = 0;

@@ -51,8 +51,10 @@ function target(action, arguments_) {
     case "quiz/answer":
     case "quiz/next": {
       const { session_id, ...body } = arguments_;
-      const allowed = action === "quiz/answer" ? ["question_id", "answer", "request_id"] : ["question_id", "request_id"];
+      const allowed = action === "quiz/answer" ? ["question_id", "answer", "answer_kind", "request_id"] : ["question_id", "request_id"];
       if (Object.keys(body).some((key) => !allowed.includes(key))) throw new Error("invalid");
+      if (action === "quiz/answer" && (body.answer_kind !== undefined && !["typed", "unknown"].includes(body.answer_kind)
+          || body.answer_kind === "unknown" && Object.hasOwn(body, "answer"))) throw new Error("invalid");
       quizIdentifier(body.question_id);
       return { method: "POST", path: "/v1/quiz/sessions/" + quizIdentifier(session_id) +
         (action === "quiz/answer" ? "/answers" : "/next"), body };

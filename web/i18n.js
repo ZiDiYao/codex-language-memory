@@ -1470,3 +1470,19 @@ const quizMessages = {
   },
 };
 for (const [locale, values] of Object.entries(quizMessages)) Object.assign(messages[locale], values);
+
+const quizAnswerMessages = {
+  en: { quizDontKnow: "I don't know", quizUnknown: "Marked as “I don't know”", quizRetryUnknown: "Retry response",
+    quizOutcomeCounts: "{incorrect} incorrect · {unknown} didn't know" },
+  zh: { quizDontKnow: "不会", quizUnknown: "已记为“不会”", quizRetryUnknown: "重试提交",
+    quizOutcomeCounts: "答错 {incorrect} 题 · 不会 {unknown} 题" },
+  ja: { quizDontKnow: "わからない", quizUnknown: "「わからない」と回答", quizRetryUnknown: "回答を再送信",
+    quizOutcomeCounts: "{incorrect} 問不正解 · {unknown} 問わからなかった" },
+  ko: { quizDontKnow: "모르겠어요", quizUnknown: "“모르겠어요”로 응답함", quizRetryUnknown: "응답 다시 제출",
+    quizOutcomeCounts: "오답 {incorrect}개 · 모름 {unknown}개" },
+  fr: { quizDontKnow: "Je ne sais pas", quizUnknown: "Réponse « Je ne sais pas »", quizRetryUnknown: "Renvoyer",
+    quizOutcomeCounts: "{incorrect} incorrectes · {unknown} « Je ne sais pas »" },
+  es: { quizDontKnow: "No lo sé", quizUnknown: "Respuesta «No lo sé»", quizRetryUnknown: "Reenviar",
+    quizOutcomeCounts: "{incorrect} incorrectas · {unknown} «No lo sé»" },
+};
+for (const [locale, values] of Object.entries(quizAnswerMessages)) Object.assign(messages[locale], values);

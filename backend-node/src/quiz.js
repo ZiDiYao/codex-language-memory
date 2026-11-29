@@ -4,6 +4,7 @@ import { encode, fingerprint, normalized } from './parity.js';
 import { parse } from './schemas.js';
 
 export const QUIZ_MATERIAL_VERSION = 1;
+export const QUIZ_OUTCOME_RANKS = Object.freeze({ unknown: 0, incorrect: 1, correct: 2 });
 const CUES = ['image', 'audio', 'meaning'];
 const json = value => JSON.stringify(value);
 export const quizSource = point => Object.fromEntries(['kind', 'language', 'title', 'meaning', 'explanation', 'note']
@@ -140,7 +141,7 @@ async function currentQuestion(repository, client, session) {
     if (point && encode(quizSource(point)) === encode(question.source)) return question;
     // Never play a changed title against an old answer, nor expose deleted content.
     await client.query(`UPDATE lm_quiz_questions SET skipped=true,prompt='{}',expected_answer='',answer_value=NULL,
-      answer_correct=NULL,answer_request_id=NULL,answer_fingerprint=NULL,answered_at=NULL WHERE tenant_id=$1 AND id=$2`,
+      answer_correct=NULL,answer_kind=NULL,answer_request_id=NULL,answer_fingerprint=NULL,answered_at=NULL WHERE tenant_id=$1 AND id=$2`,
     [repository.tenantId, question.id]);
     session.position = question.ordinal + 1;
     await client.query('UPDATE lm_quiz_sessions SET position=$3,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2',
@@ -148,11 +149,25 @@ async function currentQuestion(repository, client, session) {
   }
 }
 async function totals(repository, client, sessionId) {
-  return (await client.query(`SELECT COUNT(*) FILTER (WHERE NOT skipped)::integer AS total,
-    COUNT(*) FILTER (WHERE answered_at IS NOT NULL AND NOT skipped)::integer AS answered,
-    COUNT(*) FILTER (WHERE answer_correct IS TRUE AND NOT skipped)::integer AS correct,
-    COUNT(*) FILTER (WHERE skipped)::integer AS skipped FROM lm_quiz_questions WHERE tenant_id=$1 AND session_id=$2`,
+  return (await client.query(`SELECT COUNT(*) FILTER (WHERE NOT q.skipped)::integer AS total,
+    COUNT(a.id) FILTER (WHERE NOT q.skipped)::integer AS answered,
+    COUNT(*) FILTER (WHERE a.outcome='correct' AND NOT q.skipped)::integer AS correct,
+    COUNT(*) FILTER (WHERE a.outcome='incorrect' AND NOT q.skipped)::integer AS incorrect,
+    COUNT(*) FILTER (WHERE a.outcome='unknown' AND NOT q.skipped)::integer AS unknown,
+    COUNT(*) FILTER (WHERE q.skipped)::integer AS skipped FROM lm_quiz_questions q
+    LEFT JOIN lm_quiz_attempts a ON a.tenant_id=q.tenant_id AND a.question_id=q.id
+    WHERE q.tenant_id=$1 AND q.session_id=$2`,
   [repository.tenantId, sessionId])).rows[0];
+}
+async function wordStats(repository, client, pointId) {
+  return (await client.query(`SELECT counts.*,latest.outcome AS last_outcome,latest.knowledge_rank AS last_knowledge_rank
+    FROM (SELECT COUNT(*)::integer AS attempts,
+      COUNT(*) FILTER (WHERE outcome='correct')::integer AS correct_count,
+      COUNT(*) FILTER (WHERE outcome='incorrect')::integer AS incorrect_count,
+      COUNT(*) FILTER (WHERE outcome='unknown')::integer AS unknown_count
+      FROM lm_quiz_attempts WHERE tenant_id=$1 AND point_id=$2) counts
+    LEFT JOIN LATERAL (SELECT outcome,knowledge_rank FROM lm_quiz_attempts WHERE tenant_id=$1 AND point_id=$2
+      ORDER BY attempted_at DESC,id DESC LIMIT 1) latest ON true`, [repository.tenantId, pointId])).rows[0];
 }
 async function sessionResponse(repository, client, session) {
   const question = await currentQuestion(repository, client, session);
@@ -163,8 +178,18 @@ async function sessionResponse(repository, client, session) {
   if (question) {
     result.question = { id: question.id, mode: question.mode, modes: question.modes, prompt: question.prompt,
       ...(question.modes.includes('audio') ? { record_id: question.point_id } : {}) };
-    if (question.answered_at) result.feedback = { correct: question.answer_correct,
-      answer: question.answer_value, expected_answer: question.expected_answer };
+    if (question.answered_at) {
+      const attempt = (await client.query(`SELECT answer_kind,answer,outcome,knowledge_rank FROM lm_quiz_attempts
+        WHERE tenant_id=$1 AND question_id=$2`, [repository.tenantId, question.id])).rows[0];
+      // Migration preserves definite old typed answers; retain compatible
+      // feedback for an older stored round without inventing an unknown result.
+      const answerKind = attempt?.answer_kind ?? question.answer_kind ?? 'typed';
+      const outcome = attempt?.outcome ?? (question.answer_correct ? 'correct' : 'incorrect');
+      result.feedback = { correct: outcome === 'correct', outcome, answer_kind: answerKind,
+        knowledge_rank: attempt?.knowledge_rank ?? QUIZ_OUTCOME_RANKS[outcome],
+        answer: answerKind === 'unknown' ? null : attempt?.answer ?? question.answer_value,
+        expected_answer: question.expected_answer, word_stats: await wordStats(repository, client, question.point_id) };
+    }
   }
   return { session: result };
 }
@@ -247,22 +272,32 @@ export async function quizAudioPoint(repository, sessionId, questionId) {
 export async function quizAnswer(repository, sessionId, input) {
   sessionId = parse('quizSessionId', sessionId);
   const answer = parse('quizAnswer', input);
-  const digest = fingerprint([answer.question_id, answer.answer]);
+  const answerValue = answer.answer_kind === 'unknown' ? null : answer.answer;
+  // Keep the original typed-answer digest so an in-flight old client can retry
+  // after migration. The structured unknown discriminator cannot collide with
+  // any typed string, and the stored kind is checked independently on replay.
+  const digest = fingerprint([answer.question_id, answer.answer_kind === 'unknown' ? { answer_kind: 'unknown' } : answerValue]);
   return repository.transaction(true, async client => {
     const session = await findSession(repository, client, sessionId);
     if (!session) return { status: 'not_found' };
-    const replay = (await client.query(`SELECT id,answer_fingerprint FROM lm_quiz_questions
-      WHERE tenant_id=$1 AND session_id=$2 AND answer_request_id=$3`,
+    const replay = (await client.query(`SELECT question_id,answer_kind,fingerprint FROM lm_quiz_attempts
+      WHERE tenant_id=$1 AND session_id=$2 AND request_id=$3`,
     [repository.tenantId, sessionId, answer.request_id])).rows[0];
-    if (replay) return replay.id === answer.question_id && replay.answer_fingerprint === digest
+    if (replay) return replay.question_id === answer.question_id && replay.answer_kind === answer.answer_kind && replay.fingerprint === digest
       ? sessionResponse(repository, client, session) : failed('request_id_conflict');
     const question = await currentQuestion(repository, client, session);
     if (!question || question.id !== answer.question_id) return failed('stale_question');
     if (question.answered_at) return failed('question_answered');
-    const correct = normalized(answer.answer) === normalized(question.expected_answer);
+    const outcome = answer.answer_kind === 'unknown' ? 'unknown'
+      : normalized(answerValue) === normalized(question.expected_answer) ? 'correct' : 'incorrect';
+    const correct = outcome === 'correct';
     await client.query(`UPDATE lm_quiz_questions SET answer_value=$3,answer_correct=$4,answer_request_id=$5,
-      answer_fingerprint=$6,answered_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2`,
-    [repository.tenantId, question.id, answer.answer, correct, answer.request_id, digest]);
+      answer_fingerprint=$6,answer_kind=$7,answered_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2`,
+    [repository.tenantId, question.id, answerValue, correct, answer.request_id, digest, answer.answer_kind]);
+    await client.query(`INSERT INTO lm_quiz_attempts(tenant_id,point_id,session_id,question_id,request_id,fingerprint,
+      answer_kind,answer,outcome,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+    [repository.tenantId, question.point_id, sessionId, question.id, answer.request_id, digest,
+      answer.answer_kind, answerValue, outcome, json(question.source)]);
     await client.query('UPDATE lm_quiz_sessions SET updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2', [repository.tenantId, sessionId]);
     return sessionResponse(repository, client, session);
   }, { ensureTenant: false });
