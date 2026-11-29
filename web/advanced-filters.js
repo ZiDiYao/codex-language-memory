@@ -129,13 +129,15 @@ export class AdvancedFilters {
     const picker = this.pickers.countMode;
     picker.setLabel(this.t("filterSaveCount"));
     picker.setOptions([["", "filterAnyCount", "total"], ["once", "filterOnce", "once"], ["repeated", "filterRepeated", "repeated"]]
-      .map(([value, label, key]) => ({ value, label: this.t(label), ...(this.counts ? { count: this.counts[key] } : {}) })));
+      .map(([value, label, key]) => ({ value, label: this.t(label),
+        ...(this.counts ? { count: this.counts[key] } : this.countState === "loading" ? { count: "…" } : {}) })));
     picker.setValue(this.draft.countMode);
     picker.host.setAttribute("aria-busy", String(this.countState === "loading"));
     const status = this.pick("counts-state");
     const key = ({ loading: "filterCountsLoading", error: "filterCountsFailed", invalid: "filterDateInvalid" })[this.countState];
     status.textContent = key ? this.t(key) : "";
     status.classList.toggle("error", this.countState === "error" || this.countState === "invalid");
+    status.parentElement.classList.toggle("sr-only", this.countState !== "error" && this.countState !== "invalid");
     this.pick("counts-retry").hidden = this.countState !== "error";
   }
 
@@ -152,6 +154,7 @@ export class AdvancedFilters {
     const node = this.pick("feedback");
     node.textContent = key ? this.t(key) : "";
     node.classList.toggle("error", error);
+    node.classList.toggle("sr-only", !error);
   }
 
   async submit() {
@@ -159,7 +162,7 @@ export class AdvancedFilters {
     this.resetError = false;
     if (this.dates.expanded) {
       this.feedback("calendarConfirmFirst");
-      this.dates.host.querySelector(".calendar-confirm").focus();
+      this.dates.host.querySelector(".calendar-confirm").focus({ preventScroll: true });
       return;
     }
     let filters;

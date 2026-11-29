@@ -1,4 +1,4 @@
-import { reveal, conceal } from "./motion.js";
+import { AnchoredPopup } from "./popup.js";
 
 /** Small accessible listbox with the same styling as the surrounding page. */
 export class Picker {
@@ -24,6 +24,7 @@ export class Picker {
     this.button.setAttribute("aria-controls", this.list.id);
     host.classList.add("picker");
     host.append(this.button, this.list);
+    this.popup = new AnchoredPopup(this.button, this.list, { onDismiss: () => this.close() });
     this.button.addEventListener("click", () =>
       this.expanded ? this.close(true) : this.open(),
     );
@@ -56,10 +57,11 @@ export class Picker {
         );
       } else return;
       event.preventDefault();
-      buttons[index]?.focus();
+      this.popup.focus(buttons[index]);
     });
     document.addEventListener("click", (event) => {
-      if (!host.contains(event.target)) this.close();
+      const path = typeof event.composedPath === "function" ? event.composedPath() : null;
+      if (!(path ? path.includes(host) : host.contains(event.target))) this.close();
     });
     host.addEventListener("focusout", (event) => {
       if (!this.rendering && !host.contains(event.relatedTarget)) this.close();
@@ -83,6 +85,7 @@ export class Picker {
     this.label = label;
     this.button.setAttribute("aria-label", label);
     this.list.setAttribute("aria-label", label);
+    if (!this.options.some((option) => option.value === this.value)) this.render();
   }
 
   render() {
@@ -126,27 +129,28 @@ export class Picker {
         return button;
       }),
     );
-    if (this.expanded && focusedIndex >= 0) this.list.children[focusedIndex]?.focus();
+    if (this.expanded && focusedIndex >= 0) this.popup.focus(this.list.children[focusedIndex]);
     this.rendering = false;
+    this.popup?.position();
   }
 
   open() {
     if (!this.options.length) return;
     if (this.expanded) return;
     this.expanded = true;
-    reveal(this.list);
+    void this.popup.show();
     this.button.setAttribute("aria-expanded", "true");
-    (
+    this.popup.focus(
       this.list.querySelector('[aria-selected="true"]') ||
       this.list.firstElementChild
-    ).focus();
+    );
   }
 
   close(focus = false) {
     if (!this.expanded) return;
     this.expanded = false;
     this.button.setAttribute("aria-expanded", "false");
-    conceal(this.list);
-    if (focus) this.button.focus();
+    void this.popup.hide();
+    if (focus) this.button.focus({ preventScroll: true });
   }
 }

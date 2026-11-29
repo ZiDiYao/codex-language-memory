@@ -1,5 +1,5 @@
 import { Picker } from "./picker.js";
-import { enter, openDialog } from "./motion.js";
+import { animate, openDialog } from "./motion.js";
 import { DateRange } from "./date-range.js";
 import { localDate, exportRange } from "./export-model.js";
 import { sceneLabel, sceneSelection } from "./scene-model.js";
@@ -78,7 +78,7 @@ export class ExportDialog {
         this.generation++;
         this.renderKinds();
         this.refreshSceneScope();
-        host.querySelectorAll("button")[["", "word", "expression", "grammar"].indexOf(kind)].focus();
+        host.querySelectorAll("button")[["", "word", "expression", "grammar"].indexOf(kind)].focus({ preventScroll: true });
       });
       return button;
     }));
@@ -224,7 +224,7 @@ export class ExportDialog {
     this.pick("filters").hidden = formats;
     this.pick("formats").hidden = !formats;
     this.root.querySelector(".export-feedback").textContent = "";
-    enter(this.pick(formats ? "formats" : "filters"), 5, 180);
+    animate(this.pick(formats ? "formats" : "filters"), [{ opacity: 0 }, { opacity: 1 }], 180);
     if (this.root.open) (formats ? this.pick("selection-title") : this.pickers.language.button).focus({preventScroll:true});
   }
 
@@ -238,7 +238,7 @@ export class ExportDialog {
   async next() {
     if (this.dates.expanded) {
       this.feedback(".export-feedback", "calendarConfirmFirst");
-      this.dates.host.querySelector(".calendar-confirm").focus();
+      this.dates.host.querySelector(".calendar-confirm").focus({ preventScroll: true });
       return;
     }
     const generation = ++this.generation;

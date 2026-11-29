@@ -1,5 +1,6 @@
 /** Interruptible motion with immediate results when reduced motion is preferred. */
 const running = new WeakMap();
+const dialogHeights = new WeakMap();
 const preference = matchMedia("(prefers-reduced-motion: reduce)");
 
 export async function animate(node, frames, duration = 180, onFrame, delay = 0) {
@@ -73,19 +74,33 @@ export async function conceal(node) {
 }
 
 export function openDialog(dialog) {
+  const closing = !!dialog.dataset.closing;
   delete dialog.dataset.closing;
-  if (!dialog.open) dialog.showModal();
-  enter(dialog, 10, 220);
+  if (dialog.open && !closing) return;
+  if (!dialog.open) {
+    dialog.showModal();
+    // Keep async messages and multi-step forms inside a stationary outer frame.
+    if (dialog.style && typeof dialog.getBoundingClientRect === "function" && !dialogHeights.has(dialog)) {
+      dialogHeights.set(dialog, dialog.style.height);
+      dialog.style.height = `${dialog.getBoundingClientRect().height}px`;
+      dialog.addEventListener("close", () => {
+        dialog.style.height = dialogHeights.get(dialog);
+        dialogHeights.delete(dialog);
+      }, { once: true });
+    }
+  }
+  animate(dialog, [{ opacity: 0 }, { opacity: 1 }], 180);
 }
 
 export async function closeDialog(dialog) {
   if (!dialog.open || dialog.dataset.closing) return;
   dialog.dataset.closing = "true";
   const style = getComputedStyle(dialog);
-  if (await animate(dialog, [
-    { opacity: style.opacity, transform: style.transform },
-    { opacity: 0, transform: "translateY(6px) scale(.985)" },
-  ], 140)) {
+  const frames = [
+    { opacity: style.opacity },
+    { opacity: 0 },
+  ];
+  if (await animate(dialog, frames, 140)) {
     dialog.close();
     delete dialog.dataset.closing;
   }

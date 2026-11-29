@@ -1057,10 +1057,11 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
   $("#load-sentinel"),
 );
 window.addEventListener("beforeunload", (event) => {
-  if ([...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
+  if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { void historyPosition.save(); pronunciation.stop(); activity.invalidate(); });
-window.addEventListener("blur", () => { void historyPosition.save(); });
+window.addEventListener("pagehide", () => { void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); });
+window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
+window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
   clearTimeout(historySaveTimer);
   historySaveTimer = setTimeout(() => void historyPosition.save(), 180);
@@ -1074,7 +1075,7 @@ document.querySelectorAll("#settings-open, #settings-fields, #ui-language, #lang
   .forEach((node) => { node.dataset.studyActivity = ""; });
 document.addEventListener("click", (event) => { if (isStudyClick(event)) activity.record("button"); }, { capture: true });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") void historyPosition.save();
+  if (document.visibilityState === "hidden") { void learningInstructions.flush(); void historyPosition.save(); }
   else void requestHistoryResume();
 });
 window.addEventListener("focus", requestHistoryResume);

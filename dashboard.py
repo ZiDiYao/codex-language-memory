@@ -41,6 +41,7 @@ ASSETS = {
     "export-model.js": ("export-model.js", "text/javascript; charset=utf-8"),
     "date-range.js": ("date-range.js", "text/javascript; charset=utf-8"),
     "picker.js": ("picker.js", "text/javascript; charset=utf-8"),
+    "popup.js": ("popup.js", "text/javascript; charset=utf-8"),
     "i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "local-profile.js": ("local-profile.js", "text/javascript; charset=utf-8"),

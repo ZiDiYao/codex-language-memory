@@ -56,7 +56,7 @@ class Element {
   contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
   addEventListener(type, handler) { this.events.set(type, handler); }
   fire(type, fields = {}) { return this.events.get(type)?.({ target: this, preventDefault() {}, stopPropagation() {}, ...fields }); }
-  focus() { this.ownerDocument.activeElement = this; }
+  focus(options) { this.focusOptions = options; this.ownerDocument.activeElement = this; }
 }
 
 function fixture() {
@@ -115,10 +115,10 @@ test("silent restoration and reset update the displayed range, endpoint and cale
   range.setRange({ from: "2026-11-01", through: "2026-11-08" });
   assert.equal(range.trigger.dataset.selected, "true");
   assert.equal(range.endpoint, "start");
-  assert.equal(range.trigger.textContent, `${range.dayLabel("2026-11-01")} – ${range.dayLabel("2026-11-08")}`);
+  assert.equal(range.triggerLabel.textContent, `${range.dayLabel("2026-11-01")} – ${range.dayLabel("2026-11-08")}`);
   range.reset();
   assert.deepEqual([range.from, range.through, range.endpoint, range.month], ["", "", "start", localDate()]);
-  assert.equal(range.trigger.textContent, messages.en.exportAllTime);
+  assert.equal(range.triggerLabel.textContent, messages.en.exportAllTime);
   assert.equal(range.trigger.dataset.selected, "false");
   assert.equal(changes(), 0, "restoring/resetting does not pretend the user selected a date");
 });
@@ -236,5 +236,47 @@ test("optional open-state notifications track real transitions and unchanged Con
   range.close(); range.close(); assert.deepEqual(transitions, [true, false]);
   await range.open(); range.confirmButton.fire("click");
   assert.deepEqual(transitions, [true, false, true, false]);
+  assert.equal(changes(), 0);
+});
+
+test("date labels stay inside a dedicated span and calendar focus never requests parent scrolling", async () => {
+  const { create } = fixture(), { range } = create("filter-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" });
+  assert.equal(range.trigger.children.length, 1);
+  assert.equal(range.triggerLabel.tag, "span");
+  assert.equal(range.triggerLabel.textContent, range.summary());
+  assert.ok(range.trigger.getAttribute("aria-label").endsWith(range.summary()));
+  assert.equal(range.panel.getAttribute("role"), "dialog");
+  assert.equal(range.panel.getAttribute("aria-label"), messages.en.exportRangeLabel);
+  await range.open();
+  range.days.querySelector('[data-date="2026-11-02"]').fire("click");
+  assert.deepEqual(range.days.querySelector('[data-date="2026-11-02"]').focusOptions, { preventScroll: true });
+  range.close(true);
+  assert.deepEqual(range.trigger.focusOptions, { preventScroll: true });
+});
+
+test("a calendar reopened during its close stays visible and keeps the new pending draft", async () => {
+  const { create } = fixture(), { range } = create("filter-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" });
+  await range.open();
+  range.close();
+  await range.open();
+  await Promise.resolve();
+  assert.equal(range.expanded, true); assert.equal(range.panel.hidden, false);
+  assert.deepEqual(range.pendingRange, { from: "2026-11-01", through: "2026-11-05" });
+});
+
+test("Escape after choosing a day closes only the calendar and restores trigger focus", async () => {
+  const f = fixture(), { host, range, changes } = f.create("filter-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" });
+  await range.open();
+  range.days.querySelector('[data-date="2026-11-02"]').fire("click");
+  assert.equal(f.document.activeElement, range.days.querySelector('[data-date="2026-11-02"]'));
+  let prevented = false, stopped = false;
+  host.fire("keydown", { key: "Escape", preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.equal(prevented, true); assert.equal(stopped, true, "Escape cannot bubble to the enclosing modal");
+  assert.equal(range.expanded, false); assert.equal(f.document.activeElement, range.trigger);
+  assert.deepEqual(range.trigger.focusOptions, { preventScroll: true });
+  assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
   assert.equal(changes(), 0);
 });

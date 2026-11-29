@@ -240,7 +240,8 @@ test("a single available year opens a real menu, closes without reloading and cl
 test("both profile and settings use one bounded shell with an internal scrolling body", async () => {
   const css = await readFile(new URL("../web/style.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
-  assert.match(css, /dialog\.profile-dialog,\s*#settings-dialog\s*\{[^}]*width: min\(560px[^}]*height: min\(650px/s);
+  assert.match(css, /\bdialog\s*\{[^}]*width: min\(560px[^}]*max-height: min\(650px/s);
+  assert.match(css, /dialog\.profile-dialog,\s*#settings-dialog\s*\{[^}]*height: min\(650px/s);
   assert.match(css, /\.dialog-body\s*\{[^}]*overflow-y: auto/s);
   for (const id of ["local-profile-dialog", "settings-dialog"])
     assert.match(html.match(new RegExp(`<dialog id="${id}"[\\s\\S]*?<\\/dialog>`))[0], /class="dialog-body"/);

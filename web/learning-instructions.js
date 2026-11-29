@@ -11,7 +11,7 @@ export function validLearningInstructions(value) {
     [...value].every((letter) => letter !== "\0" && !(letter.length === 1 && letter.charCodeAt(0) >= 0xd800 && letter.charCodeAt(0) <= 0xdfff));
 }
 
-/** An explicit-save draft, scoped to the current signed-in account. */
+/** Debounced automatic saves, scoped to the current signed-in account. */
 export class LearningInstructionsDraft {
   constructor({ save, onState = () => {} }) {
     this.write = save;
@@ -22,18 +22,39 @@ export class LearningInstructionsDraft {
     this.pending = null;
     this.message = null;
     this.error = false;
+    this.composing = false;
+    this.timer = null;
   }
 
-  get dirty() { return this.value !== this.confirmed; }
+  get dirty() { return normalizeLearningInstructions(this.value) !== this.confirmed; }
+  get hasUnsavedText() { return this.dirty || !!this.pending || this.composing || !!this.error; }
   notify() { this.onState(this); }
+
+  cancelScheduledSave() {
+    clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  scheduleSave() {
+    this.cancelScheduledSave();
+    if (!this.available || !this.dirty || this.composing || !validLearningInstructions(this.value)) return;
+    this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, 650);
+  }
+
+  setComposing(composing) {
+    this.composing = composing;
+    if (composing) this.cancelScheduledSave();
+    else this.scheduleSave();
+  }
 
   load(settings) {
     const dirty = this.dirty;
     const next = typeof settings?.english_learning_instructions === "string" ? settings.english_learning_instructions : "";
     this.available = settings?._capabilities?.custom_learning_instructions === true;
-    if (!dirty) this.value = next;
+    if (!dirty && !this.pending && !this.composing) this.value = next;
     else if (next !== this.confirmed && !this.pending) this.message = "learningInstructionsChanged";
     this.confirmed = next;
+    if (!this.available) this.cancelScheduledSave();
     this.notify();
   }
 
@@ -41,29 +62,33 @@ export class LearningInstructionsDraft {
     this.value = value;
     this.message = this.error = null;
     this.notify();
+    this.scheduleSave();
   }
 
-  save(force = false) {
+  save() {
+    this.cancelScheduledSave();
     if (this.pending) return this.pending;
+    if (this.composing) return Promise.resolve(false);
     if (!this.available || !validLearningInstructions(this.value)) {
       this.message = this.available ? "learningInstructionsInvalid" : "learningInstructionsUnavailable";
       this.error = true;
       this.notify();
       return Promise.resolve(false);
     }
-    if (!this.dirty && !force && !this.error) return Promise.resolve(true);
-    const generation = this.generation, draft = this.value, submitted = normalizeLearningInstructions(draft);
+    if (!this.dirty && !this.error) return Promise.resolve(true);
+    const generation = this.generation, submitted = normalizeLearningInstructions(this.value);
     this.message = "saving";
     this.error = false;
     const writing = (async () => {
       // Set pending before calling the shared settings queue, even for an immediate test transport.
       await Promise.resolve();
       try {
+        if (generation !== this.generation) return false;
         const settings = await this.write({ english_learning_instructions: submitted });
         if (generation !== this.generation) return false;
         if (settings?.english_learning_instructions !== submitted) throw new Error("unconfirmed");
         this.confirmed = submitted;
-        if (this.value === draft) this.value = submitted;
+        // Keep typed whitespace and the caret intact while saving normalized text.
         this.message = this.dirty ? "learningInstructionsUnsaved" : "learningInstructionsSaved";
         return true;
       } catch {
@@ -83,19 +108,21 @@ export class LearningInstructionsDraft {
     return writing;
   }
 
-  clear() {
-    if (this.pending) return this.pending;
-    this.edit("");
-    return this.save(true);
-  }
-
   async flush() {
-    if (this.pending && !(await this.pending)) return false;
-    return !this.dirty || this.save();
+    this.cancelScheduledSave();
+    const generation = this.generation;
+    while (this.pending || this.dirty || this.error || this.composing) {
+      if (this.composing) return false;
+      if (!(await (this.pending || this.save())) || generation !== this.generation) return false;
+      this.cancelScheduledSave();
+    }
+    return true;
   }
 
   invalidate() {
     ++this.generation;
+    this.cancelScheduledSave();
+    this.composing = false;
     this.available = false;
     this.pending = null;
     this.confirmed = this.value = "";
@@ -107,14 +134,12 @@ export class LearningInstructionsDraft {
 
 export function createLearningInstructionsEditor(root, { save, t }) {
   const pick = (name) => root.querySelector(`[data-learning-instructions-${name}]`);
-  const input = pick("input"), saveButton = pick("save"), clearButton = pick("clear"), count = pick("count"), status = pick("status");
+  const input = pick("input"), count = pick("count"), status = pick("status");
   const render = (state) => {
     if (input.value !== state.value) input.value = state.value;
     input.disabled = !state.available;
     const valid = validLearningInstructions(state.value);
     input.setAttribute("aria-invalid", String(!valid));
-    saveButton.disabled = !state.available || !!state.pending || (!state.dirty && !state.error) || !valid;
-    clearButton.disabled = !state.available || !!state.pending || (!state.value && !state.confirmed);
     count.textContent = `${[...normalizeLearningInstructions(state.value)].length} / ${LEARNING_INSTRUCTIONS_LIMIT}`;
     const key = !state.available ? "learningInstructionsUnavailable" : !valid ? "learningInstructionsInvalid" :
       state.message || (state.dirty ? "learningInstructionsUnsaved" : "");
@@ -123,9 +148,11 @@ export function createLearningInstructionsEditor(root, { save, t }) {
     status.classList.toggle("error", state.error || !valid);
   };
   const draft = new LearningInstructionsDraft({ save, onState: render });
+  input.addEventListener("compositionstart", () => draft.setComposing(true));
+  input.addEventListener("compositionend", () => { draft.edit(input.value); draft.setComposing(false); });
   input.addEventListener("input", () => draft.edit(input.value));
-  saveButton.addEventListener("click", () => void draft.save());
-  clearButton.addEventListener("click", () => void draft.clear());
+  input.addEventListener("blur", () => { void draft.flush(); });
+  root.closest("dialog")?.addEventListener("close", () => { void draft.flush(); });
   draft.relabel = () => render(draft);
   draft.notify();
   return draft;

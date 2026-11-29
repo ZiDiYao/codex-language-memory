@@ -80,7 +80,7 @@
                 <button type="button" class="activity-retry subtle" data-activity-action="retry" data-i18n="activityRetry" hidden>Try again</button>
               </section>
               </div>
-              <footer id="local-profile-footer" class="cloud-profile-footer profile-footer" hidden>
+              <footer id="local-profile-footer" class="dialog-footer profile-footer" hidden>
                 <button id="local-profile-disconnect" type="button" class="subtle cloud-profile-logout" data-account-action data-i18n="accountLogout" hidden>Sign out</button>
               </footer>
             </dialog>
@@ -170,7 +170,7 @@
         <h2 id="filters-title" data-i18n="filterTitle">Filters</h2>
       </div>
       <p id="filters-help" class="help" data-i18n="filterHelp"></p>
-      <form id="filter-form">
+      <form id="filter-form" class="dialog-body">
         <fieldset id="filter-fields">
           <section class="filter-section">
             <h3 data-i18n="filterDates">Date range</h3>
@@ -184,15 +184,15 @@
           <section class="filter-section">
             <h3 data-i18n="filterSaveCount">Times saved</h3>
             <div id="filter-countMode"></div>
-            <div class="filter-count-status"><small id="filter-counts-state" class="help" role="status"></small><button id="filter-counts-retry" type="button" class="subtle" data-i18n="retry" hidden>Retry</button></div>
             <p class="help" data-i18n="filterCountHelp"></p>
+            <div class="filter-count-status sr-only"><small id="filter-counts-state" class="help" role="status"></small><button id="filter-counts-retry" type="button" class="subtle" data-i18n="retry" hidden>Retry</button></div>
           </section>
         </fieldset>
-        <p id="filter-feedback" class="help filter-feedback" role="status"></p>
-        <div class="filter-actions">
+        <div class="dialog-actions filter-actions">
           <button id="filter-reset" type="button" class="subtle" data-i18n="filterReset">Reset</button>
           <button id="filter-apply" type="submit" class="filter-apply" data-i18n="filterApply">Apply filters</button>
         </div>
+        <p id="filter-feedback" class="help filter-feedback sr-only" role="status"></p>
       </form>
     </dialog>
     <dialog id="settings-dialog" aria-labelledby="settings-title">
@@ -222,9 +222,7 @@
             <p id="learning-instructions-help" class="help" data-i18n="learningInstructionsHelp"></p>
             <label class="sr-only" for="english-learning-instructions" data-i18n="learningInstructionsTitle"></label>
             <textarea id="english-learning-instructions" rows="5" data-learning-instructions-input data-placeholder="learningInstructionsPlaceholder" aria-describedby="learning-instructions-help learning-instructions-count learning-instructions-status" disabled></textarea>
-            <div class="learning-instructions-actions">
-              <button type="button" data-learning-instructions-save data-i18n="learningInstructionsSave" disabled>Save guidance</button>
-              <button type="button" class="subtle" data-learning-instructions-clear data-i18n="learningInstructionsClear" disabled>Clear guidance</button>
+            <div class="learning-instructions-meta">
               <span id="learning-instructions-count" class="help" data-learning-instructions-count>0 / 1500</span>
             </div>
             <p id="learning-instructions-status" class="help" data-learning-instructions-status role="status" aria-live="polite" hidden></p>
@@ -275,6 +273,7 @@
       <div class="dialog-heading">
         <h2 id="export-title" data-i18n="export"></h2>
       </div>
+      <div class="dialog-body">
       <form id="export-filters">
         <div id="export-history" class="export-history" role="status"><span id="export-history-title"></span><small id="export-history-detail"></small></div>
         <div class="export-grid">
@@ -286,7 +285,7 @@
         <span class="field-label" data-i18n="kind"></span>
         <div id="export-kinds" class="type-tabs"></div>
         <div class="date-range-field export-date-range"><span class="field-label" data-i18n="exportRangeLabel"></span><div id="export-range"></div></div>
-        <button id="export-next" class="export-next" type="submit" data-i18n="exportChooseFormat"></button>
+        <div class="dialog-actions"><button id="export-next" class="export-next" type="submit" data-i18n="exportChooseFormat"></button></div>
       </form>
       <section id="export-formats" hidden>
       <button id="export-back" type="button" class="subtle" data-i18n="exportBack"></button>
@@ -305,6 +304,7 @@
       <p class="help" data-i18n="notionHelp"></p>
       </section>
       <div class="export-feedback help" role="status"></div>
+      </div>
     </dialog>
     <div id="notice" role="status" hidden></div>
   </body>

@@ -1,4 +1,4 @@
-import { reveal, conceal } from "./motion.js";
+import { AnchoredPopup } from "./popup.js";
 import { calendarDate, calendarDays, localDate, selectDate } from "./export-model.js";
 
 let nextCalendarId = 0;
@@ -12,17 +12,19 @@ export class DateRange {
     this.endpoint = "start";
     this.expanded = false;
     this.pendingRange = null;
-    host.innerHTML = `<button type="button" class="picker-trigger date-trigger" aria-expanded="false"></button>
-      <div class="range-calendar" hidden>
+    host.innerHTML = `<button type="button" class="picker-trigger date-trigger" aria-expanded="false" aria-haspopup="dialog"><span></span></button>
+      <div class="range-calendar" role="dialog" hidden>
         <div class="range-endpoints"><button type="button" data-endpoint="start"></button><span aria-hidden="true">→</span><button type="button" data-endpoint="end"></button></div>
         <div class="calendar-heading"><button type="button" class="calendar-prev">‹</button><strong aria-live="polite"></strong><button type="button" class="calendar-next">›</button></div>
         <div class="calendar-weekdays" aria-hidden="true"></div><div class="calendar-days" role="group"></div>
         <div class="calendar-footer"><span class="calendar-legend" hidden></span><button type="button" class="calendar-clear"></button><button type="button" class="calendar-confirm"></button></div>
       </div>`;
     this.trigger = host.querySelector(".date-trigger");
+    this.triggerLabel = this.trigger.querySelector("span");
     this.panel = host.querySelector(".range-calendar");
     this.panel.id = `${(host.id || "date-range").replace(/[^a-zA-Z0-9_-]/g, "-")}-calendar-${++nextCalendarId}`;
     this.trigger.setAttribute("aria-controls", this.panel.id);
+    this.popup = new AnchoredPopup(this.trigger, this.panel, { kind: "calendar", onDismiss: () => this.close() });
     this.days = host.querySelector(".calendar-days");
     this.confirmButton = host.querySelector(".calendar-confirm");
     this.trigger.addEventListener("click", () => this.expanded ? this.close() : this.open());
@@ -94,8 +96,8 @@ export class DateRange {
     this.trigger.setAttribute("aria-expanded", "true");
     this.render();
     this.onOpenChange(true);
-    if (!(await reveal(this.panel)) || !this.expanded) return;
-    this.scrollCalendarIntoView();
+    if (!(await this.popup.show()) || !this.expanded) return;
+    if (!this.popup.floating) this.scrollCalendarIntoView();
   }
 
   scrollCalendarIntoView() {
@@ -124,8 +126,8 @@ export class DateRange {
     this.trigger.setAttribute("aria-expanded", "false");
     this.render();
     if (wasExpanded) this.onOpenChange(false);
-    conceal(this.panel);
-    if (focus) this.trigger.focus();
+    void this.popup.hide();
+    if (focus) this.trigger.focus({ preventScroll: true });
   }
 
   confirm() {
@@ -146,9 +148,10 @@ export class DateRange {
 
   render(focusDate) {
     const { from, through } = this.pendingRange ?? this;
-    this.trigger.textContent = this.summary();
+    this.triggerLabel.textContent = this.summary();
     this.trigger.dataset.selected = String(Boolean(this.from || this.through));
     this.trigger.setAttribute("aria-label", `${this.t("exportRangeLabel")}: ${this.summary()}`);
+    this.panel.setAttribute("aria-label", this.t("exportRangeLabel"));
     for (const [endpoint, key, value] of [["start", "exportFrom", from], ["end", "exportThrough", through]]) {
       const button = this.host.querySelector(`[data-endpoint="${endpoint}"]`);
       button.textContent = `${this.t(key)}${value ? ` · ${this.dayLabel(value, {month:"short",day:"numeric"})}` : ""}`;
@@ -193,6 +196,7 @@ export class DateRange {
     const legend = this.host.querySelector(".calendar-legend");
     legend.hidden = !this.marker;
     legend.textContent = this.t("exportLastMarker");
-    if (focusDate) this.days.querySelector(`[data-date="${focusDate}"]`)?.focus();
+    this.popup.position();
+    if (focusDate) this.popup.focus(this.days.querySelector(`[data-date="${focusDate}"]`));
   }
 }
