@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 80 shows Delete as an icon and gives the entry’s audio, bookmark, trash and
+expand icons equal spacing through a shared 32px control size and 4px gap.
+
 Beta 79 gives the entry bookmark an icon-only appearance, without a selected
 background or border. The filled bookmark still indicates a saved entry.
 
