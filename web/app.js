@@ -19,6 +19,7 @@ import { ActivityController, isStudyClick } from "./activity.js";
 import { createActivityView } from "./activity-view.js";
 import { createLearningInstructionsEditor } from "./learning-instructions.js";
 import { HistoryPosition, historyFilterKey } from "./history-position.js";
+import { SavedCountLoader, savedCountScope } from "./saved-counts.js";
 
 const $ = (selector) => document.querySelector(selector);
 const pageSize = 20;
@@ -186,6 +187,17 @@ const savedPicker = new Picker($("#saved"), {
   label: "Saved",
   onChange: (value) => changeFilter("saved", value),
 });
+const savedCounts = new SavedCountLoader({
+  request: (scope) => api("points/save-counts", scope),
+  getSource: () => sourceRevision,
+  canCommit: (scope) => ready && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.() &&
+    JSON.stringify(scope) === JSON.stringify(savedCountScope(filters())),
+  onChange: () => renderSaved(),
+});
+savedPicker.button.addEventListener("click", () => { if (savedPicker.expanded) void refreshSavedCounts(true); });
+savedPicker.button.addEventListener("keydown", (event) => {
+  if (["ArrowDown", "ArrowUp"].includes(event.key)) void refreshSavedCounts(true);
+});
 $("#saved").hidden = !savedPicker;
 $(".history-selectors").classList.toggle("has-saved-filter", !!savedPicker);
 const localePicker = new Picker($("#ui-language"), {
@@ -275,10 +287,19 @@ function renderScenes() {
 }
 function renderSaved() {
   if (!savedPicker) return;
+  const current = savedCounts.matches(filters());
+  const counts = current ? savedCounts.counts : null;
+  const values = { "": counts?.total, saved: counts?.saved, "not-saved": counts?.notSaved };
   savedPicker.setLabel(t("savedFilterLabel"));
   savedPicker.setOptions([["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]
-    .map(([value, key]) => ({ value, label: t(key) })));
+    .map(([value, key]) => ({ value, label: t(key),
+      ...(counts ? { count: new Intl.NumberFormat(locale).format(values[value]) }
+        : current && savedCounts.state === "loading" ? { count: "…" } : {}) })));
   savedPicker.setValue(selectedSaved);
+}
+function refreshSavedCounts(force = false) {
+  if (!ready || accountPaused || accountDraftBlocked || runtime?.isPaused?.()) return Promise.resolve(false);
+  return savedCounts.refresh(filters(), { force });
 }
 function renderAdvancedFilters() {
   const active = advancedFilterCount(selectedAdvanced) > 0;
@@ -296,6 +317,7 @@ async function applyAdvancedFilters(next, isCurrent) {
   try {
     if (!(await flushEditors()) || source !== sourceRevision || !isCurrent()) return false;
     selectedAdvanced = { ...next };
+    renderSaved();
     const loaded = await loadRecords(true, false, { animateFilterChange: !runtime,
       requestCurrent: () => source === sourceRevision && isCurrent() });
     if (loaded) { renderAdvancedFilters(); return true; }
@@ -303,6 +325,7 @@ async function applyAdvancedFilters(next, isCurrent) {
       selectedAdvanced = previous;
       Object.assign(historyFeed, previousFeed);
       renderAdvancedFilters();
+      void refreshSavedCounts();
     }
     return false;
   } finally { switchingFilters = false; }
@@ -315,6 +338,7 @@ async function resetAdvancedFilters(isCurrent) {
   switchingFilters = true;
   // Reset is a committed choice even when the dialog is dismissed or a reload fails.
   selectedAdvanced = {};
+  renderSaved();
   renderAdvancedFilters();
   historyPosition.committed(filters());
   void historyPosition.save();
@@ -403,6 +427,7 @@ if (runtime) {
   runtime.invalidateLearningInstructions = () => { deleteDialog.invalidate(); learningInstructions.invalidate(); };
   runtime.saveHistoryPosition = historyLifecycle.save;
   runtime.invalidateHistoryPosition = historyLifecycle.invalidate;
+  runtime.invalidateSavedCounts = () => savedCounts.invalidate();
   runtime.beforeAccountChange = async () => {
     deleteDialog.invalidate();
     if (!(await flushEditors()) || !(await flushLearningInstructions())) return false;
@@ -410,6 +435,7 @@ if (runtime) {
     pronunciation.stop();
     activity.invalidate();
     entryViews.invalidate();
+    savedCounts.invalidate();
     return true;
   };
 }
@@ -499,6 +525,10 @@ async function api(action, arguments_ = {}) {
     throw new Error(
       data.error === "identity_conflict" ? "conflict" : data.error === "edit_conflict" ? "editConflict" : data.status === "not_found" ? "notFound" : "invalid",
     );
+  if (["points/update", "points/view"].includes(action)) {
+    savedCounts.invalidate();
+    void refreshSavedCounts(true);
+  }
   return data;
 }
 function errorKey(error) {
@@ -615,6 +645,8 @@ function card(record, expanded = false) {
     },
     onDeleted: async (deleted) => {
       const source = sourceRevision;
+      savedCounts.invalidate();
+      void refreshSavedCounts(true);
       pronunciation.stop(deleted.id);
       entryViews.forget(deleted.id);
       exportDialog.invalidate();
@@ -724,6 +756,7 @@ async function restoreHistoryPosition(plan) {
   }
   const contentChanged = plan.contentVersion !== undefined && plan.contentVersion !== versions.content;
   if (!plan.initial && contentChanged) {
+    savedCounts.invalidate();
     const nextCatalog = await api("languages/list");
     if (!plan.isCurrent()) return false;
     catalog = nextCatalog;
@@ -861,6 +894,7 @@ async function loadRecords(reset = false, preserve = false, { animateFilterChang
   if (!ready || accountPaused) return false;
   if (reset && !preserve && !(await flushEditors())) return false;
   if (preserve && (hasDirtyEditors() || historyIsInteracting())) return false;
+  if (reset) void refreshSavedCounts();
   const previousFeed = { cursor: historyFeed.cursor, hasMore: historyFeed.hasMore, failed: historyFeed.failed };
   const reading = historyFeed.load({
     reset,
@@ -935,9 +969,10 @@ async function synchronize() {
     const latest = await api("changes/read");
     historyPosition.observe(latest.latest_point_id);
     if (latest.content !== versions.content) {
-      if (hasDirtyEditors() || historyIsInteracting() || switchingFilters) return;
+      savedCounts.invalidate();
+      if (hasDirtyEditors() || historyIsInteracting() || switchingFilters) { void refreshSavedCounts(); return; }
       const latestCatalog = await api("languages/list");
-      if (hasDirtyEditors() || historyIsInteracting() || switchingFilters) return;
+      if (hasDirtyEditors() || historyIsInteracting() || switchingFilters) { void refreshSavedCounts(); return; }
       catalog = latestCatalog;
       renderCatalog();
       if (!(await loadScenes(true))) return;
@@ -1046,6 +1081,7 @@ renderSearchClear();
 $("#search").addEventListener("input", () => {
   cancelHistoryRestore();
   renderSearchClear();
+  savedCounts.invalidate();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => loadRecords(true), 250);
 });
@@ -1053,6 +1089,7 @@ $("#search-clear").addEventListener("click", () => {
   clearTimeout(searchTimer);
   $("#search").value = "";
   renderSearchClear();
+  savedCounts.invalidate();
   $("#search").focus({ preventScroll: true });
   loadRecords(true);
 });
@@ -1065,7 +1102,7 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
 window.addEventListener("beforeunload", (event) => {
   if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { deleteDialog.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); });
+window.addEventListener("pagehide", () => { deleteDialog.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
 window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
 window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
@@ -1123,6 +1160,7 @@ if (localAccount) {
     onPause(paused) {
       const next = paused || accountDraftBlocked;
       if (next && !accountPaused) {
+        savedCounts.invalidate();
         deleteDialog.invalidate();
         ++sourceRevision;
         ++sceneCatalogVersion;
@@ -1145,6 +1183,7 @@ if (localAccount) {
       }
     },
     async onSourceChange(status, previous) {
+      savedCounts.invalidate();
       deleteDialog.invalidate();
       historyPosition.invalidate();
       activity.invalidate();

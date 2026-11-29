@@ -26,6 +26,7 @@ ASSETS = {
     "activity.js": ("activity.js", "text/javascript; charset=utf-8"),
     "activity-view.js": ("activity-view.js", "text/javascript; charset=utf-8"),
     "activity-scale.js": ("activity-scale.js", "text/javascript; charset=utf-8"),
+    "saved-counts.js": ("saved-counts.js", "text/javascript; charset=utf-8"),
     "transport.js": ("transport.js", "text/javascript; charset=utf-8"),
     "motion.js": ("motion.js", "text/javascript; charset=utf-8"),
     "entry-editor.js": ("entry-editor.js", "text/javascript; charset=utf-8"),

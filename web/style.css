@@ -597,6 +597,7 @@ input[role="switch"]:checked::after {
 .history-selectors { display: flex; flex: 0 1 440px; max-width: none; gap: 8px; margin-inline-start: auto; }
 .history-selectors.has-saved-filter { display: grid; grid-template-columns: minmax(95px, .8fr) minmax(130px, 1.2fr) minmax(130px, 1fr) auto; flex-basis: 670px; }
 .history-saved { min-width: 0; }
+.history-saved .picker-options small { flex: none; font-variant-numeric: tabular-nums; }
 .history-more-filters { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; white-space: nowrap; }
 .history-more-filters > svg { display: block; flex: none; }
 .history-more-filters > span { line-height: 1; }

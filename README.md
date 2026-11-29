@@ -32,6 +32,11 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 81 adds totals beside All entries, Saved and Not saved. Counts cover the
+complete results under the other active filters and refresh after edits, bookmarks,
+deletions and viewing changes. Old filter and account responses cannot replace
+current totals.
+
 Beta 80 shows Delete as an icon and gives the entry’s audio, bookmark, trash and
 expand icons equal spacing through a shared 32px control size and 4px gap.
 
