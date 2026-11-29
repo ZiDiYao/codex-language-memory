@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 79 gives the entry bookmark an icon-only appearance, without a selected
+background or border. The filled bookmark still indicates a saved entry.
+
 Beta 78 makes dropdown menus match their trigger width and edge alignment,
 including the compact Profile year selector. Long option labels wrap within the
 menu, and calendars retain their independent sizing.

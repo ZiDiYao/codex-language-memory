@@ -634,7 +634,9 @@ input[role="switch"]:checked::after {
 .entry-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .entry-action { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 8px; border-color: transparent; background: transparent; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .entry-action svg { flex: none; }
-.entry-favorite[aria-pressed="true"] { color: var(--text); background: var(--raised); border-color: var(--line); }
+.entry-favorite { width: 32px; padding: 7px; }
+.entry-favorite > span { display: none; }
+.entry-favorite:hover:not(:disabled), .entry-favorite[aria-pressed="true"] { color: var(--text); background: transparent; border-color: transparent; }
 .entry-favorite[aria-pressed="true"] svg { fill: currentColor; }
 .entry-delete:hover:not(:disabled) { color: var(--error); }
 .delete-confirm { border-color: var(--error); background: var(--error); color: var(--bg); }
