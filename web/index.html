@@ -137,6 +137,10 @@
             <div id="language" class="history-language"></div>
             <div id="scene" class="history-scene"></div>
             <div id="status" class="history-status" hidden></div>
+            <button id="filters-open" class="history-more-filters" type="button" aria-haspopup="dialog" aria-controls="filters-dialog">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+              <span data-i18n="filterButton">Filters</span><small id="filters-count" hidden></small>
+            </button>
           </div>
         </div>
         <form id="search-form" class="search-line" role="search">
@@ -162,6 +166,45 @@
         </div>
       </section>
     </main>
+    <dialog id="filters-dialog" aria-labelledby="filters-title" aria-describedby="filters-help">
+      <div class="dialog-heading">
+        <h2 id="filters-title" data-i18n="filterTitle">Filters</h2>
+        <button type="button" class="dialog-close icon-button" data-tooltip="close" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <p id="filters-help" class="help" data-i18n="filterHelp"></p>
+      <form id="filter-form">
+        <fieldset id="filter-fields">
+          <section class="filter-section">
+            <h3 data-i18n="filterDates">Date range</h3>
+            <span class="field-label" data-i18n="filterDateField"></span><div id="filter-dateField"></div>
+            <div class="filter-input-grid">
+              <label><span class="field-label" data-i18n="filterFrom">From</span><input id="filter-from" type="date" /></label>
+              <label><span class="field-label" data-i18n="filterThrough">Through</span><input id="filter-through" type="date" /></label>
+            </div>
+          </section>
+          <section class="filter-section">
+            <h3 data-i18n="filterViews">Viewing history</h3>
+            <div id="filter-viewed"></div>
+            <p class="help" data-i18n="filterViewsHelp"></p>
+          </section>
+          <section class="filter-section">
+            <h3 data-i18n="filterSaveCount">Saved count</h3>
+            <div id="filter-countMode"></div>
+            <div id="filter-count-fields" class="filter-input-grid" hidden>
+              <label><span class="field-label" data-i18n="filterCountValue">Count</span><input id="filter-count" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" /></label>
+              <label id="filter-maximum-field" hidden><span class="field-label" data-i18n="filterMaximum">Maximum</span><input id="filter-maximum" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" /></label>
+            </div>
+            <p class="help" data-i18n="filterCountHelp"></p>
+          </section>
+        </fieldset>
+        <p id="filter-feedback" class="help filter-feedback" role="status"></p>
+        <div class="filter-actions">
+          <button id="filter-reset" type="button" class="subtle" data-i18n="filterReset">Reset</button>
+          <button id="filter-cancel" type="button" data-i18n="filterCancel">Cancel</button>
+          <button id="filter-apply" type="submit" class="filter-apply" data-i18n="filterApply">Apply filters</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="settings-dialog" aria-labelledby="settings-title">
       <div class="dialog-heading">
         <h2 id="settings-title" data-i18n="settingsTitle"></h2>

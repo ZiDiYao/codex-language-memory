@@ -15,6 +15,16 @@ test("Saved view checkpoints keep their boolean favorite scope distinct from all
   assert.notEqual(historyFilterKey({ ...filters, favorite: false }), historyFilterKey(filters));
   assert.equal(historyFilterKey({ ...filters, favorite: "true" }), null);
 });
+test("advanced date checkpoints keep valid microsecond boundaries and reject reversed instants", () => {
+  const scope = { ...filters, start_at: "2026-11-28T00:00:00.000001Z", end_at: "2026-11-28T00:00:00.000002Z" };
+  assert.notEqual(historyFilterKey(scope), null);
+  assert.equal(validHistoryState(state(10, scope)), true);
+  assert.equal(validHistoryState({ ...state(10, scope), filters: { ...scope,
+    start_at: "2026-11-28T00:00:00.000001+00:00", end_at: "2026-11-28T00:00:00.000002+00:00" } }), true);
+  assert.equal(historyFilterKey({ ...scope, start_at: scope.end_at, end_at: scope.start_at }), null);
+  assert.equal(historyFilterKey({ ...scope, start_at: scope.end_at }), null);
+  assert.equal(validHistoryState({ ...state(10, scope), filters: { ...scope, end_at: "2026-11-28T00:00:00.000003Z" } }), false);
+});
 function fixture({ saved = state(), restore = async () => true, storage, ...options } = {}) {
   const writes = [], plans = [];
   let currentFilters = { ...filters };
@@ -27,6 +37,21 @@ function fixture({ saved = state(), restore = async () => true, storage, ...opti
   });
   return { position, writes, plans, select(next) { currentFilters = next; position.committed(next); } };
 }
+
+test("advanced history scopes persist ranges and unviewed, including canonical backend defaults", () => {
+  const scope = { ...filters, date_field: "created_at", start_at: "2026-11-28T05:00:00.000Z", end_at: "2026-11-29T05:00:00.000Z", viewed: false, min_encounters: 2 };
+  const saved = state(10, scope);
+  assert.equal(validHistoryState(saved), true);
+  saved.filters.start_at = "2026-11-28T05:00:00.000000+00:00";
+  saved.filters.end_at = "2026-11-29T05:00:00.000000+00:00";
+  saved.filters.max_encounters = null;
+  assert.equal(validHistoryState(saved), true);
+  assert.notEqual(historyFilterKey(scope), historyFilterKey({ ...scope, viewed: true }));
+  for (const patch of [{ viewed: "false" }, { min_encounters: 0 }, { max_encounters: 1 }, { date_field: "updated_at" }, { start_at: "2026-02-30T00:00:00Z" }, { start_at: scope.end_at }])
+    assert.equal(historyFilterKey({ ...scope, ...patch }), null);
+  const defaulted = state(); defaulted.filters.date_field = "last_seen_at";
+  assert.equal(validHistoryState(defaulted), true);
+});
 
 test("a reopen without a new point restores its deep page, anchor and expanded cards", async () => {
   const f = fixture();

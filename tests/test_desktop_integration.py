@@ -102,6 +102,8 @@ class IntegrationAccount:
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
         self._check(expected_epoch)
         self.calls.append((method, path, expected_epoch))
+        if method == "POST" and path == "/v1/points/900/view" and not params and json is None:
+            return {"status": "recorded", "record_id": 900, "viewed": True}
         if method != "GET" or params or json is not None:
             raise AssertionError("unexpected remote REST operation")
         if path == "/v1/changes":
@@ -238,12 +240,22 @@ class DesktopProtocolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(arguments["favorite"], favorite)
             self.assertIsNone(arguments["status"])
             self.assertEqual(epoch, 7)
+        await self.call("find_points", {"date_field": "created_at", "start_at": "2026-11-01T00:00:00Z",
+            "end_at": "2026-12-01T00:00:00Z", "min_encounters": 2, "max_encounters": 5, "viewed": False})
+        _, arguments, _ = self.account.calls[-1]
+        self.assertEqual(arguments["start_at"], "2026-11-01T00:00:00Z")
+        self.assertEqual(arguments["end_at"], "2026-12-01T00:00:00Z")
+        self.assertEqual((arguments["date_field"], arguments["min_encounters"], arguments["max_encounters"], arguments["viewed"]),
+                         ("created_at", 2, 5, False))
         before = len(self.account.calls)
         for invalid in (1, "true", "saved"):
             with self.assertRaises(ToolError):
                 await self.call("find_points", {"favorite": invalid})
         with self.assertRaises(ToolError):
             await self.call("find_points", {"status": "saved"})
+        for invalid in ({"min_encounters": "2"}, {"viewed": 1}, {"start_at": "2026-11-01T00:00:00-05:00"}):
+            with self.assertRaises(ToolError):
+                await self.call("find_points", invalid)
         self.assertEqual(len(self.account.calls), before)
 
     async def test_conversation_and_page_read_and_edit_the_same_cloud_record(self):
@@ -321,6 +333,18 @@ class DesktopActionIntegrationTests(unittest.TestCase):
             for action in ("account/connect", "account/disconnect", "account/use-local"):
                 with self.assertRaises(ValueError):
                     dispatch(local, {"action": action, "arguments": {}})
+
+    def test_point_view_is_a_page_only_epoch_bound_empty_rest_write(self):
+        envelope = {"action": "points/view", "arguments": {"record_id": 900}}
+        for epoch, error in ((None, "connection_epoch_required"), (6, "account_changed")):
+            request = {**envelope, **({"expected_epoch": epoch} if epoch is not None else {})}
+            self.assertEqual(AppTransport(self.store).request("api", request), {"status": 409, "data": {"error": error}})
+        self.assertEqual(self.account.calls, [])
+        self.assertEqual(dispatch(self.store, {**envelope, "expected_epoch": 7}),
+                         {"status": "recorded", "record_id": 900, "viewed": True})
+        self.assertEqual(self.account.calls, [("POST", "/v1/points/900/view", 7)])
+        with self.assertRaises(ValueError):
+            dispatch(self.store, {**envelope, "arguments": {"record_id": 900, "viewed_at": "untrusted"}, "expected_epoch": 7})
 
     def test_stale_ui_envelope_rejected_by_dispatch_app_and_http_handler(self):
         payload = {"action": "points/update", "arguments": {"record_id": 900, "patch": {"note": "Stale card"}}, "expected_epoch": 6}

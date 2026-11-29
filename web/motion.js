@@ -94,10 +94,10 @@ export async function closeDialog(dialog) {
 export function disclosure(details, summary, body, onChange, beforeClose) {
   let revision = 0;
   let scrollSpace;
-  const reflect = (open) => {
+  const reflect = (open, userInitiated = false) => {
     summary.setAttribute("aria-expanded", String(open));
     body.inert = !open;
-    onChange(open);
+    onChange(open, { userInitiated });
   };
   reflect(details.open);
   details.addEventListener("toggle", () => {
@@ -117,7 +117,7 @@ export function disclosure(details, summary, body, onChange, beforeClose) {
     details.dataset.animating = "true";
     details.dataset.expanded = String(open);
     details.open = true;
-    reflect(open);
+    reflect(open, event.isTrusted === true);
     const border = parseFloat(getComputedStyle(details).borderTopWidth) * 2;
     const to = summary.offsetHeight + (open ? body.offsetHeight : 0) + border;
     const scrollEnd = Math.min(scrollStart, Math.max(0, documentHeight - from + to - window.innerHeight));

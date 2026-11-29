@@ -84,8 +84,8 @@ limits, configured explanation language, recording rules or factual accuracy.
 The production cloud service uses `backend-node/`. Apply `node src/migration.js`
 before starting the new service. Additive Node migration
 `0003_lightweight_capture` upgrades `0002_desktop_imports`; the current complete
-migration sequence ends at Node `0005_point_favorite` and shared Alembic
-`0002_point_favorite`. `/readyz` requires the current Node
+migration sequence ends at Node `0006_point_views` and shared Alembic
+`0003_point_views`. `/readyz` requires the current Node
 extension tables and marker. Old Python-only CRUD remains compatible, but the
 Python cloud server does not offer the new observation endpoint/capability.
 
@@ -98,6 +98,27 @@ selects starred records, false selects unstarred records, and null/omission keep
 both. It combines with language, scene, type, keyword and mastery status. Saved
 is a UI choice mapped to `favorite=true`, not a new mastery status; reset the
 pagination cursor when changing this filter.
+
+`GET /v1/points` and MCP `find_points` accept `date_field` (`created_at` or `last_seen_at`, the
+default), inclusive `start_at`, exclusive `end_at`, positive safe-integer
+`min_encounters`/`max_encounters`, and nullable boolean `viewed`. Dates must be
+UTC ISO timestamps with seconds and at most six fractional digits (`Z` or
+`+00:00`); equivalent timestamps share a canonical cursor scope. A nonempty
+date range must have `start_at < end_at`; count bounds must be ordered. All
+filters combine and are bound to pagination cursors. Sorting retains keyword
+rank followed by most recent encounter and ID.
+`viewed=true` selects recorded expansions, `false` selects records without an
+expansion entry, and null/omission keeps both. Omitted/null date or count bounds
+are unrestricted; counts are strict positive integers up to `9007199254740991`.
+
+`POST /v1/points/:id/view` requires `memory:write` and a zero-byte request body.
+Do not send `{}` or a client timestamp; nonempty bodies and query parameters are rejected.
+It records only the first server timestamp in tenant-scoped `lm_point_views`,
+returning `{status:"recorded",record_id,viewed:true}` or `not_found`. It is
+idempotent, has no MCP mutation tool, and never updates points, revisions,
+learning/review evidence, mastery or tenant content/preferences versions.
+No old views are inferred or backfilled. GET/read operations do not mark a view;
+the UI calls this route only when the learner expands a record.
 
 Set these **on the backend service only**, in its secret/environment settings:
 

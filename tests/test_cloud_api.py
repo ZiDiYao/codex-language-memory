@@ -1,11 +1,14 @@
 """Offline HTTP/MCP acceptance tests with real RSA JWT signatures and isolated SQL storage."""
 
 import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
@@ -176,6 +179,40 @@ class CloudAPITests(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/settings", headers=self.headers()).status_code, 200)
         self.client.patch("/v1/settings", headers=self.headers(), json={"enabled": False})
         self.assertTrue(self.client.get("/v1/settings", headers=self.headers("bob")).json()["enabled"])
+
+    def test_first_view_requires_write_scope_and_empty_body_without_changing_learning(self):
+        timestamp = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+        with patch("cloud.repository.instant", return_value=timestamp):
+            identifier = self.capture(request_id="view-route-first").json()["results"][0]["id"]
+        with patch("cloud.repository.instant", return_value=timestamp + timedelta(microseconds=1)):
+            other = self.capture(request_id="view-route-other", point=dict(POINT, title="other view fixture")).json()["results"][0]["id"]
+        path = f"/v1/points/{identifier}/view"
+        before = self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"]
+        self.assertEqual(self.client.post(path).status_code, 401)
+        self.assertEqual(self.client.post(path, headers=self.headers(scope="memory:read")).status_code, 403)
+        self.assertEqual(self.client.post(path, headers=self.headers("bob")).status_code, 404)
+        self.assertEqual(self.client.post(path, headers=self.headers(), json={}).status_code, 422)
+        self.assertEqual(self.client.post(path, headers=self.headers(), json={"viewed_at": "2026-01-01T00:00:00Z"}).status_code, 422)
+        for _ in range(2):
+            result = self.client.post(path, headers=self.headers())
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), {"status": "recorded", "record_id": identifier, "viewed": True})
+        self.assertEqual(self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"], before)
+        filtered = self.client.get("/v1/points", headers=self.headers(), params={"viewed": "true", "min_encounters": 1,
+            "max_encounters": 1, "date_field": "created_at", "start_at": "2026-11-20T12:00:00Z", "end_at": "2026-11-20T12:00:00.000001Z"})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([r["id"] for r in filtered.json()["records"]], [identifier])
+        unviewed = self.client.get("/v1/points", headers=self.headers(), params={"viewed": "false"}).json()
+        self.assertEqual([r["id"] for r in unviewed["records"]], [other])
+        for invalid in ({"viewed": "yes"}, {"min_encounters": 0}, {"min_encounters": 2, "max_encounters": 1},
+                        {"date_field": "viewed_at"}, {"start_at": "2026-11-20T12:00:00-05:00"}):
+            self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params=invalid).status_code, 422)
+        read_settings = replace(self.settings, required_scopes=("memory:read",))
+        read_verifier = JWTVerifier(read_settings, jwks_client=OfflineJWKS([self.public_jwk]))
+        with TestClient(create_app(read_settings, self.factory, verifier=read_verifier), base_url=self.settings.public_url,
+                        raise_server_exceptions=False) as client:
+            self.assertEqual(client.get("/v1/points", headers=self.headers(scope="memory:read")).status_code, 200)
+            self.assertEqual(client.post(path, headers=self.headers(scope="memory:read")).status_code, 403)
 
     def test_saved_filter_selects_favorites_without_becoming_a_mastery_status(self):
         identifier = self.capture(request_id="saved-filter-first").json()["results"][0]["id"]

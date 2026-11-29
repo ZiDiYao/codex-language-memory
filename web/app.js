@@ -8,6 +8,9 @@ import { RecordFeed } from "./record-feed.js";
 import { languageSelection, enrichmentSummary, statusFilters, statusSelection, matchesStatus } from "./history-model.js";
 import { sceneSelection, sceneLabel } from "./scene-model.js";
 import { ExportDialog } from "./export-dialog.js";
+import { AdvancedFilters } from "./advanced-filters.js";
+import { advancedFilters, advancedFilterCount } from "./advanced-filter-model.js";
+import { EntryViews } from "./entry-views.js";
 import { request, saveDownload, capabilities, openExternal, setAccountEpoch } from "./transport.js";
 import { createLocalProfile, accountCanRead } from "./local-profile.js";
 import { PronunciationController } from "./pronunciation.js";
@@ -105,6 +108,7 @@ function renderSpeechAvailability() {
 let selectedLanguage = "";
 let selectedKind = "";
 let selectedStatus = "";
+let selectedAdvanced = {};
 let committedFiltersKey = null;
 let selectedScene = "";
 let sceneCatalog = [];
@@ -207,6 +211,16 @@ const exportDialog = new ExportDialog($("#export-dialog"), {
   t, api, languageName, download, flushEditors, feedback, errorKey,
   getFilters: filters, getCatalog: () => catalog, getLocale: () => locale,
 });
+const filterDialog = new AdvancedFilters($("#filters-dialog"), {
+  t, getFilters: () => selectedAdvanced, apply: applyAdvancedFilters,
+});
+const entryViews = new EntryViews({
+  request: (record_id) => api("points/view", { record_id }),
+  canUse: () => ready && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(),
+  onError: (error) => {
+    if (error.message !== "accountSuperseded") notice("viewSaveFailed", true);
+  },
+});
 $("#export-open").hidden = !available.export;
 
 function renderLanguagePreferences() {
@@ -260,6 +274,38 @@ function renderStatus() {
   statusPicker.setOptions([["", "allStatuses"], ["new", "new"], ["mastered", "mastered"], ["saved", "savedFilter"]]
     .map(([value, key]) => ({ value, label: t(key) })));
   statusPicker.setValue(selectedStatus);
+}
+function renderAdvancedFilters() {
+  const count = advancedFilterCount(selectedAdvanced);
+  const badge = $("#filters-count");
+  badge.textContent = count;
+  badge.hidden = !count;
+  $("#filters-open").dataset.active = String(count > 0);
+  $("#filters-open").setAttribute("aria-label", count ? t("filterActiveCount", { count }) : t("filterButton"));
+  $("#filters-dialog .dialog-close").setAttribute("aria-label", t("close"));
+}
+async function applyAdvancedFilters(next, isCurrent) {
+  if (switchingFilters || !ready || accountPaused || !isCurrent()) return false;
+  cancelHistoryRestore();
+  clearTimeout(searchTimer);
+  const source = sourceRevision;
+  const previous = selectedAdvanced;
+  const previousFeed = { cursor: historyFeed.cursor, hasMore: historyFeed.hasMore, failed: historyFeed.failed };
+  switchingFilters = true;
+  try {
+    if (!(await flushEditors()) || source !== sourceRevision || !isCurrent()) return false;
+    selectedAdvanced = { ...next };
+    renderAdvancedFilters();
+    const loaded = await loadRecords(true, false, { animateFilterChange: !runtime,
+      requestCurrent: () => source === sourceRevision && isCurrent() });
+    if (loaded) return true;
+    if (source === sourceRevision) {
+      selectedAdvanced = previous;
+      Object.assign(historyFeed, previousFeed);
+      renderAdvancedFilters();
+    }
+    return false;
+  } finally { switchingFilters = false; }
 }
 async function loadScenes(preserve = false) {
   const version = ++sceneCatalogVersion;
@@ -343,6 +389,7 @@ if (runtime) {
     await historyPosition.flush();
     pronunciation.stop();
     activity.invalidate();
+    entryViews.invalidate();
     return true;
   };
 }
@@ -377,6 +424,8 @@ function applyLocale() {
   renderScenes();
   renderLanguagePreferences();
   renderStatus();
+  renderAdvancedFilters();
+  filterDialog?.relabel();
   refreshEditorLocales();
   exportDialog?.relabel();
   localProfile?.relabel();
@@ -442,7 +491,7 @@ function showError(error) {
   notice(errorKey(error), true);
 }
 function filters() {
-  const result = { include_variants: true, ...statusFilters(selectedStatus) };
+  const result = { include_variants: true, ...statusFilters(selectedStatus), ...selectedAdvanced };
   for (const [key, value] of Object.entries({
     keyword: $("#search").value.trim(),
     language: selectedLanguage,
@@ -590,8 +639,9 @@ function card(record, expanded = false) {
   editors.set(record.id, editor);
   body.append(editor.node);
   details.append(summary, body);
-  disclosure(details, summary, body, (open) => {
+  disclosure(details, summary, body, (open, { userInitiated }) => {
     if (open) editor.node.querySelectorAll("textarea").forEach((input) => editor.resize(input));
+    if (open && userInitiated) void entryViews.record(record.id);
   }, () => editor.flush());
   return details;
 }
@@ -641,9 +691,10 @@ async function restoreHistoryPosition(plan) {
     selectedKind = plan.filters.kind ?? "";
     selectedScene = plan.filters.scene ?? "";
     selectedStatus = statusSelection(plan.filters);
+    selectedAdvanced = advancedFilters(plan.filters);
     $("#search").value = plan.filters.keyword ?? "";
     renderSearchClear();
-    renderCatalog(); renderKinds(); renderStatus();
+    renderCatalog(); renderKinds(); renderStatus(); renderAdvancedFilters();
     await loadScenes();
     if (!plan.isCurrent()) return false;
   }
@@ -782,7 +833,7 @@ function maybeLoadMore() {
     loadRecords();
   }
 }
-async function loadRecords(reset = false, preserve = false, { animateFilterChange = false, restorePlan, amount } = {}) {
+async function loadRecords(reset = false, preserve = false, { animateFilterChange = false, restorePlan, amount, requestCurrent } = {}) {
   if (!ready || accountPaused) return false;
   if (reset && !preserve && !(await flushEditors())) return false;
   if (preserve && (hasDirtyEditors() || historyIsInteracting())) return false;
@@ -792,7 +843,7 @@ async function loadRecords(reset = false, preserve = false, { animateFilterChang
     amount: amount ?? (preserve ? Math.max(pageSize, displayed.size) : pageSize),
     filters: filters(),
     view: { ...captureHistoryView(reset, preserve), animateFilterChange, restorePlan,
-      ...(restorePlan ? { requestCurrent: restorePlan.isCurrent } : {}),
+      ...(requestCurrent || restorePlan ? { requestCurrent: requestCurrent ?? restorePlan.isCurrent } : {}),
       ...(restorePlan && !restorePlan.toTop && restorePlan.state ?
         { expanded: new Set(restorePlan.state.view.expanded_ids.map(String)) } : {}) },
   });
@@ -932,6 +983,7 @@ $("#settings-open").addEventListener("click", async () => {
   }
 });
 $("#export-open").addEventListener("click", () => { if (available.export) exportDialog?.open(); });
+$("#filters-open").addEventListener("click", () => { if (ready && !accountPaused && !switchingFilters) filterDialog.open(); });
 document
   .querySelectorAll(".dialog-close")
   .forEach((button) =>
@@ -1054,6 +1106,7 @@ if (localAccount) {
         clearTimeout(searchTimer);
         pronunciation.stop();
         activity.invalidate();
+        entryViews.invalidate();
         learningInstructions.invalidate();
       }
       accountPaused = next;
@@ -1068,6 +1121,7 @@ if (localAccount) {
     async onSourceChange(status, previous) {
       historyPosition.invalidate();
       activity.invalidate();
+      entryViews.invalidate();
       learningInstructions.invalidate();
       exportDialog.invalidate();
       setAccountEpoch(status.epoch);
@@ -1095,15 +1149,18 @@ if (localAccount) {
       catalog = { languages: [], counts: {}, kinds: {}, by_language: {} };
       sceneCatalog = [];
       selectedLanguage = selectedKind = selectedScene = selectedStatus = "";
+      selectedAdvanced = {};
+      entryViews.invalidate();
       $("#search").value = "";
       renderSearchClear();
       $("#settings-fields").disabled = true;
       localePicker.button.disabled = true;
-      renderCatalog(); renderKinds(); renderScenes(); renderStatus();
+      renderCatalog(); renderKinds(); renderScenes(); renderStatus(); renderAdvancedFilters();
       Object.assign(available, { export: false, speech: true }, status.capabilities);
       $("#export-open").hidden = !available.export;
       if ($("#settings-dialog").open) closeDialog($("#settings-dialog"));
       if ($("#export-dialog").open) closeDialog($("#export-dialog"));
+      if ($("#filters-dialog").open) closeDialog($("#filters-dialog"));
       const node = $("#local-account-notice");
       node.hidden = accountCanRead(status);
       node.dataset.i18n = status.state === "connecting" ? "accountConnecting" : "accountSignedOutHelp";

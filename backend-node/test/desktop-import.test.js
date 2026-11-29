@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createPool, checkSchema } from '../src/database.js';
+import { createPool, checkSchema, SCHEMA_REVISION } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 import { DESKTOP_TABLES, validateDesktopSnapshot } from '../src/desktop-import.js';
@@ -223,7 +223,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     assert.equal((await migrate(base)).status, 'migrated');
     assert.equal(await checkSchema(base), true);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');
-    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, '0002_point_favorite');
+    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, SCHEMA_REVISION);
     await base.query("UPDATE lm_node_migrations SET revision='unknown_future'");
     await assert.rejects(migrate(base), /Unsupported Node extension/);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');

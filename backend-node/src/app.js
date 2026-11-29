@@ -15,7 +15,7 @@ const REST_METHODS = Object.freeze({
   "/v1/activity": ["GET"], "/v1/activity/events": ["POST"],
 });
 const restMethods = (path) => REST_METHODS[path] ?? (/^\/v1\/points\/\d+$/.test(path) ? ["GET", "PATCH", "DELETE"]
-  : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : null);
+  : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"] : null);
 
 export class APIError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
@@ -93,11 +93,11 @@ function queryArguments(search, model) {
     if (Object.hasOwn(values, key)) throw new APIError(422, "invalid_request");
     values[key] = value;
   }
-  for (const key of ["limit", "offset", "year"]) if (Object.hasOwn(values, key)) {
+  for (const key of ["limit", "offset", "year", "min_encounters", "max_encounters"]) if (Object.hasOwn(values, key)) {
     if (!/^[+-]?\d+$/.test(values[key]) || !Number.isSafeInteger(Number(values[key]))) throw new APIError(422, "invalid_request");
     values[key] = Number(values[key]);
   }
-  for (const key of ["include_variants", "needs_enrichment", "include_upcoming", "favorite"]) if (Object.hasOwn(values, key)) {
+  for (const key of ["include_variants", "needs_enrichment", "include_upcoming", "favorite", "viewed"]) if (Object.hasOwn(values, key)) {
     if (!["true", "false", "1", "0"].includes(values[key])) throw new APIError(422, "invalid_request");
     values[key] = ["true", "1"].includes(values[key]);
   }
@@ -113,8 +113,8 @@ function resultStatus(result) {
 /** Native Node HTTP handler; authentication is shared by every data operation. */
 export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, logger = console }) {
   const verify = verifyToken ?? createTokenVerifier(config);
-  const importConfig = { ...config, requiredScopes: ["memory:write"] };
-  const verifyImport = verifyToken ?? createTokenVerifier(importConfig);
+  const writeConfig = { ...config, requiredScopes: ["memory:write"] };
+  const verifyWrite = verifyToken ?? createTokenVerifier(writeConfig);
   const metadata = { resource: config.resourceUrl, authorization_servers: [config.authIssuer],
     scopes_supported: [...config.requiredScopes], bearer_methods_supported: ["header"] };
   return async function handler(request, response) {
@@ -140,8 +140,8 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       }
       if (request.method === "GET" && path === "/.well-known/oauth-protected-resource/mcp") return send(response, 200, metadata);
       if (path !== "/mcp" && !path.startsWith("/v1/")) throw new APIError(404, "not_found");
-      const principal = path === "/v1/desktop-imports"
-        ? await authenticate(request, importConfig, verifyImport) : await authenticate(request, config, verify);
+      const principal = path === "/v1/desktop-imports" || /^\/v1\/points\/\d+\/view$/.test(path)
+        ? await authenticate(request, writeConfig, verifyWrite) : await authenticate(request, config, verify);
       if (path === "/mcp") {
         // No shared MCP server, session map, global principal or user-controlled user_id.
         const body = request.method === "POST" ? await readJson(request) : undefined;
@@ -208,6 +208,14 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
             'X-Sayrove-Speech-Source': 'ai' });
           return response.end(audio.bytes);
         } finally { response.off('close', disconnected); }
+      } else if (/^\/v1\/points\/\d+\/view$/.test(path)) {
+        if (request.method !== 'POST') throw new APIError(405, 'method_not_allowed');
+        if (url.search || request.headers['transfer-encoding']
+            || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+          throw new APIError(422, 'invalid_request');
+        const id = Number(path.split('/').at(-2));
+        if (!Number.isSafeInteger(id) || id < 1) throw new APIError(422, 'invalid_request');
+        result = await call('record_view', id);
       } else if (/^\/v1\/points\/\d+$/.test(path)) {
         const id = Number(path.split("/").at(-1));
         if (!Number.isSafeInteger(id) || id < 1) throw new APIError(422, "invalid_request");

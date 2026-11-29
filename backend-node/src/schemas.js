@@ -47,6 +47,20 @@ const example = z.object({ text, translation: text.nullable().default(null) }).s
 const patchExample = z.object({ text, translation: text.nullable().optional() }).strict();
 const optional = schema => schema.nullable().optional();
 const defaultNull = schema => schema.nullable().default(null);
+const positiveCount = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const utcInstant = z.string().max(40).datetime({ offset: true })
+  .regex(/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,6}))?(?:Z|\+00:00)$/u)
+  .transform(value => `${value.slice(0, 19)}.${(value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0')}+00:00`);
+export const advancedQueryFields = {
+  date_field: z.enum(['created_at', 'last_seen_at']).default('last_seen_at'),
+  start_at: defaultNull(utcInstant), end_at: defaultNull(utcInstant),
+  min_encounters: defaultNull(positiveCount), max_encounters: defaultNull(positiveCount),
+  viewed: defaultNull(z.boolean()),
+};
+export const advancedQuery = z.object(advancedQueryFields).strict().refine(value =>
+  (value.start_at == null || value.end_at == null || value.start_at < value.end_at)
+  && (value.min_encounters == null || value.max_encounters == null || value.min_encounters <= value.max_encounters),
+{ message: 'invalid_request' });
 const content = {
   meaning: defaultNull(text), context: defaultNull(text), corrected_sentence: defaultNull(text),
   explanation: defaultNull(text), examples: defaultNull(z.array(example).max(5)), scenes: defaultNull(scenes),
@@ -81,10 +95,13 @@ const settings = z.preprocess(value => {
 const settingsPatch = z.object(Object.fromEntries(Object.entries(settingsFields).map(([key, schema]) => [key, schema.nullable().optional()]))).strict();
 const sceneScope = { language: defaultNull(language), kind: defaultNull(kind), include_variants: z.boolean().default(false) };
 const query = z.object({ ...sceneScope, keyword: defaultNull(title), scene: defaultNull(sceneName), status: defaultNull(status),
-  favorite: defaultNull(z.boolean()),
+  favorite: defaultNull(z.boolean()), ...advancedQueryFields,
   limit: limit.default(20), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
   cursor: defaultNull(string({ min: 0, max: 300, trim: false })), needs_enrichment: z.boolean().default(false),
-}).strict();
+}).strict().refine(value =>
+  (value.start_at == null || value.end_at == null || value.start_at < value.end_at)
+  && (value.min_encounters == null || value.max_encounters == null || value.min_encounters <= value.max_encounters),
+{ message: 'invalid_request' });
 const sceneQuery = z.object(sceneScope).strict();
 const reviewQuery = z.object({ ...sceneScope, scene: defaultNull(sceneName), limit: limit.default(5), include_upcoming: z.boolean().default(false) }).strict();
 const capture = z.object({ request_id: requestId, items: z.array(z.record(z.string(), z.unknown())).min(1).max(20), source: z.enum(['automatic','explicit']).default('automatic') }).strict();

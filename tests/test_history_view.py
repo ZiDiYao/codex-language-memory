@@ -97,6 +97,20 @@ class LocalHistoryViewTests(unittest.TestCase):
                 HistoryViewRead.model_validate(invalid)
         self.assertIsNone(self.call("history/view/read")["view"])
 
+    def test_advanced_filter_metadata_survives_without_learning_writes(self):
+        before = self.store.versions()
+        filters = {"favorite": True, "viewed": False, "min_encounters": 2, "max_encounters": 5,
+                   "date_field": "created_at", "start_at": "2026-11-01T00:00:00Z", "end_at": "2026-12-01T00:00:00Z"}
+        self.call("history/view/write", {**payload("advanced"), "filters": filters})
+        restored = Store(self.path).history_view_read()["filters"]
+        self.assertEqual({key: restored[key] for key in filters}, filters)
+        self.assertEqual(self.store.versions(), before)
+        for invalid in ({"min_encounters": "2"}, {"viewed": "false"}, {"date_field": "viewed_at"},
+                        {"min_encounters": 5, "max_encounters": 2}, {"start_at": "2026-11-01"},
+                        {"end_at": "2026-12-01T00:00:00-05:00"}, {"note": "must not persist"}, {"token": "must not persist"}):
+            with self.assertRaises(ValidationError):
+                self.call("history/view/write", {**payload(), "filters": invalid})
+
     def test_concurrent_writers_keep_complete_bounded_filter_entries(self):
         state_path = self.path.with_suffix(".sqlite3.ui-state.json")
         with ThreadPoolExecutor(max_workers=8) as workers:

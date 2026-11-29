@@ -1,10 +1,11 @@
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 import unicodedata
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -43,6 +44,45 @@ Scenes = Annotated[list[SceneName], Field(max_length=12)]
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+QueryDateField = Literal["created_at", "last_seen_at"]
+EncounterBound = Annotated[int, Field(strict=True, gt=0, le=9007199254740991)]
+
+
+def query_utc_datetime(value):
+    if isinstance(value, str):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)", value):
+            raise ValueError("Expected an ISO UTC timestamp")
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
+        raise ValueError("Expected an ISO UTC timestamp")
+    return value.astimezone(timezone.utc)
+
+
+QueryDatetime = Annotated[datetime, BeforeValidator(query_utc_datetime)]
+
+
+class AdvancedFilters(StrictModel):
+    date_field: QueryDateField = "last_seen_at"
+    start_at: QueryDatetime | None = None
+    end_at: QueryDatetime | None = None
+    min_encounters: EncounterBound | None = None
+    max_encounters: EncounterBound | None = None
+    viewed: bool | None = None
+
+    @model_validator(mode="after")
+    def ordered_ranges(self):
+        if self.start_at is not None and self.end_at is not None and self.start_at >= self.end_at:
+            raise ValueError("start_at must precede exclusive end_at")
+        if self.min_encounters is not None and self.max_encounters is not None and self.min_encounters > self.max_encounters:
+            raise ValueError("min_encounters must not exceed max_encounters")
+        return self
+
+    def cursor_scope(self):
+        return [self.date_field, self.start_at.isoformat(timespec="microseconds") if self.start_at else None,
+                self.end_at.isoformat(timespec="microseconds") if self.end_at else None,
+                self.min_encounters, self.max_encounters, self.viewed]
 
 
 class Example(StrictModel):
@@ -203,6 +243,11 @@ CREATE TABLE IF NOT EXISTS save_requests (
     results TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS knowledge_views (
+    point_id INTEGER PRIMARY KEY REFERENCES knowledge(id) ON DELETE CASCADE,
+    viewed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS encounters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     record_id INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
@@ -292,6 +337,13 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
+def utc_timestamp_key(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def encode(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -365,6 +417,7 @@ class Store:
         db.row_factory = sqlite3.Row
         db.create_function("normalize", 1, normalized, deterministic=True)
         db.create_function("example_count", 1, example_count, deterministic=True)
+        db.create_function("utc_timestamp_key", 1, utc_timestamp_key, deterministic=True)
         try:
             with db:
                 if write:
@@ -575,7 +628,10 @@ class Store:
         return unique_scenes(names.get(normalized(label), label) for label in labels)
 
     def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
+                 date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None,
                  include_variants=False, needs_enrichment=False, record_ids=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         if favorite is not None and type(favorite) is not bool:
             raise ValueError("Invalid favorite filter")
         filters = []
@@ -592,6 +648,17 @@ class Store:
         if favorite is not None:
             filters.append("favorite = ?")
             params.append(favorite)
+        for value, operator in ((advanced.start_at, ">="), (advanced.end_at, "<")):
+            if value is not None:
+                filters.append(f"utc_timestamp_key({advanced.date_field}) {operator} ?")
+                params.append(value.isoformat(timespec="microseconds"))
+        for value, operator in ((advanced.min_encounters, ">="), (advanced.max_encounters, "<=")):
+            if value is not None:
+                filters.append(f"encounter_count {operator} ?")
+                params.append(value)
+        if advanced.viewed is not None:
+            filters.append(("" if advanced.viewed else "NOT ") +
+                           "EXISTS (SELECT 1 FROM knowledge_views WHERE point_id = knowledge.id)")
         if language is not None:
             filters.append("(language = ? OR (? AND language LIKE ?))")
             params.extend((language, include_variants, language + "-%"))
@@ -608,12 +675,16 @@ class Store:
         return filters, params
 
     def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, limit=10, offset=0,
-              include_variants=False, cursor=None, needs_enrichment=False):
+              include_variants=False, cursor=None, needs_enrichment=False,
+              date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         filters, params = self._filters(keyword=keyword, kind=kind, language=language,
                                         status=status, include_variants=include_variants,
-                                        needs_enrichment=needs_enrichment, scene=scene, favorite=favorite)
+                                        needs_enrichment=needs_enrichment, scene=scene, favorite=favorite, **advanced.model_dump())
         term = normalized(keyword or "")
-        scope = hashlib.sha256(encode([term, kind, language, status, scene, include_variants, needs_enrichment, favorite]).encode()).hexdigest()
+        scope = hashlib.sha256(encode([term, kind, language, status, scene, include_variants, needs_enrichment,
+                                      favorite, *advanced.cursor_scope()]).encode()).hexdigest()
         rank_sql = "0"
         rank_params = []
         if term:
@@ -760,6 +831,16 @@ class Store:
             record_id = resolve_id(db, record_id)
             row = db.execute("SELECT * FROM knowledge WHERE id = ?", (record_id,)).fetchone()
             return {"status": "found", "record": record(row)} if row else {"status": "not_found"}
+
+    def record_view(self, record_id: int) -> dict:
+        if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
+            raise ValueError("Invalid record id")
+        with self.connection(write=True) as db:
+            record_id = resolve_id(db, record_id)
+            if not db.execute("SELECT 1 FROM knowledge WHERE id = ?", (record_id,)).fetchone():
+                return {"status": "not_found"}
+            db.execute("INSERT OR IGNORE INTO knowledge_views (point_id, viewed_at) VALUES (?, ?)", (record_id, now()))
+            return {"status": "recorded", "record_id": record_id, "viewed": True}
 
     def update(self, record_id: int, patch: Patch, expected_revision: str | None = None) -> dict:
         changes = patch.model_dump(exclude_unset=True)

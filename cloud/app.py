@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from cloud.auth import AuthenticationError, JWTVerifier, current_principal
 from cloud.config import CloudSettings
 from cloud.mcp import create_mcp
-from store import (CaptureMode, Kind, Language, Limit, Patch, RecordId, RequestId,
+from store import (AdvancedFilters, CaptureMode, Kind, Language, Limit, Patch, RecordId, RequestId,
                    Review, Revision, SceneName, SettingsPatch, Status, StrictModel, Title)
 
 
@@ -30,7 +30,7 @@ def database_readiness(engine):
     return revisions == [SCHEMA_REVISION]
 
 
-class Query(StrictModel):
+class Query(AdvancedFilters):
     keyword: Title | None = None
     kind: Kind | None = None
     scene: SceneName | None = None
@@ -102,13 +102,13 @@ def query_arguments(request: Request, model):
     values = dict(pairs)
     if len(pairs) != len(values):
         raise APIError(422, "invalid_request")
-    for name in ("limit", "offset"):
+    for name in ("limit", "offset", "min_encounters", "max_encounters"):
         if name in values:
             try:
                 values[name] = int(values[name])
             except ValueError:
                 raise APIError(422, "invalid_request") from None
-    for name in ("include_variants", "needs_enrichment", "include_upcoming", "favorite"):
+    for name in ("include_variants", "needs_enrichment", "include_upcoming", "favorite", "viewed"):
         if name in values:
             if values[name] not in ("true", "false", "1", "0"):
                 raise APIError(422, "invalid_request")
@@ -185,6 +185,21 @@ def create_app(
             return response(await call(request, "delete", record_id))
         update = PointUpdate.model_validate(await read_json(request))
         return response(await call(request, "update", record_id, update.patch, update.expected_revision))
+
+    @server.custom_route("/v1/points/{record_id:int}/view", methods=["POST"])
+    async def point_view(request):
+        current_principal(settings, required_scopes=("memory:write",))
+        record_id = request.path_params["record_id"]
+        if not 0 < record_id <= 9007199254740991:
+            raise APIError(422, "invalid_request")
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > MAX_BODY:
+                raise APIError(413, "request_too_large")
+        if body:
+            raise APIError(422, "invalid_request")
+        return response(await call(request, "record_view", record_id))
 
     @server.custom_route("/v1/scenes", methods=["GET"])
     async def scenes(request):

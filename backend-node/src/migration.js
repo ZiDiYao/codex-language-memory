@@ -25,7 +25,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
       }
     } else {
       // Refuse to stamp or modify an unversioned, partially populated database.
-      for (const table of [...tables, 'lm_node_migrations', 'lm_desktop_imports', 'lm_enrichment_jobs', 'lm_activity_events']) {
+      for (const table of [...tables, 'lm_node_migrations', 'lm_desktop_imports', 'lm_enrichment_jobs', 'lm_activity_events', 'lm_point_views']) {
         if ((await client.query('SELECT to_regclass($1) AS name', [table])).rows[0].name != null) {
           throw new Error('Unversioned database contains language memory tables');
         }
@@ -43,7 +43,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
         migrated = true;
       } else {
         const revisions = (await client.query('SELECT revision FROM lm_node_migrations')).rows;
-        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
+        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
             || (await client.query("SELECT to_regclass('lm_desktop_imports') AS name")).rows[0].name == null)
           throw new Error('Unsupported Node extension revision');
       }
@@ -68,6 +68,11 @@ export async function migrate(pool, { baseOnly = false } = {}) {
       const favoriteHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
       if (favoriteHead === '0004_activity_events') {
         await client.query(await readFile(new URL('../migrations/0005_point_favorite.sql', import.meta.url), 'utf8'));
+        migrated = true;
+      }
+      const viewsHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
+      if (viewsHead === '0005_point_favorite') {
+        await client.query(await readFile(new URL('../migrations/0006_point_views.sql', import.meta.url), 'utf8'));
         migrated = true;
       }
       if (!await checkSchema(client)) throw new Error('Database schema is incomplete');

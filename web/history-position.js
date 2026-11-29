@@ -1,12 +1,26 @@
-const filterFields = new Set(["keyword", "kind", "scene", "language", "status", "favorite", "include_variants", "needs_enrichment"]);
+const filterFields = new Set(["keyword", "kind", "scene", "language", "status", "favorite", "include_variants", "needs_enrichment",
+  "date_field", "start_at", "end_at", "min_encounters", "max_encounters", "viewed"]);
 const integer = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
 const copy = (value) => JSON.parse(JSON.stringify(value));
+function utcInstant(value) {
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(?:Z|\+00:00)$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 19) !== match[1]) return null;
+  return `${match[1]}.${(match[2] ?? "").padEnd(6, "0")}+00:00`;
+}
 
 export function historyFilterKey(filters) {
   if (!filters || typeof filters !== "object" || Array.isArray(filters) || Object.keys(filters).some((key) => !filterFields.has(key))) return null;
   for (const [key, value] of Object.entries(filters)) {
-    if (["include_variants", "needs_enrichment", "favorite"].includes(key) ? typeof value !== "boolean" : typeof value !== "string") return null;
+    if (["include_variants", "needs_enrichment", "favorite", "viewed"].includes(key)) {
+      if (typeof value !== "boolean") return null;
+    } else if (["min_encounters", "max_encounters"].includes(key)) {
+      if (!integer(value, 1)) return null;
+    } else if (typeof value !== "string") return null;
+    if (key === "date_field" && !["created_at", "last_seen_at"].includes(value)) return null;
+    if (["start_at", "end_at"].includes(key) && !utcInstant(value)) return null;
   }
+  if (filters.min_encounters != null && filters.max_encounters != null && filters.min_encounters > filters.max_encounters) return null;
+  if (filters.start_at && filters.end_at && utcInstant(filters.start_at) >= utcInstant(filters.end_at)) return null;
   const key = JSON.stringify(filters);
   return key.length <= 1500 ? key : null;
 }
@@ -19,7 +33,10 @@ export function validHistoryState(value) {
   const semantic = (filters) => {
     if (!filters || typeof filters !== "object" || Array.isArray(filters) || Object.keys(filters).some((key) => !filterFields.has(key))) return null;
     return JSON.stringify(Object.entries(filters).filter(([key, item]) => item != null && item !== "" &&
-      !(["include_variants", "needs_enrichment"].includes(key) && item === false)).sort(([a], [b]) => a.localeCompare(b)));
+      !(["include_variants", "needs_enrichment"].includes(key) && item === false) &&
+      !(key === "date_field" && item === "last_seen_at"))
+      .map(([key, item]) => [key, ["start_at", "end_at"].includes(key) ? utcInstant(item) : item])
+      .sort(([a], [b]) => a.localeCompare(b)));
   };
   if (semantic(value.filters) === null || semantic(value.filters) !== semantic(keyed)) return false;
   const view = value.view;

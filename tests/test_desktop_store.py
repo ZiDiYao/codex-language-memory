@@ -184,7 +184,8 @@ class DesktopRoutingTests(unittest.TestCase):
         self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": [], "favorite": True}, "expected_revision": revision})
         self.assertEqual(calls["save_points"], {"request_id": "cloud-save-once", "items": [POINT], "source": "explicit"})
         self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen", favorite=True,
-            limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True))
+            limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True, date_field="last_seen_at",
+            start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None))
         self.assertEqual(calls["record_review"]["review"], {"result": "correct", "assisted": True, "effort": "standard", "prompt": None, "answer": "wash"})
         self.assertEqual(account.expected_epochs, [1] * 12)
         self.assertEqual(self.local.path.read_bytes(), before)

@@ -9,7 +9,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import Icon, ToolAnnotations
 from pydantic import Field
 
-from store import (CaptureMode, Kind, Language, LearnerPreferences, Limit, Patch, RecordId, RequestId, Review, SceneName,
+from store import (CaptureMode, EncounterBound, Kind, Language, LearnerPreferences, Limit, Patch, QueryDateField, QueryDatetime, RecordId, RequestId, Review, SceneName,
                    Revision, SettingsPatch, Status, Store, StrictModel, Title, Text)
 from dashboard import Dashboard
 from study import StudySessions
@@ -194,6 +194,12 @@ def create_server(store: Store) -> FastMCP:
         language: Language | None = None,
         status: Status | None = None,
         favorite: Annotated[bool, Field(strict=True)] | None = None,
+        date_field: QueryDateField = "last_seen_at",
+        start_at: QueryDatetime | None = None,
+        end_at: QueryDatetime | None = None,
+        min_encounters: EncounterBound | None = None,
+        max_encounters: EncounterBound | None = None,
+        viewed: Annotated[bool, Field(strict=True)] | None = None,
         limit: Limit = 10,
         offset: Annotated[int, Field(ge=0)] = 0,
         include_variants: bool = False,
@@ -205,6 +211,7 @@ def create_server(store: Store) -> FastMCP:
         Set language to isolate a learning language and include_variants=true to include regional forms.
         Set scene to a list_scenes name; scene, kind, language and keyword filters combine.
         Set favorite=true for saved notes, independently of new/mastered status.
+        Date bounds are UTC, start inclusive and end exclusive; counts and viewed combine with all filters.
         Use needs_enrichment=true for noncustom records missing an explanation or two distinct examples.
         Pass next_cursor to continue reading; omit offset when using a cursor.
         """
@@ -212,6 +219,8 @@ def create_server(store: Store) -> FastMCP:
             keyword=keyword, kind=kind, scene=scene, language=language, status=status, favorite=favorite,
             limit=limit, offset=offset, include_variants=include_variants,
             cursor=cursor, needs_enrichment=needs_enrichment,
+            date_field=date_field, start_at=start_at, end_at=end_at,
+            min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed,
         )
 
     @local_tool(annotations=local_write)

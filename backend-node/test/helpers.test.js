@@ -70,6 +70,26 @@ test('favorite serializes as a boolean default and participates in optimistic re
   assert.equal(serializeRecord({ ...raw, favorite: false }).revision, original.revision);
 });
 
+test('advanced query dates, counts and viewed flags are strict and have canonical UTC bounds', () => {
+  assert.equal(validateQuery({}).date_field, 'last_seen_at');
+  assert.equal(validateQuery({}).viewed, null);
+  const query = validateQuery({ date_field: 'created_at', start_at: '2026-11-01T00:00:00Z',
+    end_at: '2026-11-02T00:00:00.123456+00:00', min_encounters: 2, max_encounters: 4, viewed: false });
+  assert.equal(query.start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(query.end_at, '2026-11-02T00:00:00.123456+00:00');
+  assert.equal(query.viewed, false);
+  for (const viewed of [true, false, null]) assert.equal(validateQuery({ viewed }).viewed, viewed);
+  for (const invalid of [
+    { date_field: 'viewed_at' }, { date_field: null }, { viewed: 'true' }, { viewed: 1 },
+    ...[true, 0, -1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1].flatMap(value => [{ min_encounters: value }, { max_encounters: value }]),
+    { min_encounters: 3, max_encounters: 2 },
+    { start_at: '2026-11-02T00:00:00Z', end_at: '2026-11-01T00:00:00Z' },
+    { start_at: '2026-11-01T00:00:00Z', end_at: '2026-11-01T00:00:00.000000+00:00' },
+    ...['0000-01-01T00:00:00Z', '2026-02-30T00:00:00Z', '2026-11-01', '2026-11-01T00:00:00', '2026-11-01T00:00:00+01:00',
+      '2026-11-01T00:00:00.1234567Z'].map(start_at => ({ start_at })),
+  ]) assert.throws(() => validateQuery(invalid), /invalid_request/u);
+});
+
 test('supplementary English instructions accept trimmed empty values and enforce Unicode scalar limits', () => {
   assert.deepEqual(validateSettingsPatch({ english_learning_instructions: '  Use cooking examples.\nCorrect gently.  ' }),
     { english_learning_instructions: 'Use cooking examples.\nCorrect gently.' });

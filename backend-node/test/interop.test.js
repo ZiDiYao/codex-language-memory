@@ -121,6 +121,22 @@ test('Node and Python share identities, receipts, revisions, scenes, senses and 
     new Set([id, avenue, boulevard]), 'Node and Python can continue each other\'s favorite-scoped cursors');
   assert.equal(thirdFavorite.next_cursor, null);
 
+  const beforeView = (await repository.get_point(id)).record, versionsBeforeView = await repository.versions();
+  await repository.record_view(id);
+  const firstViewedAt = (await pool.query('SELECT viewed_at FROM lm_point_views WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].viewed_at;
+  assert.equal(python('record_view', [id]).viewed, true);
+  assert.equal((await pool.query('SELECT viewed_at FROM lm_point_views WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].viewed_at, firstViewedAt);
+  assert.deepEqual((await repository.get_point(id)).record, beforeView);
+  assert.deepEqual(await repository.versions(), versionsBeforeView);
+  python('record_view', [avenue]);
+  const advanced = { favorite: true, viewed: true, date_field: 'created_at', start_at: '2000-01-01T00:00:00Z',
+    end_at: '2100-01-01T00:00:00Z', min_encounters: 1, max_encounters: 2, limit: 1 };
+  const firstViewed = await repository.query(advanced);
+  const secondViewed = python('query', [], { ...advanced, start_at: '2000-01-01T00:00:00.000000+00:00', cursor: firstViewed.next_cursor });
+  assert.deepEqual(new Set([...firstViewed.records, ...secondViewed.records].map(record => record.id)), new Set([id, avenue]));
+  assert.equal(secondViewed.next_cursor, null);
+  assert.deepEqual((await repository.query({ viewed: false })).records.map(record => record.id), [boulevard]);
+
   assert.equal((await repository.settings({ explanation_language: 'zh' })).explanation_language, 'zh');
   assert.equal(python('settings').explanation_language, 'zh');
   python('settings', [{ enabled: false }]);

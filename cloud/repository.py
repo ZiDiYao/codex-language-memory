@@ -13,15 +13,15 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import and_, case, delete as sql_delete, exists, func, or_, select
+from sqlalchemy import BigInteger, and_, case, cast, delete as sql_delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from cloud.models import (Encounter, MemoryState, Point, PointScene, ReviewEvent,
+from cloud.models import (Encounter, MemoryState, Point, PointScene, PointView, ReviewEvent,
                           ReviewRequest, SaveRequest, Scene, Tenant)
 from learning import ALGORITHM, advance, memory_snapshot, recall_rating
 from scenes import infer_scenes, unique_scenes
-from store import (CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch,
+from store import (AdvancedFilters, CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch,
                    RequestId, Review, SettingsPatch, encode, normalized, record)
 from word_records import merge_sense
 
@@ -274,7 +274,10 @@ class Repository:
             session.add(SaveRequest(tenant_id=self.tenant_id, request_id=request_id, fingerprint=digest, results=results))
             return {"status": "processed", "replayed": False, "results": results}
 
-    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, include_variants=False):
+    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, include_variants=False,
+                 date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         if favorite is not None and type(favorite) is not bool:
             raise ValueError("Invalid favorite filter")
         validate_database_text([keyword, kind, language, status, scene])
@@ -284,6 +287,18 @@ class Repository:
                 filters.append(column == value)
         if favorite is not None:
             filters.append(Point.favorite == favorite)
+        timestamp_column = getattr(Point, advanced.date_field)
+        if advanced.start_at is not None:
+            filters.append(timestamp_column >= advanced.start_at)
+        if advanced.end_at is not None:
+            filters.append(timestamp_column < advanced.end_at)
+        if advanced.min_encounters is not None:
+            filters.append(cast(Point.encounter_count, BigInteger) >= advanced.min_encounters)
+        if advanced.max_encounters is not None:
+            filters.append(cast(Point.encounter_count, BigInteger) <= advanced.max_encounters)
+        if advanced.viewed is not None:
+            viewed_filter = exists(select(1).where(PointView.tenant_id == self.tenant_id, PointView.point_id == Point.id))
+            filters.append(viewed_filter if advanced.viewed else ~viewed_filter)
         if language is not None:
             language = language.lower()
             filters.append(or_(Point.language == language, Point.language.startswith(language + "-", autoescape=True))
@@ -297,16 +312,20 @@ class Repository:
         return filters
 
     def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
-              limit=10, offset=0, include_variants=False, cursor=None, needs_enrichment=False):
+              limit=10, offset=0, include_variants=False, cursor=None, needs_enrichment=False,
+              date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         TypeAdapter(Limit).validate_python(limit, strict=True)
         if type(offset) is not int or offset < 0:
             raise ValueError("Invalid query offset")
         filters = self._filters(keyword=keyword, kind=kind, language=language, status=status, scene=scene,
-                                include_variants=include_variants, favorite=favorite)
+                                include_variants=include_variants, favorite=favorite, **advanced.model_dump())
         term = normalized(keyword or "")
         rank = case((Point.title_key == term, 0), (Point.title_key.startswith(term, autoescape=True), 1),
                     (Point.title_key.contains(term, autoescape=True), 2), else_=3) if term else 0
-        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment, favorite])
+        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment,
+                             favorite, *advanced.cursor_scope()])
         rank_column = rank if term else case((Point.id > 0, 0), else_=0)
         if cursor is not None:
             try:
@@ -341,6 +360,18 @@ class Repository:
         with self._transaction() as (session, _):
             point = self._point(session, record_id)
             return {"status": "found", "record": self._record(session, point)} if point else {"status": "not_found"}
+
+    def record_view(self, record_id):
+        if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
+            raise ValueError("Invalid record id")
+        with self._transaction(write=True) as (session, _):
+            point = self._point(session, record_id)
+            if point is None:
+                return {"status": "not_found"}
+            insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+            session.execute(insert(PointView).values(tenant_id=self.tenant_id, point_id=point.id)
+                            .on_conflict_do_nothing(index_elements=["tenant_id", "point_id"]))
+            return {"status": "recorded", "record_id": point.id, "viewed": True}
 
     def update(self, record_id, patch, expected_revision=None):
         if not isinstance(patch, Patch):

@@ -65,7 +65,7 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
       if (pythonFirst) {
         await legacy.query('ALTER TABLE lm_points ADD COLUMN favorite BOOLEAN NOT NULL DEFAULT FALSE');
         await legacy.query('UPDATE lm_points SET favorite=TRUE WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id]);
-        await legacy.query('UPDATE alembic_version SET version_num=$1', [SCHEMA_REVISION]);
+        await legacy.query("UPDATE alembic_version SET version_num='0002_point_favorite'");
       }
       const before = (await legacy.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id])).rows[0];
       assert.equal(await checkSchema(legacy), false);
@@ -77,6 +77,25 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
       assert.equal((await repository.getPoint(id)).record.favorite, pythonFirst);
       assert.equal((await legacy.query('SELECT count(*)::integer n FROM lm_encounters')).rows[0].n, 1);
     }
+  });
+
+  test('0005 upgrades views additively without inferring any historical expansions', async t => {
+    const name = `views_upgrade_${randomUUID().replaceAll('-', '')}`;
+    await admin.query(`CREATE SCHEMA ${name}`);
+    const legacy = createPool(url, { options: `-c search_path=${name}` });
+    t.after(async () => { await legacy.end(); await admin.query(`DROP SCHEMA ${name} CASCADE`); });
+    for (const migration of ['0001_remote_storage', '0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite'])
+      await legacy.query(await readFile(new URL(`../migrations/${migration}.sql`, import.meta.url), 'utf8'));
+    const repository = new Repository(legacy, principal(name));
+    const id = await save(repository);
+    const before = (await repository.getPoint(id)).record, versions = await repository.versions();
+    const outcomes = await Promise.all([migrate(legacy), migrate(legacy)]);
+    assert.deepEqual(outcomes.map(result => result.status).sort(), ['current', 'migrated']);
+    assert.equal(await checkSchema(legacy), true);
+    assert.deepEqual((await repository.getPoint(id)).record, before);
+    assert.deepEqual(await repository.versions(), versions);
+    assert.equal((await legacy.query('SELECT count(*)::integer n FROM lm_point_views')).rows[0].n, 0);
+    assert.equal((await repository.query({ viewed: false })).records[0].id, id);
   });
 
   test('principal controls isolation across every query, mutation, and receipt', async () => {
@@ -99,6 +118,86 @@ describe('PostgreSQL Node repository', { skip: !url, concurrency: false }, () =>
     await bob.settings({ first_language: 'fr', enabled: false });
     assert.equal((await alice.settings()).enabled, true);
     assert.equal((await alice.settings()).first_language, null);
+  });
+
+  test('views record only the first server time without changing points, learning evidence or versions', async () => {
+    const repository = repo('views'), other = repo('views-other');
+    const id = await save(repository);
+    await repository.record_review(id, 'views-review-fixture', { result: 'correct' });
+    await repository.update(id, { favorite: true, status: 'mastered' });
+    const record = (await repository.getPoint(id)).record;
+    const versions = await repository.versions();
+    const snapshot = async () => {
+      const evidence = {};
+      evidence.point = (await pool.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND id=$2', [repository.tenantId, id])).rows;
+      for (const table of ['lm_encounters', 'lm_review_events', 'lm_memory_states', 'lm_save_requests', 'lm_review_requests'])
+        evidence[table] = (await pool.query(`SELECT * FROM ${table} WHERE tenant_id=$1`, [repository.tenantId])).rows;
+      return evidence;
+    };
+    const before = await snapshot();
+    assert.equal((await repository.query({ viewed: true })).records.length, 0, 'reading a point does not fabricate a view');
+    assert.deepEqual(await repository.record_view(id), { status: 'recorded', record_id: id, viewed: true });
+    const first = (await pool.query('SELECT * FROM lm_point_views WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0];
+    assert.ok(Number.isFinite(Date.parse(first.viewed_at)));
+    const repeats = await Promise.all(Array.from({ length: 6 }, () => repository.record_view(id)));
+    assert.ok(repeats.every(result => result.status === 'recorded'));
+    assert.deepEqual((await pool.query('SELECT * FROM lm_point_views WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows, [first]);
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await repository.versions(), versions);
+    assert.deepEqual((await repository.getPoint(id)).record, record, 'view metadata is excluded from serialization and revision');
+    assert.equal((await repository.query({ viewed: true })).records[0].id, id);
+    assert.equal((await repository.query({ viewed: false })).records.length, 0);
+    assert.equal((await repository.query({ viewed: null })).records.length, 1);
+    assert.equal((await other.record_view(id)).status, 'not_found');
+    assert.equal((await other.query({ viewed: true })).records.length, 0);
+    await assert.rejects(pool.query('INSERT INTO lm_point_views(tenant_id,point_id) VALUES($1,$2)', [other.tenantId, id]),
+      error => error.code === '23503');
+    await repository.delete(id);
+    assert.equal((await pool.query('SELECT count(*)::integer n FROM lm_point_views WHERE tenant_id=$1', [repository.tenantId])).rows[0].n, 0);
+  });
+
+  test('advanced date/count/viewed filters compose with all existing filters and scoped pagination', async () => {
+    const repository = repo('advanced-filter');
+    const start = '2026-11-01T00:00:00Z', end = '2026-11-04T00:00:00Z';
+    const inputs = [
+      ['needle start', start, 2, true, 'new', true, 'en', 'Kitchen'],
+      ['needle last microsecond', '2026-11-03T23:59:59.999999Z', 3, true, 'new', true, 'en-ca', 'Kitchen'],
+      ['needle excluded end', end, 2, true, 'new', true, 'en', 'Kitchen'],
+      ['needle excluded before', '2026-10-31T23:59:59.999999Z', 2, true, 'new', true, 'en', 'Kitchen'],
+      ['needle low count', '2026-11-02T00:00:00Z', 1, true, 'new', true, 'en', 'Kitchen'],
+      ['needle high count', '2026-11-02T00:00:00Z', 4, true, 'new', true, 'en', 'Kitchen'],
+      ['needle unviewed', '2026-11-02T00:00:00Z', 2, false, 'new', true, 'en', 'Kitchen'],
+      ['needle mastered', '2026-11-02T00:00:00Z', 2, true, 'mastered', true, 'en', 'Kitchen'],
+      ['needle unstarred', '2026-11-02T00:00:00Z', 2, true, 'new', false, 'en', 'Kitchen'],
+      ['needle French', '2026-11-02T00:00:00Z', 2, true, 'new', true, 'fr', 'Kitchen'],
+      ['needle elsewhere', '2026-11-02T00:00:00Z', 2, true, 'new', true, 'en', 'Elsewhere'],
+      ['unrelated title', '2026-11-02T00:00:00Z', 2, true, 'new', true, 'en', 'Kitchen'],
+    ];
+    const ids = [];
+    for (const [title, created, count, viewed, status, favorite, language, scene] of inputs) {
+      const id = await save(repository, { title, language, scenes: [scene] }); ids.push(id);
+      await repository.update(id, { status, favorite });
+      await pool.query(`UPDATE lm_points SET created_at=$3,last_seen_at='2026-11-06T00:00:00Z',encounter_count=$4
+        WHERE tenant_id=$1 AND id=$2`, [repository.tenantId, id, created, count]);
+      if (viewed) await repository.record_view(id);
+    }
+    const filters = { favorite: true, language: 'en', include_variants: true, kind: 'word', scene: 'Kitchen', status: 'new',
+      keyword: 'needle', date_field: 'created_at', start_at: start, end_at: end, min_encounters: 2, max_encounters: 3, viewed: true, limit: 1 };
+    const first = await repository.query(filters);
+    assert.equal(first.has_more, true);
+    const next = await repository.query({ ...filters, start_at: '2026-11-01T00:00:00.000000+00:00', cursor: first.next_cursor });
+    assert.deepEqual(new Set([...first.records, ...next.records].map(record => record.id)), new Set([ids[0], ids[1]]));
+    assert.equal(next.has_more, false);
+    assert.deepEqual((await repository.query({ ...filters, viewed: false })).records.map(record => record.id), [ids[6]]);
+    assert.equal((await repository.query({ ...filters, viewed: null, limit: 50 })).records.length, 3);
+    assert.equal((await repository.query({ ...filters, date_field: 'last_seen_at' })).records.length, 0);
+    assert.equal((await repository.query({ min_encounters: Number.MAX_SAFE_INTEGER })).records.length, 0);
+    for (const changed of [{ date_field: 'last_seen_at' }, { start_at: '2026-11-01T00:00:00.000001Z' },
+      { end_at: '2026-11-05T00:00:00Z' }, { min_encounters: 1 }, { max_encounters: 4 }, { viewed: false }, { viewed: null }])
+      await assert.rejects(repository.query({ ...filters, ...changed, cursor: first.next_cursor }), /invalid_request/);
+    for (const invalid of [{ viewed: 'true' }, { min_encounters: true }, { min_encounters: 3, max_encounters: 2 },
+      { start_at: end, end_at: start }, { date_field: 'viewed_at' }])
+      await assert.rejects(repository.query(invalid), /invalid_request/);
   });
 
   test('word senses and retries share one encounter, preserve edits, and cannot resurrect deleted points', async () => {

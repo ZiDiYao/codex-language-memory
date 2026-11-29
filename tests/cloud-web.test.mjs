@@ -72,6 +72,25 @@ test("an API 401 pauses all requests and never retries an autosave under another
   assert.deepEqual(notifications, ["authenticationRequired"]);
 });
 
+test("view recording uses a bodyless authenticated POST and preserves advanced query types", async () => {
+  const { session } = sessionFixture();
+  const calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return Response.json({ status: "recorded", record_id: 7, viewed: true });
+  } });
+  await transport.request("api", { action: "points/view", arguments: { record_id: 7 } });
+  assert.equal(calls[0].url, "https://memory.example/v1/points/7/view");
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.body, undefined);
+  assert.equal(calls[0].options.headers["Content-Type"], undefined);
+  assert.match(calls[0].options.headers.Authorization, /^Bearer /);
+  await transport.request("api", { action: "points/query", arguments: { viewed: false, min_encounters: 2, date_field: "created_at", start_at: "2026-11-28T05:00:00.000Z", favorite: true } });
+  const query = new URL(calls[1].url).searchParams;
+  assert.equal(query.get("viewed"), "false"); assert.equal(query.get("min_encounters"), "2");
+  assert.equal(query.get("favorite"), "true"); assert.equal(query.get("start_at"), "2026-11-28T05:00:00.000Z");
+  await assert.rejects(transport.request("api", { action: "points/view", arguments: { record_id: 7, viewed: false } }), /invalid/);
+});
+
 test("activity routes send only timezone or bounded interaction events under the authenticated account", async () => {
   const { session } = sessionFixture();
   const calls = [];

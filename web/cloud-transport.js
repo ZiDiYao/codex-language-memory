@@ -37,6 +37,9 @@ function target(action, arguments_) {
     case "points/query": return { ...get("/v1/points"), query: arguments_ };
     case "scenes/list": return { ...get("/v1/scenes"), query: arguments_ };
     case "points/read": return get("/v1/points/" + identifier(arguments_.record_id));
+    case "points/view":
+      if (Object.keys(arguments_).some((key) => key !== "record_id")) throw new Error("invalid");
+      return { method: "POST", path: "/v1/points/" + identifier(arguments_.record_id) + "/view" };
     case "points/delete": return { method: "DELETE", path: "/v1/points/" + identifier(arguments_.record_id) };
     case "points/update": return {
       method: "PATCH", path: "/v1/points/" + identifier(arguments_.record_id),

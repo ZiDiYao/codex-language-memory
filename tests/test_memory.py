@@ -7,6 +7,7 @@ import unittest
 from urllib.request import urlopen
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -86,6 +87,66 @@ class StoreTests(unittest.TestCase):
                 self.store.query(favorite=invalid)
         self.assertEqual(self.store.versions(), before)
         self.assertTrue(all(r["encounter_count"] == 1 for r in self.store.query()["records"]))
+
+    def test_advanced_filters_use_exact_date_count_and_viewed_boundaries(self):
+        def save_at(index, timestamp, request):
+            with patch("store.now", return_value=timestamp):
+                return self.store.save(request, [dict(APPROACH, title=f"advanced {index}")])["results"][0]["id"]
+        timestamps = ["2026-11-01T00:00:00.000000+00:00", "2026-11-05T00:00:00.000000+00:00",
+                      "2026-11-10T00:00:00.000001+00:00", "2026-11-11T00:00:00.000000+00:00"]
+        ids = [save_at(index, timestamp, f"advanced-seed-{index}") for index, timestamp in enumerate(timestamps)]
+        save_at(0, "2026-11-10T00:00:00.000000+00:00", "advanced-repeat-a")
+        save_at(2, timestamps[2], "advanced-repeat-c1")
+        save_at(2, timestamps[2], "advanced-repeat-c2")
+        self.store.update(ids[0], Patch(favorite=True))
+        self.store.update(ids[1], Patch(favorite=True, status="mastered"))
+        self.store.record_view(ids[0])
+        self.store.record_view(ids[2])
+        bounds = {"start_at": "2026-11-10T00:00:00Z", "end_at": "2026-11-11T00:00:00Z"}
+        found = lambda **filters: {record["id"] for record in self.store.query(**filters)["records"]}
+        self.assertEqual(found(**bounds), {ids[0], ids[2]})
+        self.assertEqual(found(date_field="created_at", **bounds), {ids[2]})
+        self.assertEqual(found(start_at=bounds["start_at"], end_at="2026-11-10T00:00:00.000001Z"), {ids[0]})
+        self.assertEqual(found(min_encounters=2, max_encounters=2), {ids[0]})
+        self.assertEqual(found(viewed=True), {ids[0], ids[2]})
+        self.assertEqual(found(viewed=False), {ids[1], ids[3]})
+        self.assertEqual(found(favorite=True, viewed=True, min_encounters=2, **bounds), {ids[0]})
+        self.assertEqual(found(min_encounters=9007199254740991), set())
+        first = self.store.query(limit=1, min_encounters=2, viewed=True, **bounds)
+        next_page = self.store.query(limit=1, min_encounters=2, viewed=True, cursor=first["next_cursor"],
+                                     start_at="2026-11-10T00:00:00.000000+00:00", end_at=bounds["end_at"])
+        self.assertEqual({r["id"] for r in first["records"] + next_page["records"]}, {ids[0], ids[2]})
+        for changed in ({"viewed": False}, {"min_encounters": 3}, {"max_encounters": 3}, {"date_field": "created_at"},
+                        {"start_at": "2026-11-09T00:00:00Z"}, {"end_at": "2026-11-12T00:00:00Z"}):
+            with self.assertRaises(ValueError):
+                self.store.query(cursor=first["next_cursor"], **{**bounds, "min_encounters": 2, "viewed": True, **changed})
+        for invalid in ({"min_encounters": True}, {"max_encounters": 0}, {"min_encounters": "2"}, {"min_encounters": 9007199254740992},
+                        {"min_encounters": 3, "max_encounters": 2}, {"viewed": 1}, {"date_field": "viewed_at"},
+                        {"start_at": "2026-11-10T00:00:00-05:00"}, {"start_at": "2026-11-10"},
+                        {"start_at": "2026-11-10T00:00:00.1234567Z"}, {"start_at": bounds["end_at"], "end_at": bounds["start_at"]}):
+            with self.assertRaises(ValueError):
+                self.store.query(**invalid)
+
+    def test_record_view_is_idempotent_and_never_mutates_learning_records_or_versions(self):
+        identifier = self.store.save("view-evidence-initial", [APPROACH])["results"][0]["id"]
+        self.store.record_review(identifier, "view-evidence-review", Review(result="correct"))
+        before, versions = self.store.get_point(identifier), self.store.versions()
+        with self.store.connection() as db:
+            evidence = {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in (
+                "knowledge", "encounters", "review_events", "memory_states", "save_requests", "review_requests")}
+        self.assertEqual(self.store.record_view(identifier), {"status": "recorded", "record_id": identifier, "viewed": True})
+        with self.store.connection() as db:
+            viewed_at = db.execute("SELECT viewed_at FROM knowledge_views WHERE point_id = ?", (identifier,)).fetchone()[0]
+        self.store.record_view(identifier)
+        self.assertEqual(self.store.get_point(identifier), before)
+        self.assertEqual(self.store.versions(), versions)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT viewed_at FROM knowledge_views WHERE point_id = ?", (identifier,)).fetchone()[0], viewed_at)
+            self.assertEqual(evidence, {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in evidence})
+        self.assertEqual(self.store.record_view(identifier + 999), {"status": "not_found"})
+        self.store.delete(identifier)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM knowledge_views").fetchone()[0], 0)
 
     def test_pause_is_persistent_and_blocks_only_new_saves(self):
         self.assertEqual(self.store.recording(), {"enabled": True})

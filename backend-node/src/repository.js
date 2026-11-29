@@ -2,7 +2,7 @@ import { timestamp } from './database.js';
 import { encode, fingerprint, fingerprintAscii, normalized, serializeRecord, mergeSense } from './parity.js';
 import { uniqueScenes, inferScenes } from './scenes.js';
 import { validatePoint, validatePatch, validateReview, settingsWithDefaults,
-  validateSettingsPatch, validateRequestId, validateDatabaseText, validateObservation, ValidationError } from './schemas.js';
+  validateSettingsPatch, validateRequestId, validateDatabaseText, validateObservation, advancedQuery, parse, ValidationError } from './schemas.js';
 import { ALGORITHM, advance, memorySnapshot, recallRating } from './learning.js';
 import { importDesktopSnapshot } from './desktop-import.js';
 import { readActivity, recordActivityEvents } from './activity.js';
@@ -382,17 +382,27 @@ export class Repository {
   }
 
   async query(input = {}) {
+    const advanced = parse(advancedQuery, Object.fromEntries(Object.keys(advancedQuery.shape)
+      .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
     const scopeInput = { keyword: null, kind: null, language: null, status: null, scene: null, favorite: null,
-      limit: 10, offset: 0, include_variants: false, cursor: null, needs_enrichment: false, ...input };
+      limit: 10, offset: 0, include_variants: false, cursor: null, needs_enrichment: false, ...input, ...advanced };
     const { keyword, kind, language, status, scene, favorite = null, offset, cursor, include_variants, needs_enrichment } = scopeInput;
+    const { date_field, start_at, end_at, min_encounters, max_encounters, viewed } = advanced;
     const limit = limitValue(scopeInput.limit);
     if (!Number.isInteger(offset) || offset < 0) throw new ValidationError();
     const { clauses, values, add } = this.filters(scopeInput);
+    if (start_at != null) clauses.push(`p.${date_field}>=${add(start_at)}::timestamptz`);
+    if (end_at != null) clauses.push(`p.${date_field}<${add(end_at)}::timestamptz`);
+    if (min_encounters != null) clauses.push(`p.encounter_count>=${add(min_encounters)}::bigint`);
+    if (max_encounters != null) clauses.push(`p.encounter_count<=${add(max_encounters)}::bigint`);
+    if (viewed != null) clauses.push(`${viewed ? '' : 'NOT '}EXISTS(SELECT 1 FROM lm_point_views pv
+      WHERE pv.tenant_id=$1 AND pv.point_id=p.id)`);
     const term = normalized(keyword ?? '');
     const termSlot = term ? add(term) : null;
     const rank = term ? `CASE WHEN p.title_key=${termSlot} THEN 0 WHEN starts_with(p.title_key,${termSlot}) THEN 1
       WHEN strpos(p.title_key,${termSlot})>0 THEN 2 ELSE 3 END` : '0';
-    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment, favorite]);
+    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment, favorite,
+      date_field, start_at, end_at, min_encounters, max_encounters, viewed]);
     const outer = [];
     if (cursor != null) {
       try {
@@ -432,6 +442,18 @@ export class Repository {
     return this.transaction(false, async (client) => {
       const point = await this.point(client, id);
       return point ? { status: 'found', record: await this.record(client, point) } : { status: 'not_found' };
+    });
+  }
+
+  async record_view(id) {
+    idValue(id);
+    return this.transaction(false, async client => {
+      // Keep the owned point alive until this insert commits without changing it.
+      const point = (await client.query('SELECT id FROM lm_points WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE', [this.tenantId, id])).rows[0];
+      if (!point) return { status: 'not_found' };
+      await client.query(`INSERT INTO lm_point_views(tenant_id,point_id) VALUES($1,$2)
+        ON CONFLICT(tenant_id,point_id) DO NOTHING`, [this.tenantId, id]);
+      return { status: 'recorded', record_id: id, viewed: true };
     });
   }
 

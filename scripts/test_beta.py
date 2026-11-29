@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -59,7 +60,7 @@ async def exercise(archive):
         def snapshot():
             with sqlite3.connect(locations.database) as db:
                 return {name: db.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall() for name in (
-                    "knowledge", "settings", "capture_preferences", "encounters", "review_events", "memory_states", "learner_preferences", "export_receipts", "study_sessions", "study_items", "study_answers")}
+                    "knowledge", "knowledge_views", "settings", "capture_preferences", "encounters", "review_events", "memory_states", "learner_preferences", "export_receipts", "study_sessions", "study_items", "study_answers")}
 
         # The fixture uses the same executable with an earlier package version. It tests
         # release switching, not compatibility with an unreleased historical executable.
@@ -80,6 +81,7 @@ async def exercise(archive):
             await session.initialize()
             tools = (await session.list_tools()).tools
             assert len(tools) == 26 and {"list_scenes", "capture_points", "capture_and_context"} <= {tool.name for tool in tools}
+            assert not {"record_view", "record_point_view", "mark_viewed"} & {tool.name for tool in tools}
             sidebar = (await session.read_resource("ui://language-memory/sidebar-v1.html")).contents[0]
             assert sidebar.mimeType == "text/html;profile=mcp-app"
             assert '<div id="records"' in sidebar.text
@@ -153,6 +155,40 @@ async def exercise(archive):
             assert len(repeated) == 1 and repeated[0]["repeat_priority"] == 1
             assert repeated[0]["favorite"] is True
             assert movement["meaning"] in repeated[0]["note"] and points[0]["meaning"] in repeated[0]["note"]
+            repeated_only = await call(session, "find_points", {"min_encounters": 2})
+            assert [item["id"] for item in repeated_only["records"]] == [record_id]
+            created = repeated[0]["created_at"]
+            just_after_created = (datetime.fromisoformat(created) + timedelta(microseconds=1)).isoformat(timespec="microseconds")
+            combined = await call(session, "find_points", {"favorite": True, "language": "en",
+                "date_field": "created_at", "start_at": created, "end_at": just_after_created,
+                "min_encounters": 2, "max_encounters": 2, "viewed": False})
+            assert [item["id"] for item in combined["records"]] == [record_id]
+            exclusive = await call(session, "find_points", {"date_field": "created_at", "end_at": created})
+            assert exclusive["records"] == []
+            checks.append("Frozen advanced filters combine inclusive UTC dates, exclusive end dates, save counts and existing filters")
+            before_expansion = snapshot()
+            expansion_versions = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}})
+            first_view_rows = None
+            for _ in range(2):
+                viewed = await call(session, "memory_app_request", {"route": "api", "payload": {
+                    "action": "points/view", "arguments": {"record_id": record_id}}})
+                assert viewed == {"status": 200, "data": {"status": "recorded", "record_id": record_id, "viewed": True}}
+                view_rows = snapshot()["knowledge_views"]
+                if first_view_rows is None:
+                    first_view_rows = view_rows
+                else:
+                    assert view_rows == first_view_rows, "Reopening must preserve the first viewed_at timestamp"
+            assert len(first_view_rows) == 1 and first_view_rows[0][0] == record_id
+            after_expansion = snapshot()
+            assert {name: rows for name, rows in after_expansion.items() if name != "knowledge_views"} == {
+                name: rows for name, rows in before_expansion.items() if name != "knowledge_views"}
+            assert await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}}) == expansion_versions
+            assert (await call(session, "find_points", {"keyword": "approach"}))["records"][0] == repeated[0]
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": True}))["records"]] == [record_id]
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": False}))["records"]] == [saved["results"][1]["id"]]
+            checks.append("Frozen first-expanded-view metadata is idempotent and filterable without changing learning records or versions")
             priority_queue = await call(session, "review_queue", {"language": "en"})
             assert priority_queue["records"][0]["review_reason"] == "repeated_question"
             checks.append("Repeated words merge meanings, move to the top, count once per encounter and gain review priority without retry inflation")
@@ -245,6 +281,7 @@ async def exercise(archive):
             assert reopened_view["data"]["view"] == history_view
             checks.append("Frozen private library position survives upgrade and restart without changing learning records or preferences")
             assert (await call(session, "find_points", {"scene": "Problem solving", "language": "en"}))["records"][0]["id"] == record_id
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": True, "min_encounters": 2}))["records"]] == [record_id]
             resumed = (await call(session, "get_study", {"language": "en"}))["session"]
             assert resumed["current"]["prompt"] == "Explain the current note."
             assert resumed["current"]["assisted"] is True

@@ -2,7 +2,7 @@
 
 from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, Float,
                         ForeignKey, ForeignKeyConstraint, Index, Integer,
-                        String, Text, UniqueConstraint, false)
+                        String, Text, UniqueConstraint, false, func)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -58,6 +58,16 @@ class Point(Base):
         CheckConstraint("status IN ('new','mastered')", name="ck_lm_point_status"),
         Index("ix_lm_point_tenant_recent", "tenant_id", "last_seen_at", "id"),
         Index("ix_lm_point_tenant_scope", "tenant_id", "language", "kind"),
+    )
+
+
+class PointView(Base):
+    __tablename__ = "lm_point_views"
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    point_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    viewed_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "point_id"], ["lm_points.tenant_id", "lm_points.id"], ondelete="CASCADE"),
     )
 
 

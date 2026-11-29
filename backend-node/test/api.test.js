@@ -29,7 +29,7 @@ function isolatedStorage() {
   let nextId = 1;
   return (principal) => {
     const key = JSON.stringify([principal.issuer, principal.subject]);
-    if (!tenants.has(key)) tenants.set(key, { records: new Map(), receipts: new Map(), reviews: new Map(),
+    if (!tenants.has(key)) tenants.set(key, { records: new Map(), receipts: new Map(), reviews: new Map(), views: new Set(),
       settings: { enabled: true, ui_language: "en", first_language: null, explanation_language: null,
         enabled_types: ["word", "expression", "grammar", "correction"] } });
     const state = tenants.get(key);
@@ -50,10 +50,15 @@ function isolatedStorage() {
       async query(filters) {
         const records = [...state.records.values()].filter((record) => (!filters.kind || record.kind === filters.kind) &&
           (!filters.scene || record.scenes.includes(filters.scene)) && (!filters.language || record.language === filters.language)
-          && (filters.favorite == null || record.favorite === filters.favorite));
+          && (filters.favorite == null || record.favorite === filters.favorite)
+          && (filters.viewed == null || state.views.has(record.id) === filters.viewed));
         return { records: structuredClone(records), has_more: false, next_cursor: null };
       },
       async get_point(id) { return state.records.has(id) ? { status: "found", record: structuredClone(state.records.get(id)) } : { status: "not_found" }; },
+      async record_view(id) {
+        if (!state.records.has(id)) return { status: 'not_found' };
+        state.views.add(id); return { status: 'recorded', record_id: id, viewed: true };
+      },
       async update(id, patch, revision) {
         const record = state.records.get(id);
         if (!record) return { status: "not_found" };
@@ -407,6 +412,58 @@ test('REST and MCP query favorites independently from mastery with strict boolea
   }
   const tools = await rpc();
   assert.ok(tools.body.result.tools.find(tool => tool.name === 'find_points').inputSchema.properties.favorite);
+});
+
+test('point expansion views require write scope and an empty body without changing record versions', async t => {
+  const { call, token, rpc } = await fixture(t, { webAllowedOrigins: 'https://learn.example' });
+  const saved = await call('/v1/captures', { method: 'POST', body: { request_id: 'view-rest-fixture', items: [point] } });
+  const id = saved.body.results[0].id;
+  const before = (await call(`/v1/points/${id}`)).body.record;
+  const versions = (await call('/v1/changes')).body;
+  assert.equal((await call('/v1/points?viewed=true')).body.records.length, 0);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', authorization: '' })).status, 401);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', authorization: `Bearer ${await token('alice', { scope: 'memory:read' })}` })).status, 403);
+  const marked = await call(`/v1/points/${id}/view`, { method: 'POST', authorization: `Bearer ${await token('alice', { scope: 'memory:write' })}`,
+    headers: { Origin: 'https://learn.example' } });
+  assert.equal(marked.status, 200); assert.equal(marked.headers.get('access-control-allow-origin'), 'https://learn.example');
+  assert.deepEqual(marked.body, { status: 'recorded', record_id: id, viewed: true });
+  assert.deepEqual((await call(`/v1/points/${id}/view`, { method: 'POST' })).body, marked.body);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', subject: 'bob' })).status, 404);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', body: {} })).status, 422);
+  assert.equal((await call(`/v1/points/${id}/view?viewed_at=2020-01-01`, { method: 'POST' })).status, 422);
+  assert.equal((await call(`/v1/points/${id}/view`)).status, 405);
+  assert.equal((await call('/v1/points/0/view', { method: 'POST' })).status, 422);
+  assert.deepEqual((await call(`/v1/points/${id}`)).body.record, before);
+  assert.deepEqual((await call('/v1/changes')).body, versions);
+  assert.equal((await call('/v1/points?viewed=1')).body.records[0].id, id);
+  assert.equal((await call('/v1/points?viewed=0')).body.records.length, 0);
+  const found = await rpc('tools/call', { name: 'find_points', arguments: { viewed: true } });
+  assert.equal(found.body.result.structuredContent.records[0].id, id);
+  const tools = (await rpc()).body.result.tools;
+  assert.equal(tools.length, 14);
+  assert.equal(tools.some(tool => tool.name === 'record_view'), false, 'viewing has no foreground MCP mutation tool');
+});
+
+test('REST and MCP advanced query arguments normalize UTC dates and reject invalid bounds and types', async t => {
+  const queries = [];
+  const { call, rpc } = await fixture(t, { repositoryFactory: () => ({ async query(filters) {
+    queries.push(filters); return { records: [], has_more: false, next_cursor: null };
+  } }) });
+  const params = new URLSearchParams({ date_field: 'created_at', start_at: '2026-11-01T00:00:00.000Z',
+    end_at: '2026-11-03T00:00:00.123456+00:00', min_encounters: '2', max_encounters: '5', viewed: 'false' });
+  assert.equal((await call(`/v1/points?${params}`)).status, 200);
+  assert.equal(queries[0].date_field, 'created_at'); assert.equal(queries[0].viewed, false);
+  assert.equal(queries[0].start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(queries[0].end_at, '2026-11-03T00:00:00.123456+00:00');
+  assert.equal(queries[0].min_encounters, 2); assert.equal(queries[0].max_encounters, 5);
+  for (const query of ['min_encounters=true', 'min_encounters=0', 'max_encounters=2.5', 'min_encounters=3&max_encounters=2',
+    'viewed=null', 'viewed=1&viewed=0', 'date_field=viewed_at', 'start_at=2026-11-01',
+    'start_at=2026-11-03T00%3A00%3A00Z&end_at=2026-11-01T00%3A00%3A00Z'])
+    assert.equal((await call(`/v1/points?${query}`)).status, 422);
+  const result = await rpc('tools/call', { name: 'find_points', arguments: { viewed: null, date_field: 'last_seen_at', min_encounters: 1 } });
+  assert.equal(result.status, 200); assert.equal(queries.at(-1).viewed, null);
+  const schema = (await rpc()).body.result.tools.find(tool => tool.name === 'find_points').inputSchema;
+  for (const key of ['date_field', 'start_at', 'end_at', 'min_encounters', 'max_encounters', 'viewed']) assert.ok(schema.properties[key]);
 });
 
 test("fresh stateless MCP requests initialize/list/call and concurrent users never share tool responses", async (t) => {

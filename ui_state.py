@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import Field, StringConstraints, field_validator
 
-from store import Kind, Language, SceneName, Status, StrictModel, Title
+from store import AdvancedFilters, Kind, Language, SceneName, Status, StrictModel, Title
 
 
 FilterKey = Annotated[str, StringConstraints(min_length=1, max_length=1500)]
@@ -18,7 +18,7 @@ SafeId = Annotated[int, Field(ge=1, le=9007199254740991)]
 LatestId = Annotated[int, Field(ge=0, le=9007199254740991)]
 
 
-class HistoryFilters(StrictModel):
+class HistoryFilters(AdvancedFilters):
     keyword: Title | None = None
     kind: Kind | None = None
     scene: SceneName | None = None

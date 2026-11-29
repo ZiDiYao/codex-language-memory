@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from store import LearnerPreferences, Patch, Review, SettingsPatch, Store
+from store import AdvancedFilters, LearnerPreferences, Patch, Review, SettingsPatch, Store
 
 
 class CloudFeatureUnavailable(ValueError):
@@ -250,9 +250,13 @@ class RoutingStore:
             metadata=True, migrate=source != "automatic")
 
     def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, limit=10, offset=0,
-              include_variants=False, cursor=None, needs_enrichment=False):
+              include_variants=False, cursor=None, needs_enrichment=False,
+              date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         filters = dict(keyword=keyword, kind=kind, language=language, status=status, scene=scene, favorite=favorite, limit=limit,
-                       offset=offset, include_variants=include_variants, cursor=cursor, needs_enrichment=needs_enrichment)
+                       offset=offset, include_variants=include_variants, cursor=cursor, needs_enrichment=needs_enrichment,
+                       **advanced.model_dump(mode="json"))
         return self._dispatch("query", keywords=filters, cloud=lambda epoch: self._tool("find_points", filters, epoch=epoch))
 
     def scenes(self, *, language=None, kind=None, include_variants=False):
@@ -265,6 +269,11 @@ class RoutingStore:
     def get_point(self, record_id):
         return self._dispatch("get_point", arguments=(record_id,),
                               cloud=lambda epoch: self._api(f"/v1/points/{_remote_id(record_id)}", epoch=epoch))
+
+    def record_view(self, record_id):
+        return self._dispatch("record_view", arguments=(record_id,), cloud=lambda epoch: self._response(
+            self._account.request_api("POST", f"/v1/points/{_remote_id(record_id)}/view", expected_epoch=epoch)),
+            migrate=False)
 
     def audio(self, record_id):
         snapshot = self._snapshot()

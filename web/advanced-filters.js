@@ -1,0 +1,90 @@
+import { Picker } from "./picker.js";
+import { openDialog, closeDialog } from "./motion.js";
+import { filterDraft, draftFilters } from "./advanced-filter-model.js";
+
+/** Draft changes are applied together, and cancel never changes the history scope. */
+export class AdvancedFilters {
+  constructor(root, { t, getFilters, apply }) {
+    Object.assign(this, { root, t, getFilters, apply });
+    this.generation = 0;
+    this.pick = (name) => root.querySelector(`#filter-${name}`);
+    this.pickers = {};
+    for (const name of ["dateField", "viewed", "countMode"]) {
+      this.pickers[name] = new Picker(this.pick(name), {
+        label: name, onChange: (value) => { this.draft[name] = value; this.renderCount(); this.feedback(); },
+      });
+    }
+    for (const name of ["from", "through", "count", "maximum"]) {
+      this.pick(name).addEventListener("input", (event) => { this.draft[name] = event.target.value; this.feedback(); });
+    }
+    this.pick("form").addEventListener("submit", (event) => { event.preventDefault(); void this.submit(); });
+    this.pick("reset").addEventListener("click", () => { this.draft = filterDraft(); this.render(); this.feedback(); });
+    this.pick("cancel").addEventListener("click", () => closeDialog(root));
+    root.addEventListener("close", () => { ++this.generation; });
+  }
+
+  open() {
+    if (this.busy) return;
+    ++this.generation;
+    this.draft = filterDraft(this.getFilters());
+    this.render(); this.feedback();
+    openDialog(this.root);
+  }
+
+  render() {
+    const options = (name, label, choices) => {
+      this.pickers[name].setLabel(this.t(label));
+      this.pickers[name].setOptions(choices.map(([value, key]) => ({ value, label: this.t(key) })));
+      this.pickers[name].setValue(this.draft[name]);
+    };
+    options("dateField", "filterDateField", [["last_seen_at", "filterLastSeen"], ["created_at", "filterDateAdded"]]);
+    options("viewed", "filterViews", [["", "filterAnyViews"], ["yes", "filterViewed"], ["no", "filterNotViewed"]]);
+    options("countMode", "filterSaveCount", [["", "filterAnyCount"], ["gt", "filterMoreThan"], ["gte", "filterAtLeast"], ["eq", "filterExactly"], ["lte", "filterAtMost"], ["between", "filterBetween"]]);
+    for (const name of ["from", "through", "count", "maximum"]) this.pick(name).value = this.draft[name];
+    this.renderCount();
+  }
+
+  relabel() { if (this.draft) this.render(); }
+
+  renderCount() {
+    this.pick("count-fields").hidden = !this.draft.countMode;
+    this.pick("maximum-field").hidden = this.draft.countMode !== "between";
+    this.pick("count").required = !!this.draft.countMode;
+    this.pick("maximum").required = this.draft.countMode === "between";
+    this.pick("count").disabled = this.busy || !this.draft.countMode;
+    this.pick("maximum").disabled = this.busy || this.draft.countMode !== "between";
+  }
+
+  feedback(key, error = false) {
+    const node = this.pick("feedback");
+    node.textContent = key ? this.t(key) : "";
+    node.classList.toggle("error", error);
+  }
+
+  async submit() {
+    if (this.busy) return;
+    let filters;
+    try { filters = draftFilters(this.draft); }
+    catch (error) { this.feedback(error.message, true); return; }
+    const generation = this.generation;
+    const isCurrent = () => generation === this.generation && this.root.open && !this.root.dataset.closing;
+    this.busy = true;
+    this.pick("fields").disabled = true;
+    Object.values(this.pickers).forEach((picker) => { picker.button.disabled = true; });
+    this.pick("apply").disabled = this.pick("reset").disabled = true;
+    this.pick("form").setAttribute("aria-busy", "true");
+    this.feedback("filterApplying");
+    try {
+      if (await this.apply(filters, isCurrent) && isCurrent()) await closeDialog(this.root);
+      else if (isCurrent()) this.feedback("filterApplyFailed", true);
+    } catch { if (isCurrent()) this.feedback("filterApplyFailed", true); }
+    finally {
+      this.busy = false;
+      this.pick("fields").disabled = false;
+      Object.values(this.pickers).forEach((picker) => { picker.button.disabled = false; });
+      this.pick("apply").disabled = this.pick("reset").disabled = false;
+      this.pick("form").removeAttribute("aria-busy");
+      this.renderCount();
+    }
+  }
+}

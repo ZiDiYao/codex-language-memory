@@ -6,9 +6,11 @@ import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from unittest.mock import patch
 
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -16,8 +18,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from cloud.database import create_database, create_session_factory
-from cloud.models import (Base, Encounter, MemoryState, PointScene, ReviewEvent,
-                          SaveRequest, Tenant)
+from cloud.models import (Base, Encounter, MemoryState, Point, PointScene, PointView, ReviewEvent,
+                          ReviewRequest, SaveRequest, Tenant)
 from cloud.repository import Repository, tenant_identity
 from store import Patch, Review, SettingsPatch
 
@@ -130,6 +132,73 @@ class CloudRepositoryTests(unittest.TestCase):
                 self.repo.query(favorite=invalid)
         self.assertEqual(self.repo.versions(), before)
         self.assertTrue(all(r["encounter_count"] == 1 for r in self.repo.query()["records"]))
+
+    def test_advanced_filters_keep_exact_utc_count_and_view_scopes(self):
+        def save_at(index, timestamp, request):
+            with patch("cloud.repository.instant", return_value=datetime.fromisoformat(timestamp)):
+                return self.repo.save(request, [dict(POINT, title=f"advanced {index}")])["results"][0]["id"]
+        timestamps = ["2026-11-01T00:00:00.000000+00:00", "2026-11-05T00:00:00.000000+00:00",
+                      "2026-11-10T00:00:00.000001+00:00", "2026-11-11T00:00:00.000000+00:00"]
+        ids = [save_at(index, timestamp, f"advanced-seed-{index}") for index, timestamp in enumerate(timestamps)]
+        save_at(0, "2026-11-10T00:00:00.000000+00:00", "advanced-repeat-a")
+        save_at(2, timestamps[2], "advanced-repeat-c1")
+        save_at(2, timestamps[2], "advanced-repeat-c2")
+        self.repo.update(ids[0], Patch(favorite=True))
+        self.repo.update(ids[1], Patch(favorite=True, status="mastered"))
+        self.repo.record_view(ids[0])
+        self.repo.record_view(ids[2])
+        bounds = {"start_at": "2026-11-10T00:00:00Z", "end_at": "2026-11-11T00:00:00Z"}
+        found = lambda **filters: {record["id"] for record in self.repo.query(**filters)["records"]}
+        self.assertEqual(found(**bounds), {ids[0], ids[2]})
+        self.assertEqual(found(date_field="created_at", **bounds), {ids[2]})
+        self.assertEqual(found(start_at=bounds["start_at"], end_at="2026-11-10T00:00:00.000001Z"), {ids[0]})
+        self.assertEqual(found(min_encounters=2, max_encounters=2), {ids[0]})
+        self.assertEqual(found(viewed=True), {ids[0], ids[2]})
+        self.assertEqual(found(viewed=False), {ids[1], ids[3]})
+        self.assertEqual(found(favorite=True, viewed=True, min_encounters=2, **bounds), {ids[0]})
+        self.assertEqual(found(min_encounters=9007199254740991), set())
+        first = self.repo.query(limit=1, min_encounters=2, viewed=True, **bounds)
+        following = self.repo.query(limit=1, min_encounters=2, viewed=True, cursor=first["next_cursor"],
+                                    start_at="2026-11-10T00:00:00.000000+00:00", end_at=bounds["end_at"])
+        self.assertEqual({r["id"] for r in first["records"] + following["records"]}, {ids[0], ids[2]})
+        for changed in ({"viewed": False}, {"min_encounters": 3}, {"max_encounters": 3}, {"date_field": "created_at"},
+                        {"start_at": "2026-11-09T00:00:00Z"}, {"end_at": "2026-11-12T00:00:00Z"}):
+            with self.assertRaises(ValueError):
+                self.repo.query(cursor=first["next_cursor"], **{**bounds, "min_encounters": 2, "viewed": True, **changed})
+        for invalid in ({"min_encounters": True}, {"max_encounters": 0}, {"min_encounters": "2"}, {"min_encounters": 9007199254740992},
+                        {"min_encounters": 3, "max_encounters": 2}, {"viewed": 1}, {"date_field": "viewed_at"},
+                        {"start_at": "2026-11-10T00:00:00-05:00"}, {"start_at": "2026-11-10"},
+                        {"start_at": "2026-11-10T00:00:00.1234567Z"}, {"start_at": bounds["end_at"], "end_at": bounds["start_at"]}):
+            with self.assertRaises(ValueError):
+                self.repo.query(**invalid)
+
+    def test_first_view_is_idempotent_tenant_scoped_and_separate_from_learning_evidence(self):
+        identifier = self.save(request_id="first-view-initial")
+        self.repo.record_review(identifier, "first-view-review", Review(result="correct"))
+        before, versions = self.repo.get_point(identifier), self.repo.versions()
+        def evidence():
+            with self.factory() as session:
+                return {model.__tablename__: [tuple(getattr(row, column.name) for column in model.__table__.columns)
+                    for row in session.scalars(select(model).where(model.tenant_id == self.repo.tenant_id))]
+                    for model in (Point, Encounter, ReviewEvent, MemoryState, SaveRequest, ReviewRequest)}
+        previous = evidence()
+        self.assertEqual(self.repo.record_view(identifier), {"status": "recorded", "record_id": identifier, "viewed": True})
+        with self.factory() as session:
+            viewed_at = session.get(PointView, (self.repo.tenant_id, identifier)).viewed_at
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(lambda _: self.repo.record_view(identifier), range(4)))
+        self.assertTrue(all(result["viewed"] for result in results))
+        self.assertEqual(self.repo.get_point(identifier), before)
+        self.assertEqual(self.repo.versions(), versions)
+        self.assertEqual(evidence(), previous)
+        self.assertEqual(self.other.record_view(identifier), {"status": "not_found"})
+        self.assertEqual(self.repo.record_view(identifier + 1000000), {"status": "not_found"})
+        with self.factory() as session:
+            self.assertEqual(session.get(PointView, (self.repo.tenant_id, identifier)).viewed_at, viewed_at)
+            self.assertEqual(session.scalar(select(func.count()).select_from(PointView).where(PointView.tenant_id == self.repo.tenant_id)), 1)
+        self.repo.delete(identifier)
+        with self.factory() as session:
+            self.assertIsNone(session.get(PointView, (self.repo.tenant_id, identifier)))
 
     def test_principal_isolation_covers_every_read_write_and_receipt(self):
         identifier = self.save(request_id="same-request")
@@ -337,6 +406,29 @@ class FavoriteMigrationTests(unittest.TestCase):
                 self.assertTrue(connection.scalar(text("SELECT favorite FROM lm_points WHERE id = 1")))
                 connection.execute(text("INSERT INTO lm_points (id, encounter_count, last_seen_at) VALUES (2, 1, '2026-11-21T12:00:00Z')"))
                 self.assertFalse(connection.scalar(text("SELECT favorite FROM lm_points WHERE id = 2")))
+
+
+class PointViewsMigrationTests(unittest.TestCase):
+    def test_view_table_creation_is_repeatable_and_cascades_without_changing_points(self):
+        engine = create_database("sqlite://", allow_sqlite=True)
+        self.addCleanup(engine.dispose)
+        path = Path(__file__).resolve().parents[1] / "alembic/versions/0003_point_views.py"
+        spec = importlib.util.spec_from_file_location("point_views_migration", path)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE lm_points (tenant_id TEXT NOT NULL, id INTEGER NOT NULL, encounter_count INTEGER NOT NULL, PRIMARY KEY (tenant_id, id))"))
+            connection.execute(text("INSERT INTO lm_points VALUES ('fixture', 1, 7)"))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+                connection.execute(text("INSERT INTO lm_point_views (tenant_id, point_id) VALUES ('fixture', 1)"))
+                viewed_at = connection.scalar(text("SELECT viewed_at FROM lm_point_views"))
+                self.assertIsNotNone(viewed_at)
+                migration.upgrade()
+                self.assertEqual(connection.scalar(text("SELECT viewed_at FROM lm_point_views")), viewed_at)
+                self.assertEqual(connection.scalar(text("SELECT encounter_count FROM lm_points")), 7)
+                connection.execute(text("DELETE FROM lm_points WHERE tenant_id='fixture' AND id=1"))
+                self.assertEqual(connection.scalar(text("SELECT COUNT(*) FROM lm_point_views")), 0)
 
 
 if __name__ == "__main__":
