@@ -85,6 +85,16 @@ class ExportOptionsTests(unittest.TestCase):
         self.assertNotIn("note", row)
         self.assertNotIn("meaning", row)
 
+    def test_saved_filter_matches_preview_and_export_independently_of_mastery(self):
+        other = self.store.save("export-unsaved-point", [dict(APPROACH, title="other")])["results"][0]["id"]
+        self.store.update(self.identifier, Patch(favorite=True, status="mastered"))
+        for favorite, identifier in ((True, self.identifier), (False, other)):
+            with self.subTest(favorite=favorite):
+                selection = ExportSelection(favorite=favorite)
+                self.assertEqual(preview_export(self.store, selection)["count"], 1)
+                exported = build_export(self.store, ExportRequest(format="json", favorite=favorite))
+                self.assertEqual([row["id"] for row in json.loads(exported.data)["records"]], [identifier])
+
     def test_date_range_uses_inclusive_start_exclusive_end_with_offsets(self):
         other = self.store.save("export-other-point", [dict(APPROACH, title="other")])["results"][0]["id"]
         with self.store.connection(write=True) as db:
@@ -117,6 +127,7 @@ class ExportOptionsTests(unittest.TestCase):
             dict(date_field="note"), dict(kind="word", kinds=["grammar"]),
             dict(kinds=[]), dict(content="sections"), dict(content="notes", fields=["meaning"]),
             dict(content="sections", fields=["translations"]), dict(content="sections", fields=["meaning", "meaning"]),
+            dict(favorite="false"), dict(favorite=1),
         ]
         for arguments in invalid:
             with self.subTest(arguments=arguments), self.assertRaises(ValidationError):

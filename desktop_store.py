@@ -308,7 +308,16 @@ class RoutingStore:
                              "expected_revision": expected_revision}, epoch=epoch))
 
     def delete(self, record_id):
-        return self._dispatch("delete", arguments=(record_id,), cloud=lambda epoch: self._tool("delete_point", {"record_id": record_id}, epoch=epoch))
+        snapshot = self._snapshot()
+        if snapshot["mode"] == "cloud":
+            try:
+                state = self._history_view_state(snapshot)
+            except CloudFeatureUnavailable:
+                state = None
+            if state is not None:
+                state.forget_record(f'cloud:{snapshot["epoch"]}', record_id, guard=lambda: self._unchanged(snapshot))
+        with self.expect_epoch(snapshot["epoch"], require_cloud=snapshot["mode"] == "cloud"):
+            return self._dispatch("delete", arguments=(record_id,), cloud=lambda epoch: self._tool("delete_point", {"record_id": record_id}, epoch=epoch))
 
     def review(self, *, language=None, kind=None, scene=None, limit=5, include_variants=False, include_upcoming=False,
                exclude_ids=None, _db=None):

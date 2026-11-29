@@ -146,10 +146,16 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       if (path === "/mcp") {
         // No shared MCP server, session map, global principal or user-controlled user_id.
         const body = request.method === "POST" ? await readJson(request) : undefined;
-        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger });
+        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger,
+          onDeleted: (recordId) => speech?.forget?.({ principal, recordId }) });
       }
       async function call(method, ...arguments_) {
-        try { return await repositoryFactory(principal)[method](...arguments_); }
+        try {
+          const result = await repositoryFactory(principal)[method](...arguments_);
+          if (method === 'delete' && ['deleted', 'not_found'].includes(result?.status))
+            speech?.forget?.({ principal, recordId: arguments_[0] });
+          return result;
+        }
         catch (error) {
           if (error instanceof ValidationError || error?.code === "invalid_request") throw new APIError(422, "invalid_request");
           logger.error("cloud_repository_failed");
@@ -209,6 +215,11 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         try {
           const audio = await speech.audio({ principal, record: point.record, signal: controller.signal });
           if (response.destroyed) return;
+          // A deletion while synthesis was running must not expose or retain its audio.
+          if ((await call('get_point', id)).status !== 'found') {
+            speech.forget?.({ principal, recordId: id });
+            return send(response, 404, { error: 'not_found' });
+          }
           response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
             'X-Sayrove-Speech-Source': 'ai' });

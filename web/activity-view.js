@@ -1,5 +1,6 @@
 import { messages } from "./i18n.js";
 import { Picker } from "./picker.js";
+import { ACTIVITY_BASELINE_DAYS, relativeActivityDays } from "./activity-scale.js";
 
 const DAY = 86400000;
 function calendarDate(value) {
@@ -42,15 +43,21 @@ export function activityCalendar(value) {
     if (!day) throw new TypeError("Missing activity day");
     ordered.push(day);
   }
-  const cells = [...Array(start.getUTCDay()).fill(null), ...ordered];
+  const history = value.baseline_days ?? [];
+  if (!Array.isArray(history) || history.length > ACTIVITY_BASELINE_DAYS || history.some((day) => {
+    const date = calendarDate(day?.date);
+    return date >= start || date < start - ACTIVITY_BASELINE_DAYS * DAY || date > today;
+  })) throw new TypeError("Invalid activity baseline");
+  const relativeDays = relativeActivityDays(ordered, today.toISOString().slice(0, 10), { history });
+  const cells = [...Array(start.getUTCDay()).fill(null), ...relativeDays];
   while (cells.length % 7) cells.push(null);
   const months = [];
   for (const [index, day] of ordered.entries()) {
     if (index === 0 || day.date.endsWith("-01")) months.push({ date: day.date, column: Math.floor((start.getUTCDay() + index) / 7) });
   }
-  return { start, end, today, year, annual, availableYears, months, timezone: value.timezone, days: ordered, cells, columns: cells.length / 7,
+  return { start, end, today, year, annual, availableYears, months, timezone: value.timezone, days: relativeDays, cells, columns: cells.length / 7,
     totals: ordered.filter((day) => !day.future).reduce((total, day) => ({ learning: total.learning + day.learning_count,
-      interaction: total.interaction + day.interaction_count, active: total.active + Number(day.level > 0) }),
+      interaction: total.interaction + day.interaction_count, active: total.active + Number(day.learning_count > 0 || day.interaction_count > 0) }),
     { learning: 0, interaction: 0, active: 0 }) };
 }
 
@@ -82,6 +89,11 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     if (yearPicker) yearPicker.button.disabled = value || !annualNavigation || !yearChoices.length;
   };
   const showDetail = (label) => { detail.textContent = detail.title = label; };
+  const resetDetail = () => {
+    const focused = root.ownerDocument.activeElement;
+    showDetail(grid.contains(focused) && labels.has(focused?.dataset.activityDate)
+      ? labels.get(focused.dataset.activityDate) : text("activitySelectDay"));
+  };
   function showStatus(key, error = false) {
     status.textContent = key ? text(key) : "";
     status.hidden = !key;
@@ -90,10 +102,12 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     status.classList.toggle("sr-only", key === "activityRefreshing");
   }
   function showDay(node) {
+    if (node?.disabled) return;
     const label = labels.get(node?.dataset.activityDate);
     if (label) showDetail(label);
   }
   grid.addEventListener("pointerover", (event) => showDay(event.target.closest?.("[data-activity-date]")));
+  grid.addEventListener("pointerleave", resetDetail);
   grid.addEventListener("focusin", (event) => showDay(event.target.closest?.("[data-activity-date]")));
   grid.addEventListener("focusout", (event) => {
     if (!grid.contains(event.relatedTarget)) showDetail(text("activitySelectDay"));
@@ -166,7 +180,7 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
         if (!day) { cell.className = "activity-pad"; cell.setAttribute("aria-hidden", "true"); fragment.append(cell); continue; }
         const label = day.future ? text("activityFutureDay", { date: dateLabel(day.date) }) :
           text("activityDayDetail", { date: dateLabel(day.date), learning: number(day.learning_count),
-            interactions: number(day.interaction_count), score: number(day.score) });
+            interactions: number(day.interaction_count) });
         labels.set(day.date, label);
         cell.type = "button";
         cell.className = "activity-cell";

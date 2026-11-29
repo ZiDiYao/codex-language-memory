@@ -21,7 +21,7 @@ function fixture(api, current = { language: "en", kind: "word", scene: "Cleaning
   const picker = (value = "") => ({ value, button: {}, setValue(value) { this.value = value; }, setOptions(options) { this.options = options; }, setLabel() {} });
   Object.assign(dialog, {
     root: { open: false, dataset: {}, showModal() { this.open = true; }, querySelector: node },
-    pick: node, pickers: { language: picker(), status: picker(), scene: picker() },
+    pick: node, pickers: { language: picker(), saved: picker(), scene: picker() },
     sceneCatalog: [], sceneVersion: 0, generation: 0, kinds: new Set(),
     dates: { from: "", through: "", reset() {}, close() {} },
     t: (key) => key, getFilters: () => current, flushEditors: async () => true,
@@ -48,6 +48,26 @@ test("export inherits the viewed scene and keeps it in history, preview and prep
   assert.deepEqual(steps, [false, true]);
   dialog.pickers.scene.setValue("");
   assert.equal(dialog.selection().scene, null);
+});
+
+test("export preserves Saved or Not saved through history, preview and download without a retired status filter", async () => {
+  for (const favorite of [true, false]) {
+    const { dialog, calls } = fixture(async (action) => action === "scenes/list"
+      ? { scenes: [] } : action === "exports/preview" ? { count: 1, titles: ["Fixture"] } : { last_export: null },
+    { language: "en", favorite, status: "mastered" });
+    await dialog.open();
+    assert.equal(dialog.pickers.saved.value, favorite ? "saved" : "not-saved");
+    await dialog.next();
+    for (const action of ["exports/history", "exports/preview"]) {
+      const scope = calls.find((call) => call.action === action).args;
+      assert.equal(scope.favorite, favorite);
+      assert.equal("status" in scope, false);
+    }
+    assert.equal(dialog.prepared.favorite, favorite);
+    assert.equal("status" in dialog.prepared, false);
+    dialog.pickers.saved.setValue("");
+    assert.equal("favorite" in dialog.selection(), false);
+  }
 });
 
 test("export combines scene choices from multiple types and clears only scenes outside the new scope", async () => {

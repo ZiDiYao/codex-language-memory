@@ -11,6 +11,7 @@ export class EntryEditor {
     Object.assign(this, helpers);
     this.pending = {};
     this.running = null;
+    this.writers = new Set();
     this.inflightPatch = null;
     this.error = null;
     this.statusIntent = null;
@@ -21,10 +22,15 @@ export class EntryEditor {
     this.statusUncertain = false;
     this.generation = 0;
     this.disposed = false;
+    this.deleting = false;
+    this.deleted = false;
+    this.deletion = null;
+    this.deleteError = null;
+    this.deleteRefreshError = null;
     this.node = this.render();
   }
 
-  get dirty() { return !!this.running || !!this.invalidSceneDraft || !!this.sceneComposing || Object.keys(this.pending).length > 0; }
+  get dirty() { return !!this.deleting || !!this.running || !!this.invalidSceneDraft || !!this.sceneComposing || Object.keys(this.pending).length > 0; }
 
   get hasUnsavedText() {
     return !!this.composing || !!this.sceneComposing || !!this.invalidSceneDraft ||
@@ -138,7 +144,7 @@ export class EntryEditor {
   }
 
   queue(patch) {
-    if (!this.active()) return;
+    if (!this.active() || this.deleting) return;
     Object.assign(this.pending, patch);
     if (this.error !== "editConflict") this.error = this.invalidSceneDraft ? "invalidScenes" : null;
     this.reflect(this.error || "saving");
@@ -160,7 +166,7 @@ export class EntryEditor {
     input.setAttribute("aria-label", this.t("scenes"));
     input.title = this.t("scenesHelp");
     const update = () => {
-      if (this.sceneComposing) return;
+      if (!this.active() || this.deleting || this.sceneComposing) return;
       try {
         const scenes = parseScenes(input.value);
         this.invalidSceneDraft = false;
@@ -205,7 +211,7 @@ export class EntryEditor {
 
   async flush() {
     clearTimeout(this.timer);
-    if (!this.active()) return false;
+    if (!this.active() || this.deleting) return false;
     if (this.running) return this.running;
     const blockedNotes = () => this.composing || this.sceneComposing || this.invalidSceneDraft || this.error === "editConflict";
     const hasControl = () => controlKeys.some((key) => Object.hasOwn(this.pending, key));
@@ -220,7 +226,7 @@ export class EntryEditor {
       // Publish ownership before a synchronous transport or another click can enter.
       await Promise.resolve();
       while (Object.keys(this.pending).length) {
-        if (!this.active(generation)) return false;
+        if (!this.active(generation) || this.deleting) return false;
         for (const key of controlKeys) if (Object.hasOwn(this.pending, key) && !this.statusUncertain &&
             this.pending[key] === (key === "favorite" ? this.record.favorite === true : this.record[key])) {
           delete this.pending[key];
@@ -247,6 +253,7 @@ export class EntryEditor {
             !this.sceneComposing && !this.invalidSceneDraft && !preserveNoteConflict;
           while (true) {
             if (!this.active(generation)) return false;
+            if (this.deleting) { this.pending = { ...patch, ...this.pending }; return false; }
             try {
               result = await this.api("points/update", {
                 record_id: this.record.id, patch, expected_revision: this.record.revision,
@@ -254,10 +261,11 @@ export class EntryEditor {
               break;
             } catch (error) {
               if (!this.active(generation)) return false;
-              if (error.message !== "editConflict" || rebased || !mayRebaseControls()) throw error;
+              if (this.deleting || error.message !== "editConflict" || rebased || !mayRebaseControls()) throw error;
               rebased = true;
               const latest = await this.api("points/read", { record_id: this.record.id });
               if (!this.active(generation)) return false;
+              if (this.deleting) { this.pending = { ...patch, ...this.pending }; return false; }
               this.record = latest.record;
               if (mayRebaseControls()) this.syncSavedText();
               this.emit();
@@ -303,17 +311,21 @@ export class EntryEditor {
       return !this.invalidSceneDraft && !this.sceneComposing && !this.composing && this.error !== "editConflict";
     })();
     this.running = writing;
+    (this.writers ??= new Set()).add(writing);
     try { return await writing; }
-    finally { if (this.running === writing) this.running = null; }
+    finally {
+      this.writers.delete(writing);
+      if (this.running === writing) this.running = null;
+    }
   }
 
   async reloadSaved() {
-    if (!this.active()) return false;
+    if (!this.active() || this.deleting) return false;
     const generation = this.generation = (this.generation ?? 0) + 1;
     this.running = null;
     try {
       const result = await this.api("points/read", { record_id: this.record.id });
-      if (!this.active(generation)) return false;
+      if (!this.active(generation) || this.deleting) return false;
       clearTimeout(this.timer);
       this.record = result.record;
       this.pending = {};
@@ -329,7 +341,7 @@ export class EntryEditor {
       old.replaceWith(this.node);
       this.emit();
     } catch (error) {
-      if (!this.active(generation)) return false;
+      if (!this.active(generation) || this.deleting) return false;
       if (error.message === "notFound") {
         this.pending = {};
         this.statusIntent = null;
@@ -342,7 +354,7 @@ export class EntryEditor {
   }
 
   async setStatus(status) {
-    if (!this.active() || !["new", "mastered"].includes(status)) return false;
+    if (!this.active() || this.deleting || !["new", "mastered"].includes(status)) return false;
     if (this.record.status === status && !this.statusIntent && !this.statusUncertain && !Object.hasOwn(this.pending, "status")) return this.flush();
     this.statusIntent = { value: status, sequence: this.statusSequence = (this.statusSequence ?? 0) + 1 };
     this.pending.status = status;
@@ -353,7 +365,7 @@ export class EntryEditor {
   }
 
   async setFavorite(favorite) {
-    if (!this.active() || typeof favorite !== "boolean") return false;
+    if (!this.active() || this.deleting || typeof favorite !== "boolean") return false;
     if ((this.record.favorite === true) === favorite && !this.favoriteIntent && !this.statusUncertain &&
         !Object.hasOwn(this.pending, "favorite")) return this.flush();
     this.favoriteIntent = { value: favorite };
@@ -362,6 +374,70 @@ export class EntryEditor {
     if (this.error !== "editConflict") this.error = this.invalidSceneDraft ? "invalidScenes" : null;
     this.emit();
     return this.flush();
+  }
+
+  /** Called only after confirmation; an unfinished text draft cannot block deletion. */
+  delete() {
+    if (this.deletion) return this.deletion;
+    if (this.deleting) return Promise.resolve(false);
+    if (this.deleted) return Promise.resolve(true);
+    if (!this.active()) return Promise.resolve(false);
+    const generation = this.generation, recordId = this.record.id;
+    const writers = new Set(this.writers ?? []);
+    if (this.running) writers.add(this.running);
+    const fields = [this.noteInput, this.sceneInput].filter(Boolean).map((node) => [node, node.readOnly]);
+    const buttons = [this.retry, this.reload].filter(Boolean).map((node) => [node, node.disabled]);
+    clearTimeout(this.timer);
+    this.deleting = true;
+    this.deleteError = this.deleteRefreshError = null;
+    for (const [node] of fields) node.readOnly = true;
+    for (const [node] of buttons) node.disabled = true;
+    this.onDeleting?.(true);
+    let notified = false;
+    const writing = (async () => {
+      // Publish the deletion owner before entering an immediate transport.
+      await Promise.resolve();
+      try {
+        // A sent update may finish, but no queued update can follow the delete.
+        await Promise.allSettled(writers);
+        if (!this.active(generation)) return false;
+        try {
+          const result = await this.api("points/delete", { record_id: recordId });
+          if (!this.active(generation)) return false;
+          if (!["deleted", "not_found"].includes(result?.status) || result.id !== recordId) throw new Error("unconfirmed");
+        } catch (error) {
+          if (!this.active(generation)) return false;
+          if (error.message !== "notFound") {
+            this.deleteError = "deleteFailed";
+            return false;
+          }
+        }
+        if (!this.active(generation)) return false;
+        const record = this.record;
+        this.deleted = true;
+        this.pending = {};
+        this.inflightPatch = null;
+        this.composing = this.sceneComposing = this.invalidSceneDraft = false;
+        this.error = null;
+        this.deleting = false;
+        this.onDeleting?.(false);
+        notified = true;
+        this.dispose();
+        try { await this.onDeleted?.(record); }
+        catch (error) { this.deleteRefreshError = error; }
+        return true;
+      } finally {
+        this.deleting = false;
+        if (!notified && this.active(generation)) {
+          for (const [node, readOnly] of fields) node.readOnly = readOnly;
+          for (const [node, disabled] of buttons) node.disabled = disabled;
+          this.onDeleting?.(false);
+        }
+        if (this.deletion === writing) this.deletion = null;
+      }
+    })();
+    this.deletion = writing;
+    return writing;
   }
 
   render() {

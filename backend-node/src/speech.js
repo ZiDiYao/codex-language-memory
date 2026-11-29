@@ -152,7 +152,7 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
         throw new SpeechError('speech_text_unavailable', 422);
       const text = title.trim();
       const tenant = JSON.stringify([principal.issuer, principal.subject]);
-      const key = createHash('sha256').update(JSON.stringify([tenant, provider, model, voice, baseUrl ?? null, record.language, text])).digest('hex');
+      const key = createHash('sha256').update(JSON.stringify([tenant, record.id, provider, model, voice, baseUrl ?? null, record.language, text])).digest('hex');
       for (const [old, value] of cache) if (value.expires <= clock()) evict(old);
       const saved = cache.get(key);
       if (saved) { cache.delete(key); cache.set(key, saved); return { bytes: saved.bytes, mimeType: saved.mimeType }; }
@@ -167,7 +167,7 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
       if (limit.count >= requestsPerMinute) throw new SpeechError('speech_busy', 429);
       limit.count++;
       active++; activeTenants.set(tenant, true);
-      const controller = new AbortController(), job = { controller, waiters: 0, done: false, promise: null };
+      const controller = new AbortController(), job = { controller, tenant, recordId: record.id, waiters: 0, done: false, promise: null };
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       let abortJob;
       const expired = new Promise((_resolve, reject) => {
@@ -175,13 +175,18 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
         controller.signal.addEventListener('abort', abortJob, { once: true });
       });
       job.promise = Promise.race([Promise.resolve().then(() => synthesize({ text, signal: controller.signal })), expired]).then((value) => {
-        controller.signal.throwIfAborted(); cacheValue(key, value); return value;
+        controller.signal.throwIfAborted(); cacheValue(key, { ...value, tenant, recordId: record.id }); return value;
       }).catch(() => { throw new SpeechError(); }).finally(() => {
         job.done = true; clearTimeout(timer); controller.signal.removeEventListener('abort', abortJob);
         pending.delete(key); active--; activeTenants.delete(tenant);
       });
       pending.set(key, job);
       return wait(job, signal);
+    },
+    forget({ principal, recordId }) {
+      const tenant = JSON.stringify([principal.issuer, principal.subject]);
+      for (const [key, value] of cache) if (value.tenant === tenant && value.recordId === recordId) evict(key);
+      for (const job of pending.values()) if (job.tenant === tenant && job.recordId === recordId) job.controller.abort();
     },
     close() { for (const job of pending.values()) job.controller.abort(); cache.clear(); cachedBytes = 0; },
   };

@@ -212,6 +212,26 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
       assert.equal(Number((await pool.query(`SELECT count(*) FROM ${table} WHERE tenant_id=$1`, [repository.tenantId])).rows[0].count), 0);
   });
 
+  test('deletion scrubs the imported payload and replay cannot restore the deleted word', async () => {
+    const repository = repo('delete-archive');
+    const imported = await repository.import_desktop(snapshot);
+    const localId = snapshot.tables.knowledge[0].id;
+    const id = imported.point_id_map[localId];
+    const retainedId = imported.point_id_map[snapshot.tables.knowledge[1].id];
+    const retained = await repository.getPoint(retainedId);
+    assert.equal((await repository.delete(id)).status, 'deleted');
+    const archived = (await pool.query('SELECT snapshot,result FROM lm_desktop_imports WHERE tenant_id=$1', [repository.tenantId])).rows[0];
+    assert.equal(archived.snapshot.tables.knowledge.some(row => row.id === localId), false);
+    for (const name of ['encounters', 'review_events', 'memory_states', 'study_items'])
+      assert.equal(archived.snapshot.tables[name].some(row => row.record_id === localId), false, name);
+    assert.equal(archived.result.point_id_map[localId], undefined);
+    const replayed = await repository.import_desktop(snapshot);
+    assert.equal(replayed.status, 'already_imported');
+    assert.equal(replayed.point_id_map[localId], undefined);
+    assert.equal((await repository.getPoint(id)).status, 'not_found');
+    assert.deepEqual(await repository.getPoint(retainedId), retained);
+  });
+
   test('existing base databases upgrade additively; unknown extension revisions fail closed', async t => {
     const name = 'desktop_upgrade_' + randomUUID().replaceAll('-', '');
     await admin.query(`CREATE SCHEMA ${name}`);

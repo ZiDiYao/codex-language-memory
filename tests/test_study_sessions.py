@@ -99,7 +99,7 @@ class StudySessionTests(unittest.TestCase):
         self.store.delete(self.ids[0])
         self.assertEqual(self.study.get(session["id"])["session"]["current"]["record"]["id"], self.ids[1])
         result = self.study.answer(session["id"], session["version"], "deleted-answer", Review(result="correct", answer="x"))
-        self.assertEqual(result["error"], "no_pending_question")
+        self.assertEqual(result["error"], "version_conflict", "deleting the pending point invalidates its question version")
         self.store.update(self.ids[1], Patch(status="mastered"))
         self.store.update(self.ids[2], Patch(note=""))
         session = self.study.get(session["id"])["session"]

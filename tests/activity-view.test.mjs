@@ -57,6 +57,56 @@ test("calendar uses 182 real local dates across DST and pads only partial weeks"
   assert.equal(view.days.at(-1).date, data.end_date);
 });
 
+test("calendar colors use prior-year context and preceding learning counts while raw activity stays unchanged", () => {
+  const data = annual(2026, "2026-01-03");
+  data.baseline_days = [{ date: "2025-12-31", learning_count: 5 }];
+  Object.assign(data.days[0], { learning_count: 7, interaction_count: 3, score: 79, level: 4 });
+  Object.assign(data.days[1], { learning_count: 5, score: 70, level: 3 });
+  Object.assign(data.days[2], { interaction_count: 12, score: 30, level: 2 });
+  const original = structuredClone(data);
+  const model = activityCalendar(data);
+  assert.equal(model.days[0].baseline, 5, "January uses the preceding December rather than inventing a new target");
+  assert.equal(model.days[0].level, 4, "seven encounters is above a five-per-learning-day baseline");
+  assert.equal(model.days[1].baseline, 6, "the next day includes the previous in-year learning day");
+  assert.equal(model.days[1].level, 2);
+  assert.equal(model.days[2].level, 0, "interactions alone do not color a learning-count heatmap");
+  assert.deepEqual(model.totals, { learning: 12, interaction: 15, active: 3 }, "context is excluded from visible-period totals");
+  for (let index = 0; index < data.days.length; index++) {
+    for (const field of ["learning_count", "interaction_count", "score"])
+      assert.equal(model.days[index][field], data.days[index][field]);
+  }
+  assert.deepEqual(data, original, "relative colors do not rewrite the API response");
+  const { root, node } = dom();
+  createActivityView(root).render(data);
+  const cells = node("grid").querySelectorAll("[data-activity-date]");
+  assert.deepEqual(cells.slice(0, 3).map((cell) => cell.dataset.level), ["4", "2", "0"]);
+  assert.match(cells[2].attributes.get("aria-label"), /0 word\/phrase encounters.*12 interactions/);
+  assert.doesNotMatch(cells[2].attributes.get("aria-label"), /30\/100/);
+  assert.equal(cells[2].disabled, false, "an interaction-only completed day remains available for details");
+  assert.deepEqual(data, original);
+  const higherBaseline = annual(2026, "2026-01-01");
+  higherBaseline.baseline_days = [{ date: "2025-12-31", learning_count: 30 }];
+  Object.assign(higherBaseline.days[0], { learning_count: 5, score: 70, level: 3 });
+  assert.equal(activityCalendar(higherBaseline).days[0].level, 1, "five encounters is light for a thirty-per-learning-day baseline");
+});
+
+test("calendar rejects malformed or out-of-range baseline evidence before it can affect colors", () => {
+  for (const history of [
+    {}, "invalid", Array.from({ length: 31 }, () => ({ date: "2025-12-31", learning_count: 5 })),
+    [null], [{ date: "2025-02-30", learning_count: 5 }],
+    [{ date: "2025-12-01", learning_count: 5 }], [{ date: "2026-01-01", learning_count: 5 }],
+    [{ date: "2025-12-31", learning_count: -1 }], [{ date: "2025-12-31", learning_count: 1.5 }],
+    [{ date: "2025-12-31", learning_count: NaN }], [{ date: "2025-12-31", learning_count: Number.MAX_SAFE_INTEGER + 1 }],
+    [{ date: "2025-12-31" }],
+    [{ date: "2025-12-31", learning_count: 5 }, { date: "2025-12-31", learning_count: 30 }],
+  ]) {
+    assert.throws(() => activityCalendar({ ...annual(), baseline_days: history }), TypeError);
+  }
+  const earliest = { ...annual(2026, "2026-01-01"), baseline_days: [{ date: "2025-12-02", learning_count: 5 }] };
+  Object.assign(earliest.days[0], { learning_count: 7, score: 70, level: 3 });
+  assert.equal(activityCalendar(earliest).days[0].level, 4, "the thirtieth preceding calendar day is included");
+});
+
 test("malformed, duplicate, incomplete and impossible dates cannot become invented activity", () => {
   for (const change of [
     (d) => d.days.pop(), (d) => { d.days[1] = d.days[0]; },
@@ -125,7 +175,8 @@ test("real zero days, localized details, keyboard navigation and account clearin
   assert.equal(cells.length, 182);
   assert.equal(cells.filter((cell) => cell.tabIndex === 0).length, 1);
   assert.equal(cells.at(-1).tabIndex, 0);
-  assert.match(cells.at(-1).attributes.get("aria-label"), /Nov 24, 2026.*0 word\/phrase encounters.*0\/100/);
+  assert.match(cells.at(-1).attributes.get("aria-label"), /Nov 24, 2026.*0 word\/phrase encounters.*0 interactions/);
+  assert.doesNotMatch(cells.at(-1).attributes.get("aria-label"), /\/100/);
   assert.equal(node("status").textContent, "Only the available recent period is shown.");
   node("grid").fire("keydown", cells.at(-1), { key: "ArrowLeft" });
   assert.equal(document.activeElement.dataset.activityDate, "2026-11-17");
@@ -175,6 +226,52 @@ test("annual view labels months, disables future cells and selects years without
   view.clear();
   assert.equal(yearList().children.length, 0, "account clearing drops previous tenant year choices");
   assert.equal(yearButton().disabled, true);
+});
+
+test("pointer departure restores the baseline hint or keyboard-focused day and future cells cannot replace details", () => {
+  const { root, node, document } = dom();
+  const view = createActivityView(root);
+  view.render(annual());
+  const hint = activityText("en", "activitySelectDay");
+  const cells = node("grid").querySelectorAll("[data-activity-date]");
+  const focused = cells.find((cell) => cell.dataset.activityDate === "2026-11-23");
+  const hovered = cells.find((cell) => cell.dataset.activityDate === "2026-11-24");
+  const future = cells.find((cell) => cell.dataset.activityDate === "2026-11-25");
+  node("grid").fire("pointerover", hovered);
+  assert.equal(node("detail").textContent, hovered.title);
+  node("grid").fire("pointerleave");
+  assert.equal(node("detail").textContent, hint);
+  assert.equal(node("detail").title, hint);
+  focused.focus();
+  node("grid").fire("focusin", focused);
+  node("grid").fire("pointerover", hovered);
+  assert.equal(node("detail").textContent, hovered.title);
+  node("grid").fire("pointerleave");
+  assert.equal(node("detail").textContent, focused.title, "hovering cannot erase keyboard context");
+  node("grid").fire("pointerover", future);
+  assert.equal(node("detail").textContent, focused.title, "disabled future dates do not show a live activity detail");
+  assert.equal(document.activeElement, focused);
+  assert.equal(future.tabIndex, -1);
+  node("grid").fire("focusout", focused, { relatedTarget: node("year") });
+  document.activeElement = node("year");
+  assert.equal(node("detail").textContent, hint);
+  node("grid").fire("pointerover", future);
+  node("grid").fire("pointerleave");
+  assert.equal(node("detail").textContent, hint);
+  assert.equal(node("detail").title, hint);
+});
+
+test("a malformed baseline refresh keeps the last valid calendar and offers retry", () => {
+  const { root, node } = dom();
+  const view = createActivityView(root);
+  view.render(annual());
+  const cells = [...node("grid").children];
+  view.render({ ...annual(), baseline_days: [{ date: "2026-01-01", learning_count: 100 }] });
+  assert.deepEqual(node("grid").children, cells);
+  assert.equal(node("calendar").hidden, false);
+  assert.equal(root.attributes.get("aria-busy"), "false");
+  assert.equal(node("status").textContent, activityText("en", "activityError"));
+  assert.equal(root.querySelector('[data-activity-action="retry"]').hidden, false);
 });
 
 test("reopening retains the calendar while refresh announcements stay out of its layout", () => {
@@ -237,14 +334,20 @@ test("a single available year opens a real menu, closes without reloading and cl
   assert.equal(yearList().children.length, 0);
 });
 
-test("both profile and settings use one bounded shell with an internal scrolling body", async () => {
+test("profile fits its content and settings retains a bounded shell with an internal scrolling body", async () => {
   const css = await readFile(new URL("../web/style.css", import.meta.url), "utf8");
   const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
   assert.match(css, /\bdialog\s*\{[^}]*width: min\(560px[^}]*max-height: min\(650px/s);
-  assert.match(css, /dialog\.profile-dialog,\s*#settings-dialog\s*\{[^}]*height: min\(650px/s);
+  assert.match(css, /#settings-dialog\s*\{[^}]*height: min\(650px/s);
+  assert.match(css, /\.profile-dialog\s*\{[^}]*height: fit-content/s);
   assert.match(css, /\.dialog-body\s*\{[^}]*overflow-y: auto/s);
   for (const id of ["local-profile-dialog", "settings-dialog"])
     assert.match(html.match(new RegExp(`<dialog id="${id}"[\\s\\S]*?<\\/dialog>`))[0], /class="dialog-body"/);
-  for (const language of ["en", "zh", "ja", "ko", "fr", "es"])
-    assert.notEqual(activityText(language, "activityDayDetail", { date: "date", learning: 1, interactions: 2, score: 20 }), "activityDayDetail");
+  for (const language of ["en", "zh", "ja", "ko", "fr", "es"]) {
+    const detail = activityText(language, "activityDayDetail", { date: "date", learning: 1, interactions: 2 });
+    assert.match(detail, /date/);
+    assert.match(detail, /1/);
+    assert.match(detail, /2/);
+    assert.doesNotMatch(detail, /activityDayDetail|\/100|\{\w+\}/);
+  }
 });

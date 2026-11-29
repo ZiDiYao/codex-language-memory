@@ -72,6 +72,60 @@ test('heatmap weight and saturation are explicit and zero dates stay empty', asy
   assert.deepEqual(result.targets, { learning: 5, interaction: 10 });
 });
 
+test('relative heatmap context includes the prior 30 local dates without changing calendar totals or tenant scope', async () => {
+  const calls = [];
+  const client = { query: async (sql, values) => {
+    calls.push({ sql, values });
+    if (calls.length === 1) return { rows: [{ first_year: 2025 }] };
+    return { rows: [
+      { date: '2025-12-01', learning_count: 50, interaction_count: 0 },
+      { date: '2025-12-02', learning_count: 30, interaction_count: 1 },
+      { date: '2025-12-31', learning_count: 5, interaction_count: 2 },
+      { date: '2026-01-01', learning_count: 7, interaction_count: 0 },
+      { date: '2026-01-02', learning_count: 99, interaction_count: 99 },
+    ] };
+  } };
+  const result = await readActivity(client, 'context-tenant', { timezone: 'America/Toronto', year: 2026 },
+    new Date('2026-01-02T01:00:00Z'));
+  assert.equal(result.days.length, 365); assert.equal(result.today, '2026-01-01');
+  assert.equal(result.baseline_days.length, 30);
+  assert.deepEqual(result.baseline_days[0],
+    { date: '2025-12-02', learning_count: 30, interaction_count: 1, score: 73, level: 3 });
+  assert.deepEqual(result.baseline_days.at(-1),
+    { date: '2025-12-31', learning_count: 5, interaction_count: 2, score: 76, level: 4 });
+  assert.deepEqual(result.baseline_days[1],
+    { date: '2025-12-03', learning_count: 0, interaction_count: 0, score: 0, level: 0 });
+  assert.equal(result.baseline_days.every(day => day.date < result.start_date), true);
+  assert.deepEqual(result.totals, { learning_count: 7, interaction_count: 0, active_days: 1, score: 70 });
+  assert.deepEqual(result.available_years, [2026, 2025]);
+  assert.equal(result.days[1].learning_count, 0, 'future dates stay empty even if query rows contain future data');
+  assert.deepEqual(calls.map(call => call.values[0]), ['context-tenant', 'context-tenant']);
+  assert.deepEqual(calls[1].values, ['context-tenant', 'America/Toronto', '2025-12-02', '2026-01-01']);
+  for (const { sql } of calls) {
+    assert.match(sql, /e\.tenant_id=\$1/);
+    assert.match(sql, /WHERE tenant_id=\$1/);
+    assert.match(sql, /p\.tenant_id=e\.tenant_id/);
+    assert.doesNotMatch(sql, /\b(?:INSERT|UPDATE|DELETE)\b/i);
+  }
+});
+
+test('baseline context stays consecutive for leap years and the legacy rolling window', async () => {
+  for (const query of [{ year: 2024 }, {}]) {
+    const calls = [];
+    const result = await readActivity({ query: async (sql, values) => {
+      calls.push(values); return { rows: [] };
+    } }, 'empty-context-tenant', query, now);
+    assert.equal(result.days.length, query.year ? 366 : 182);
+    assert.equal(result.baseline_days.length, 30);
+    const dates = [...result.baseline_days, result.days[0]].map(day => day.date);
+    for (let index = 1; index < dates.length; index++)
+      assert.equal(Date.parse(dates[index]) - Date.parse(dates[index - 1]), 86_400_000);
+    assert.equal(result.baseline_days.every(day => day.learning_count === 0 && day.interaction_count === 0), true);
+    assert.equal(calls[1][2], result.baseline_days[0].date);
+    assert.deepEqual(result.totals, { learning_count: 0, interaction_count: 0, active_days: 0, score: 0 });
+  }
+});
+
 test('UI event shapes reject identifiers, arbitrary content, invalid dates and oversized batches', () => {
   for (const value of [
     {}, { events: [] }, { events: Array.from({ length: 21 }, () => event()) },

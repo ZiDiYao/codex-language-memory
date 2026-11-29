@@ -113,6 +113,42 @@ class HistoryViewState:
     def __init__(self, path):
         self.path = Path(path)
 
+    def _commit(self, value, guard):
+        encoded = json.dumps(value, ensure_ascii=True, allow_nan=False).encode("utf-8")
+        descriptor, temporary = tempfile.mkstemp(prefix=".history-view-", dir=self.path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            guard()
+            os.replace(temporary, self.path)
+            guard()
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def forget_record(self, scope, record_id, *, guard=lambda: None):
+        if not self.path.exists():
+            return
+        with _locked(self.path):
+            guard()
+            value = self._read(scope)
+            changed = False
+            for entry in value.get("entries", {}).values():
+                if not isinstance(entry, dict) or not isinstance(entry.get("view"), dict):
+                    continue
+                view = entry.get("view", {})
+                if view.get("anchor_id") == record_id:
+                    view["anchor_id"], view["anchor_top"] = None, 0
+                    changed = True
+                expanded = view.get("expanded_ids", [])
+                if isinstance(expanded, list) and record_id in expanded:
+                    view["expanded_ids"] = [identifier for identifier in expanded if identifier != record_id]
+                    changed = True
+            if changed:
+                self._commit(value, guard)
+
     def _read(self, scope):
         try:
             if self.path.stat().st_size > _MAX_FILE_BYTES:
@@ -168,16 +204,5 @@ class HistoryViewState:
                 encoded = json.dumps(value, ensure_ascii=True, allow_nan=False).encode("utf-8")
             if len(encoded) > _MAX_FILE_BYTES:
                 raise ValueError("Invalid history view size")
-            descriptor, temporary = tempfile.mkstemp(prefix=".history-view-", dir=self.path.parent)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(encoded)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                guard()  # Keep the original epoch check adjacent to the atomic commit.
-                os.replace(temporary, self.path)
-                guard()
-            finally:
-                if os.path.exists(temporary):
-                    os.unlink(temporary)
+            self._commit(value, guard)
             return entry

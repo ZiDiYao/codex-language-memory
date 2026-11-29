@@ -15,6 +15,7 @@ from learning import ALGORITHM, advance, memory_snapshot, recall_rating
 from scenes import infer_scenes, unique_scenes
 from study import STUDY_SCHEMA
 from word_records import generated_note, merge_sense, migrate_words, resolve_id
+from point_deletion import deleted_capture_results, deleted_review_result, scoped_receipt
 
 Kind = Literal["word", "expression", "grammar", "correction"]
 Status = Literal["new", "mastered"]
@@ -919,6 +920,8 @@ class Store:
             if previous["fingerprint"] != fingerprint:
                 return {"status": "failed", "error": "request_id_conflict"}
             result = json.loads(previous["result"])
+            if result.get("deleted") and "record_id" not in result:
+                return {**result, "replayed": True}
             result["record_id"] = resolve_id(db, result["record_id"])
             if not db.execute("SELECT 1 FROM knowledge WHERE id = ?", (record_id,)).fetchone():
                 result["deleted"] = True
@@ -1074,5 +1077,33 @@ class Store:
     def delete(self, record_id: int) -> dict:
         with self.connection(write=True) as db:
             record_id = resolve_id(db, record_id)
-            result = db.execute("DELETE FROM knowledge WHERE id = ?", (record_id,))
-            return {"status": "deleted" if result.rowcount else "not_found", "id": record_id}
+            identifiers = {record_id, *(row[0] for row in db.execute(
+                "SELECT old_id FROM merged_words WHERE record_id = ?", (record_id,)))}
+            # Prune optional page metadata before committing the actual deletion.
+            # A failed sidecar write must never report failure for an already-gone word.
+            from ui_state import HistoryViewState
+            state = HistoryViewState(self.path.with_suffix(self.path.suffix + ".ui-state.json"))
+            for identifier in identifiers:
+                state.forget_record("local", identifier)
+            # Keep anonymous receipts so retries cannot recreate the word. Also
+            # scrub payloads left by a deletion performed by an earlier release.
+            for row in db.execute("SELECT request_id, results FROM save_requests").fetchall():
+                before = json.loads(row["results"])
+                after = deleted_capture_results(before, identifiers)
+                if before != after:
+                    db.execute("UPDATE save_requests SET results = ? WHERE request_id = ?", (encode(after), row["request_id"]))
+            for row in db.execute("SELECT request_id, result FROM review_requests").fetchall():
+                if json.loads(row["result"]).get("record_id") in identifiers:
+                    db.execute("UPDATE review_requests SET result = ? WHERE request_id = ?",
+                               (encode(deleted_review_result()), row["request_id"]))
+            for row in db.execute("SELECT scope FROM export_receipts").fetchall():
+                if scoped_receipt(row["scope"], identifiers):
+                    db.execute("DELETE FROM export_receipts WHERE scope = ?", (row["scope"],))
+            sessions = [row[0] for row in db.execute("SELECT DISTINCT session_id FROM study_items WHERE record_id = ?", (record_id,))]
+            removed = db.execute("DELETE FROM knowledge WHERE id = ?", (record_id,))
+            for session in sessions:
+                if db.execute("SELECT 1 FROM study_items WHERE session_id = ?", (session,)).fetchone():
+                    db.execute("UPDATE study_sessions SET version = version + 1, updated_at = ? WHERE id = ?", (now(), session))
+                else:
+                    db.execute("DELETE FROM study_sessions WHERE id = ?", (session,))
+            return {"status": "deleted" if removed.rowcount else "not_found", "id": record_id}

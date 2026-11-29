@@ -186,3 +186,152 @@ test("Reset detects a failed durable browser save and can retry without restorin
   blocked = false; assert.equal(await f.position.save(), true);
   assert.deepEqual((await createBrowserHistoryStorage(options).read()).filters, filters, "retry persists the cleared scope");
 });
+
+test("deletion removes only its record references from every persisted browser filter and keeps account isolation", async () => {
+  const values = new Map();
+  const options = { apiBaseUrl: "https://api.example", issuer: "https://issuer.example", subject: "alice", crypto: webcrypto,
+    storage: { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) } };
+  const browser = createBrowserHistoryStorage(options), before = [];
+  for (let index = 0; index < 12; index++) {
+    const checkpoint = state(10, { ...filters, keyword: `filter ${index}`, favorite: index % 2 === 0 });
+    if (index % 2) checkpoint.view.anchor_id = 18;
+    before.push(checkpoint);
+    await browser.write(checkpoint);
+  }
+  const other = createBrowserHistoryStorage({ ...options, subject: "bob" });
+  await other.write(state());
+  // A new instance has no visited-view cache and must clean all persisted scopes.
+  const reopened = createBrowserHistoryStorage(options);
+  assert.equal(await reopened.forgetRecord(17), true);
+  const restarted = createBrowserHistoryStorage(options);
+  for (const checkpoint of before) {
+    const actual = await restarted.read({ filter_key: checkpoint.filter_key });
+    assert.deepEqual(actual.filters, checkpoint.filters);
+    assert.deepEqual(actual.view.expanded_ids, [18]);
+    assert.equal(actual.view.anchor_id, checkpoint.view.anchor_id === 17 ? null : 18);
+    assert.equal(actual.view.anchor_top, checkpoint.view.anchor_id === 17 ? 0 : -24);
+    assert.equal(actual.view.scroll_y, checkpoint.view.scroll_y);
+    assert.equal(actual.view.loaded_count, checkpoint.view.loaded_count);
+    assert.equal(actual.view.latest_point_id, checkpoint.view.latest_point_id);
+  }
+  assert.equal((await restarted.read()).filter_key, before.at(-1).filter_key, "deletion retains the selected filter");
+  assert.deepEqual(await createBrowserHistoryStorage({ ...options, subject: "bob" }).read(), state());
+  assert.equal(await reopened.write(before.at(-1)) !== false, true);
+  assert.deepEqual((await reopened.read()).view.expanded_ids, [18], "an older queued snapshot cannot reintroduce deleted references");
+});
+
+test("deletion waits for an in-flight checkpoint, skips old queued writes and preserves a newer scope save", async () => {
+  const first = deferred(), writes = [], stored = new Map();
+  let capture = view();
+  const storage = { read: async () => null, write: async (next) => {
+    writes.push(next);
+    if (writes.length === 1) await first.promise;
+    stored.set(next.filter_key, next);
+    return next;
+  } };
+  const f = fixture({ storage, capture: () => capture });
+  f.select(filters);
+  const inFlight = f.position.save();
+  await Promise.resolve();
+  const second = { ...filters, favorite: false };
+  f.select(second);
+  const staleQueued = f.position.save();
+  const deleting = f.position.forgetRecord(17);
+  for (const checkpoint of f.position.views.values()) {
+    assert.equal(checkpoint.view.anchor_id, null);
+    assert.deepEqual(checkpoint.view.expanded_ids, [18]);
+  }
+  capture = { ...view(), anchor_id: 18, anchor_top: -9, expanded_ids: [17, 18, 19] };
+  const newer = f.position.save();
+  assert.equal(writes.length, 1, "cleanup must wait for the old transport");
+  first.resolve();
+  assert.equal(await inFlight, true);
+  assert.equal(await staleQueued, false);
+  assert.equal(await deleting, true);
+  assert.equal(await newer, true);
+  assert.equal(writes.length, 3);
+  assert.equal(stored.get(JSON.stringify(filters)).view.anchor_id, null);
+  const latest = stored.get(JSON.stringify(second));
+  assert.equal(latest.view.anchor_id, 18);
+  assert.equal(latest.view.anchor_top, -9);
+  assert.deepEqual(latest.view.expanded_ids, [18, 19]);
+  assert.deepEqual(latest.filters, second);
+});
+
+test("deletion cancels an older restore and delegates cleanup of browser views outside the current cache", async () => {
+  const old = deferred(), options = { apiBaseUrl: "https://api.example", issuer: "https://issuer.example", subject: "alice", crypto: webcrypto };
+  const values = new Map();
+  options.storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const browser = createBrowserHistoryStorage(options);
+  const hidden = { ...filters, favorite: true };
+  await browser.write(state(10, filters));
+  await browser.write(state(10, hidden));
+  const plans = [];
+  const f = fixture({ storage: { ...browser, read: () => old.promise }, restore: async (plan) => { plans.push(plan); return true; } });
+  const restoring = f.position.resume({ initial: true });
+  await Promise.resolve();
+  const deleting = f.position.forgetRecord(17);
+  old.resolve(state());
+  assert.equal(await restoring, false);
+  assert.equal(await deleting, true);
+  assert.deepEqual(plans, []);
+  const reopened = createBrowserHistoryStorage(options);
+  for (const scope of [filters, hidden]) {
+    const checkpoint = await reopened.read({ filter_key: JSON.stringify(scope) });
+    assert.equal(checkpoint.view.anchor_id, null);
+    assert.deepEqual(checkpoint.view.expanded_ids, [18]);
+  }
+});
+
+test("account invalidation cancels queued deletion cleanup and does not forget a reused ID in the new account", async () => {
+  const old = deferred(), oldWrites = [], forgotten = [], nextWrites = [];
+  const f = fixture({ storage: { read: async () => null,
+    write: async (next) => { oldWrites.push(next); await old.promise; return next; },
+    forgetRecord: async (id) => { forgotten.push(id); return true; } } });
+  f.select(filters);
+  const saving = f.position.save();
+  await Promise.resolve();
+  const deleting = f.position.forgetRecord(17);
+  f.position.invalidate();
+  f.position.storage = { read: async () => null, write: async (next) => { nextWrites.push(next); return next; } };
+  f.select(filters);
+  assert.equal(await f.position.save(), true);
+  old.resolve();
+  assert.equal(await saving, false);
+  assert.equal(await deleting, false);
+  assert.equal(oldWrites.length, 1);
+  assert.deepEqual(forgotten, []);
+  assert.equal(nextWrites[0].view.anchor_id, 17);
+  assert.deepEqual(nextWrites[0].view.expanded_ids, [17, 18]);
+});
+
+test("failed browser deletion cleanup retains the pruned memory view and can retry durable storage", async () => {
+  let blocked = false;
+  const values = new Map();
+  const options = { apiBaseUrl: "https://api.example", issuer: "https://issuer.example", subject: "alice", crypto: webcrypto,
+    storage: { getItem: (key) => values.get(key) ?? null, setItem(key, value) { if (blocked) throw new Error("quota"); values.set(key, value); } } };
+  const browser = createBrowserHistoryStorage(options);
+  await browser.write(state());
+  blocked = true;
+  assert.equal(await browser.forgetRecord(17), false);
+  assert.equal((await browser.read()).view.anchor_id, null);
+  assert.equal((await createBrowserHistoryStorage(options).read()).view.anchor_id, 17);
+  blocked = false;
+  assert.equal(await browser.forgetRecord(17), true);
+  assert.equal((await createBrowserHistoryStorage(options).read()).view.anchor_id, null);
+});
+
+test("a browser cleanup that loses its account generation while waiting for identity hashing cannot persist", async () => {
+  const hashing = deferred(), writes = [];
+  let current = true;
+  const browser = createBrowserHistoryStorage({ apiBaseUrl: "https://api.example", issuer: "https://issuer.example", subject: "alice",
+    crypto: { subtle: { digest: () => hashing.promise } },
+    storage: { getItem: () => JSON.stringify({ last_key: state().filter_key, entries: [state()] }),
+      setItem: (...args) => writes.push(args) } });
+  const deleting = browser.forgetRecord(17, { isCurrent: () => current });
+  await Promise.resolve();
+  current = false;
+  hashing.resolve(new Uint8Array(32).buffer);
+  assert.equal(await deleting, false);
+  assert.deepEqual(writes, []);
+});

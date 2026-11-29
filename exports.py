@@ -14,7 +14,7 @@ from uuid import uuid4
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, Field, StrictBool, model_validator
 
 from store import Kind, Language, RecordIds, SceneName, Status, StrictModel, Title
 
@@ -30,6 +30,7 @@ class ExportSelection(StrictModel):
     scene: SceneName | None = None
     language: Language | None = None
     status: Status | None = None
+    favorite: StrictBool | None = None
     include_variants: bool = True
     record_ids: RecordIds | None = None
     kinds: Annotated[list[Kind], Field(min_length=1, max_length=4)] | None = None
@@ -90,6 +91,9 @@ def export_scope(selection):
     # Preserve pre-scene receipts for exports without a scene filter.
     if scope.get("scene") is None:
         scope.pop("scene", None)
+    # Existing unfiltered receipts keep their scope; false is an explicit filter.
+    if scope.get("favorite") is None:
+        scope.pop("favorite", None)
     kind = scope.pop("kind")
     scope["kinds"] = sorted([kind] if kind else (scope["kinds"] or []))
     for key in ("fields", "record_ids"):

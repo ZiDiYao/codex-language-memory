@@ -4,6 +4,7 @@ export const ACTIVITY_DAYS = 182;
 export const ACTIVITY_MAX_BODY = 8192;
 export const ACTIVITY_DAILY_CAP = 200;
 const DAY_MS = 86_400_000;
+const BASELINE_DAYS = 30;
 
 function validNow(now) {
   const milliseconds = now instanceof Date ? now.getTime() : NaN;
@@ -35,6 +36,11 @@ export function activityScore(learning, interaction) {
 
 export async function readActivity(client, tenantId, query = {}, now = new Date()) {
   const window = activityWindow(query, now);
+  // Keep the public calendar unchanged while supplying the preceding days for
+  // relative display intensity, including across the New Year boundary.
+  const start = Date.parse(`${window.start_date}T00:00:00Z`);
+  const baselineDates = Array.from({ length: BASELINE_DAYS }, (_, index) =>
+    new Date(start - (BASELINE_DAYS - index) * DAY_MS).toISOString().slice(0, 10));
   // Only the first qualifying event from either indexed history is needed.
   // Years with no evidence stay empty; no old UI activity is reconstructed.
   const first = await client.query(`SELECT EXTRACT(YEAR FROM (min(first_at) AT TIME ZONE $2))::integer AS first_year
@@ -71,14 +77,16 @@ export async function readActivity(client, tenantId, query = {}, now = new Date(
       WHERE tenant_id=$1 AND occurred_at >= ($3::date::timestamp AT TIME ZONE $2)
         AND occurred_at < (($4::date + 1)::timestamp AT TIME ZONE $2)
       GROUP BY 1
-    ) activity GROUP BY date`, [tenantId, window.timezone, window.start_date, through]);
+    ) activity GROUP BY date`, [tenantId, window.timezone, baselineDates[0], through]);
   const byDate = new Map(rows.map(row => [row.date, row]));
-  const days = window.dates.map(date => {
+  const dayForDate = date => {
     const row = date <= window.today ? byDate.get(date) : undefined;
     const learning_count = Number(row?.learning_count ?? 0), interaction_count = Number(row?.interaction_count ?? 0);
     const score = activityScore(learning_count, interaction_count);
     return { date, learning_count, interaction_count, score, level: score === 0 ? 0 : Math.ceil(score / 25) };
-  });
+  };
+  const days = window.dates.map(dayForDate);
+  const baseline_days = baselineDates.map(dayForDate);
   const totals = days.reduce((sum, day) => ({
     learning_count: sum.learning_count + day.learning_count,
     interaction_count: sum.interaction_count + day.interaction_count,
@@ -86,7 +94,7 @@ export async function readActivity(client, tenantId, query = {}, now = new Date(
   }), { learning_count: 0, interaction_count: 0, active_days: 0, score: 0 });
   return { timezone: window.timezone, year: window.year, today: window.today, available_years,
     start_date: window.start_date, end_date: window.end_date,
-    weights: { learning: 0.7, interaction: 0.3 }, targets: { learning: 5, interaction: 10 }, days, totals };
+    weights: { learning: 0.7, interaction: 0.3 }, targets: { learning: 5, interaction: 10 }, days, baseline_days, totals };
 }
 
 /** Caller holds the tenant row lock. UI activity never changes learning history. */

@@ -84,6 +84,25 @@ class ActivityPageTests(unittest.TestCase):
             self.assertEqual(reply["status"], 400)
         self.assertEqual(len(self.account.calls), 1)
 
+    def test_prior_year_baseline_context_passes_through_only_for_the_current_account(self):
+        payload = {"year": 2026, "today": "2026-01-01", "start_date": "2026-01-01", "end_date": "2026-12-31",
+            "days": [{"date": "2026-01-01", "learning_count": 7, "interaction_count": 0, "score": 70, "level": 3}],
+            "baseline_days": [{"date": "2025-12-31", "learning_count": 30, "interaction_count": 2, "score": 76, "level": 4}],
+            "totals": {"learning_count": 7, "interaction_count": 0, "active_days": 1, "score": 70}}
+        request_api = self.account.request_api
+
+        def read(*args, **kwargs):
+            request_api(*args, **kwargs)
+            return payload
+
+        scope = {"action": "activity/read", "arguments": {"timezone": "America/Toronto", "year": 2026}, "expected_epoch": 7}
+        with patch.object(self.account, "request_api", side_effect=read):
+            self.assertEqual(self.bridge.request("api", scope), {"status": 200, "data": payload})
+            self.assertEqual(self.account.calls[-1], ("GET", "/v1/activity", {
+                "timezone": "America/Toronto", "year": 2026}, None, 7))
+            self.account.change = True
+            self.assertEqual(self.bridge.request("api", scope), {"status": 409, "data": {"error": "account_changed"}})
+
     def test_activity_envelopes_reject_text_paths_unbounded_batches_and_untyped_times(self):
         for payload in [{}, {"events": []}, {"events": [event()] * 21},
                         {"events": [{**event(), "text": "private note"}]},

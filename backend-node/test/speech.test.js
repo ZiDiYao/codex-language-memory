@@ -160,6 +160,32 @@ test('bounded cache expiry and eviction require a new synthesis', async () => {
   service.close();
 });
 
+test('point deletion evicts only its tenant and record audio and cannot revive an in-flight synthesis', async () => {
+  let calls = 0, release;
+  const service = createSpeechService({ ...options, fetchImpl: async () => {
+    calls++;
+    if (calls === 5) await new Promise(resolve => { release = resolve; });
+    return waveResponse();
+  } });
+  const bob = { ...principal, subject: 'bob' }, another = { ...record, id: 2 };
+  await service.audio({ principal, record });
+  await service.audio({ principal: bob, record });
+  await service.audio({ principal, record: another });
+  service.forget({ principal, recordId: record.id });
+  await service.audio({ principal: bob, record });
+  await service.audio({ principal, record: another });
+  assert.equal(calls, 3);
+  await service.audio({ principal, record }); assert.equal(calls, 4);
+  service.forget({ principal, recordId: record.id });
+  const pending = service.audio({ principal, record });
+  await new Promise(setImmediate);
+  service.forget({ principal, recordId: record.id });
+  await assert.rejects(pending, { code: 'speech_unavailable' });
+  release(); await new Promise(setImmediate);
+  await service.audio({ principal, record }); assert.equal(calls, 6, 'late deleted audio must not repopulate the cache');
+  service.close();
+});
+
 test('voice requests have global/tenant/rate/deadline bounds and do not cache failures', async () => {
   let finish;
   const service = createSpeechService({ ...options, requestsPerMinute: 1, timeoutMs: 40, fetchImpl: async () => {

@@ -12,7 +12,7 @@ const cloudDialogs = dialogs(cloudProfileMarkup(source));
 
 test("every native and derived cloud dialog has a named heading and the same close-button-free structure", () => {
   assert.deepEqual(nativeDialogs.map((dialog) => dialog.id).sort(),
-    ["export-dialog", "filters-dialog", "local-profile-dialog", "settings-dialog"]);
+    ["delete-dialog", "export-dialog", "filters-dialog", "local-profile-dialog", "settings-dialog"]);
   assert.deepEqual(cloudDialogs.map((dialog) => dialog.id), ["cloud-profile"]);
   for (const dialog of [...nativeDialogs, ...cloudDialogs]) {
     const label = dialog["aria-labelledby"];

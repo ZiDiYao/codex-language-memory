@@ -1,15 +1,16 @@
-/** Saved is a favorite filter, independent of the learner's mastery state. */
-export function statusFilters(selection) {
+/** Saved choices depend only on the bookmark; retired mastery filters are ignored. */
+export function savedFilters(selection) {
   if (selection === "saved") return { favorite: true };
-  return ["new", "mastered"].includes(selection) ? { status: selection } : {};
+  if (selection === "not-saved") return { favorite: false };
+  return {};
 }
 
-export function statusSelection(filters) {
-  return filters.favorite === true ? "saved" : filters.status || "";
+export function savedSelection(filters) {
+  return filters.favorite === true ? "saved" : filters.favorite === false ? "not-saved" : "";
 }
 
-export function matchesStatus(record, selection) {
-  return selection === "saved" ? record.favorite === true : !selection || record.status === selection;
+export function matchesSaved(record, selection) {
+  return selection === "saved" ? record.favorite === true : selection === "not-saved" ? record.favorite !== true : true;
 }
 
 export function languageSelection(counts, current = "") {

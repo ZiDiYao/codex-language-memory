@@ -40,7 +40,7 @@
               </div>
               <div class="dialog-body">
               <section class="profile-account profile-section" aria-labelledby="local-profile-account-title">
-                <h3 id="local-profile-account-title" data-i18n="profileAccount">Account</h3>
+                <h3 id="local-profile-account-title" class="sr-only" data-i18n="profileAccount">Account</h3>
                 <div class="profile-account-row">
                   <div class="profile-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="8" r="3.2"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></div>
                   <div class="profile-account-summary">
@@ -72,7 +72,7 @@
                     <div class="profile-heatmap" data-activity-grid role="group" aria-labelledby="local-profile-activity-title" aria-describedby="local-profile-activity-detail"></div>
                   </div>
                   <div class="activity-footer">
-                    <p id="local-profile-activity-detail" class="activity-detail" data-activity-detail role="status" aria-live="polite" data-i18n="activitySelectDay">Point to a day or use the arrow keys for details.</p>
+                    <p id="local-profile-activity-detail" class="activity-detail" data-activity-detail role="status" aria-live="polite" data-i18n="activitySelectDay">Compared with learning days in the previous 30 days.</p>
                     <div class="activity-legend" data-activity-legend role="img"><span data-i18n="activityLess">Less</span><i data-level="0" aria-hidden="true"></i><i data-level="1" aria-hidden="true"></i><i data-level="2" aria-hidden="true"></i><i data-level="3" aria-hidden="true"></i><i data-level="4" aria-hidden="true"></i><span data-i18n="activityMore">More</span></div>
                   </div>
                 </div>
@@ -135,7 +135,7 @@
           <div class="history-selectors">
             <div id="language" class="history-language"></div>
             <div id="scene" class="history-scene"></div>
-            <div id="status" class="history-status" hidden></div>
+            <div id="saved" class="history-saved" hidden></div>
             <button id="filters-open" class="history-more-filters" type="button" aria-haspopup="dialog" aria-controls="filters-dialog">
               <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
               <span data-i18n="filterButton">Filters</span>
@@ -182,7 +182,7 @@
             <p class="help" data-i18n="filterViewsHelp"></p>
           </section>
           <section class="filter-section">
-            <h3 data-i18n="filterSaveCount">Times saved</h3>
+            <h3 data-i18n="filterSaveCount">Times recorded</h3>
             <div id="filter-countMode"></div>
             <p class="help" data-i18n="filterCountHelp"></p>
             <div class="filter-count-status sr-only"><small id="filter-counts-state" class="help" role="status"></small><button id="filter-counts-retry" type="button" class="subtle" data-i18n="retry" hidden>Retry</button></div>
@@ -278,7 +278,7 @@
         <div id="export-history" class="export-history" role="status"><span id="export-history-title"></span><small id="export-history-detail"></small></div>
         <div class="export-grid">
           <div><span class="field-label" data-i18n="notebook"></span><div id="export-language"></div></div>
-          <div><span class="field-label" data-i18n="status"></span><div id="export-status"></div></div>
+          <div><span class="field-label" data-i18n="savedFilterLabel"></span><div id="export-saved"></div></div>
         </div>
         <span class="field-label" data-i18n="scene"></span>
         <div id="export-scene"></div>
@@ -304,6 +304,16 @@
       <p class="help" data-i18n="notionHelp"></p>
       </section>
       <div class="export-feedback help" role="status"></div>
+      </div>
+    </dialog>
+    <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-help">
+      <div class="dialog-heading"><h2 id="delete-title" data-i18n="deleteEntry"></h2></div>
+      <div class="dialog-body">
+        <p id="delete-help" class="help" data-i18n="deleteEntryHelp"></p>
+        <div class="dialog-actions">
+          <button id="delete-cancel" type="button" data-i18n="cancel"></button>
+          <button id="delete-confirm" type="button" class="delete-confirm" data-i18n="deleteConfirm"></button>
+        </div>
       </div>
     </dialog>
     <div id="notice" role="status" hidden></div>

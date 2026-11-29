@@ -6,6 +6,7 @@ import { validatePoint, validatePatch, validateReview, settingsWithDefaults,
 import { ALGORITHM, advance, memorySnapshot, recallRating } from './learning.js';
 import { importDesktopSnapshot } from './desktop-import.js';
 import { readActivity, recordActivityEvents } from './activity.js';
+import { deletedCaptureResults, scrubImportArchive } from './point-deletion.js';
 
 const json = (value) => JSON.stringify(value);
 const now = () => timestamp(new Date());
@@ -523,8 +524,26 @@ export class Repository {
   async delete(id) {
     idValue(id);
     return this.transaction(true, async (client) => {
+      const receipts = (await client.query(`SELECT request_id,results FROM lm_save_requests WHERE tenant_id=$1
+        AND results @> $2::jsonb`, [this.tenantId, json([{ id }])])).rows;
+      for (const receipt of receipts) await client.query('UPDATE lm_save_requests SET results=$3::jsonb WHERE tenant_id=$1 AND request_id=$2',
+        [this.tenantId, receipt.request_id, json(deletedCaptureResults(receipt.results, new Set([id])))]);
+      await client.query(`UPDATE lm_review_requests SET result='{"status":"deleted","deleted":true}'::jsonb
+        WHERE tenant_id=$1 AND result->>'record_id'=$2`, [this.tenantId, String(id)]);
+      const archives = (await client.query(`SELECT source_id,snapshot,result FROM lm_desktop_imports WHERE tenant_id=$1
+        AND EXISTS(SELECT 1 FROM jsonb_each(result->'point_id_map') mapping WHERE mapping.value=$2::jsonb)`,
+      [this.tenantId, json(id)])).rows;
+      for (const archive of archives) {
+        const cleaned = scrubImportArchive(archive.snapshot, archive.result, id);
+        if (cleaned) await client.query('UPDATE lm_desktop_imports SET snapshot=$3::jsonb,result=$4::jsonb WHERE tenant_id=$1 AND source_id=$2',
+          [this.tenantId, archive.source_id, json(cleaned.snapshot), json(cleaned.result)]);
+      }
       const result = await client.query('DELETE FROM lm_points WHERE tenant_id=$1 AND id=$2', [this.tenantId, id]);
-      if (result.rowCount) await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [this.tenantId]);
+      if (result.rowCount) {
+        await client.query(`DELETE FROM lm_scenes s WHERE s.tenant_id=$1 AND NOT EXISTS
+          (SELECT 1 FROM lm_point_scenes ps WHERE ps.tenant_id=s.tenant_id AND ps.scene_key=s.key)`, [this.tenantId]);
+        await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [this.tenantId]);
+      }
       return { status: result.rowCount ? 'deleted' : 'not_found', id };
     });
   }

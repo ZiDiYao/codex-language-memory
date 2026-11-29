@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import BigInteger, and_, case, cast, delete as sql_delete, exists, func, or_, select
+from sqlalchemy import BigInteger, MetaData, Table, and_, case, cast, delete as sql_delete, exists, func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -24,6 +24,7 @@ from scenes import infer_scenes, unique_scenes
 from store import (AdvancedFilters, CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch, SaveCountScope,
                    RequestId, Review, SettingsPatch, encode, normalized, record)
 from word_records import merge_sense
+from point_deletion import deleted_capture_results, deleted_review_result, scrub_import_archive
 
 
 def instant():
@@ -439,9 +440,28 @@ class Repository:
     def delete(self, record_id):
         with self._transaction(write=True) as (session, tenant):
             point = self._point(session, record_id)
+            for receipt in session.scalars(select(SaveRequest).where(SaveRequest.tenant_id == self.tenant_id)):
+                cleaned = deleted_capture_results(receipt.results, {record_id})
+                if cleaned != receipt.results:
+                    receipt.results = cleaned
+            for receipt in session.scalars(select(ReviewRequest).where(ReviewRequest.tenant_id == self.tenant_id)):
+                if receipt.result.get("record_id") == record_id:
+                    receipt.result = deleted_review_result()
+            # Retained Python CRUD can operate against Node's additive import archive.
+            connection = session.connection()
+            if inspect(connection).has_table("lm_desktop_imports"):
+                archives = Table("lm_desktop_imports", MetaData(), autoload_with=connection)
+                for archive in session.execute(select(archives).where(archives.c.tenant_id == self.tenant_id)).mappings():
+                    cleaned = scrub_import_archive(archive["snapshot"], archive["result"], record_id)
+                    if cleaned:
+                        session.execute(archives.update().where(archives.c.tenant_id == self.tenant_id,
+                                        archives.c.source_id == archive["source_id"]).values(snapshot=cleaned[0], result=cleaned[1]))
             if point is None:
                 return {"status": "not_found", "id": record_id}
             session.delete(point)
+            session.flush()
+            session.execute(sql_delete(Scene).where(Scene.tenant_id == self.tenant_id,
+                ~exists(select(1).where(PointScene.tenant_id == Scene.tenant_id, PointScene.scene_key == Scene.key))))
             tenant.content_version += 1
             return {"status": "deleted", "id": record_id}
 

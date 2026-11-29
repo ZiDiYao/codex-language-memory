@@ -5,10 +5,11 @@ import { enter, enterResults, reveal, conceal, openDialog, closeDialog, disclosu
 import { EntryEditor } from "./entry-editor.js";
 import { savedCount } from "./entry-metadata.js";
 import { RecordFeed } from "./record-feed.js";
-import { languageSelection, enrichmentSummary, statusFilters, statusSelection, matchesStatus } from "./history-model.js";
+import { languageSelection, enrichmentSummary, savedFilters, savedSelection, matchesSaved } from "./history-model.js";
 import { sceneSelection, sceneLabel } from "./scene-model.js";
 import { ExportDialog } from "./export-dialog.js";
 import { AdvancedFilters } from "./advanced-filters.js";
+import { DeleteDialog, renderDeleteAction } from "./delete-dialog.js";
 import { advancedFilters, advancedFilterCount } from "./advanced-filter-model.js";
 import { EntryViews } from "./entry-views.js";
 import { request, saveDownload, capabilities, openExternal, setAccountEpoch } from "./transport.js";
@@ -102,12 +103,11 @@ function renderSpeechAvailability() {
   if (!enabled) pronunciation.stop();
   document.querySelectorAll(".entry-listen").forEach((button) => {
     button.hidden = !enabled;
-    button.closest(".entry-heading").classList.toggle("without-speech", !enabled);
   });
 }
 let selectedLanguage = "";
 let selectedKind = "";
-let selectedStatus = "";
+let selectedSaved = "";
 let selectedAdvanced = {};
 let committedFiltersKey = null;
 let selectedScene = "";
@@ -182,12 +182,12 @@ const scenePicker = new Picker($("#scene"), {
   label: "Scene",
   onChange: (value) => changeFilter("scene", value),
 });
-const statusPicker = new Picker($("#status"), {
-  label: "Learning status",
-  onChange: (value) => changeFilter("status", value),
+const savedPicker = new Picker($("#saved"), {
+  label: "Saved",
+  onChange: (value) => changeFilter("saved", value),
 });
-$("#status").hidden = !statusPicker;
-$(".history-selectors").classList.toggle("has-status-filter", !!statusPicker);
+$("#saved").hidden = !savedPicker;
+$(".history-selectors").classList.toggle("has-saved-filter", !!savedPicker);
 const localePicker = new Picker($("#ui-language"), {
   label: "Interface language",
   value: locale,
@@ -207,6 +207,7 @@ const explanationLanguagePicker = new Picker($("#explanation-language"), {
   onChange: (explanation_language) => saveSettings({ explanation_language: explanation_language || null }),
 });
 const learningInstructions = createLearningInstructionsEditor($("#learning-instructions"), { save: saveSettings, t });
+const deleteDialog = new DeleteDialog($("#delete-dialog"), { t });
 const exportDialog = new ExportDialog($("#export-dialog"), {
   t, api, languageName, download, flushEditors, feedback, errorKey,
   getFilters: filters, getCatalog: () => catalog, getLocale: () => locale,
@@ -272,12 +273,12 @@ function renderScenes() {
   scenePicker.button.title = selectedScene ? sceneLabel(selectedScene, t) : t("allScenes");
   scenePicker.button.disabled = !sceneCatalog.length;
 }
-function renderStatus() {
-  if (!statusPicker) return;
-  statusPicker.setLabel(t("status"));
-  statusPicker.setOptions([["", "allStatuses"], ["new", "new"], ["mastered", "mastered"], ["saved", "savedFilter"]]
+function renderSaved() {
+  if (!savedPicker) return;
+  savedPicker.setLabel(t("savedFilterLabel"));
+  savedPicker.setOptions([["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]
     .map(([value, key]) => ({ value, label: t(key) })));
-  statusPicker.setValue(selectedStatus);
+  savedPicker.setValue(selectedSaved);
 }
 function renderAdvancedFilters() {
   const active = advancedFilterCount(selectedAdvanced) > 0;
@@ -344,38 +345,38 @@ async function changeFilter(name, value) {
   if (switchingFilters) {
     languagePicker.setValue(selectedLanguage);
     scenePicker.setValue(selectedScene);
-    statusPicker?.setValue(selectedStatus);
+    savedPicker?.setValue(selectedSaved);
     return;
   }
-  if (value === ({ language: selectedLanguage, kind: selectedKind, scene: selectedScene, status: selectedStatus })[name]) return;
-  const previous = { language: selectedLanguage, kind: selectedKind, scene: selectedScene, status: selectedStatus };
+  if (value === ({ language: selectedLanguage, kind: selectedKind, scene: selectedScene, saved: selectedSaved })[name]) return;
+  const previous = { language: selectedLanguage, kind: selectedKind, scene: selectedScene, saved: selectedSaved };
   switchingFilters = true;
   try {
     if (!(await flushEditors())) {
       languagePicker.setValue(selectedLanguage);
       scenePicker.setValue(selectedScene);
-      statusPicker?.setValue(selectedStatus);
+      savedPicker?.setValue(selectedSaved);
       return;
     }
     if (name === "language") selectedLanguage = value;
     else if (name === "kind") selectedKind = value;
-    else if (name === "status") selectedStatus = value;
+    else if (name === "saved") selectedSaved = value;
     else selectedScene = value;
     renderCatalog();
     renderKinds();
     renderScenes();
-    renderStatus();
+    renderSaved();
     if (name === "language" || name === "kind") await loadScenes();
     await loadRecords(true, false, { animateFilterChange: !runtime });
   } catch (error) {
     selectedLanguage = previous.language;
     selectedKind = previous.kind;
     selectedScene = previous.scene;
-    selectedStatus = previous.status;
+    selectedSaved = previous.saved;
     renderCatalog();
     renderKinds();
     renderScenes();
-    renderStatus();
+    renderSaved();
     showError(error);
   } finally { switchingFilters = false; }
 }
@@ -399,10 +400,11 @@ async function flushLearningInstructions() {
 if (runtime) {
   runtime.activity = activity;
   runtime.stopPronunciation = () => pronunciation.stop();
-  runtime.invalidateLearningInstructions = () => learningInstructions.invalidate();
+  runtime.invalidateLearningInstructions = () => { deleteDialog.invalidate(); learningInstructions.invalidate(); };
   runtime.saveHistoryPosition = historyLifecycle.save;
   runtime.invalidateHistoryPosition = historyLifecycle.invalidate;
   runtime.beforeAccountChange = async () => {
+    deleteDialog.invalidate();
     if (!(await flushEditors()) || !(await flushLearningInstructions())) return false;
     await historyPosition.flush();
     pronunciation.stop();
@@ -429,9 +431,6 @@ function applyLocale() {
   document.querySelectorAll(".entry-listen").forEach((node) => {
     node.setAttribute("aria-label", `${t("listen")} (${t("pronunciationDisclosure")})`);
   });
-  document.querySelectorAll(".entry-status-group").forEach((node) => {
-    node.setAttribute("aria-label", t("status"));
-  });
   document.querySelectorAll("[data-language]").forEach((node) => {
     node.textContent = languageName(node.dataset.language);
   });
@@ -441,7 +440,7 @@ function applyLocale() {
   renderKinds();
   renderScenes();
   renderLanguagePreferences();
-  renderStatus();
+  renderSaved();
   renderAdvancedFilters();
   filterDialog?.relabel();
   refreshEditorLocales();
@@ -449,6 +448,7 @@ function applyLocale() {
   localProfile?.relabel();
   activity.relabel();
   learningInstructions.relabel();
+  deleteDialog.relabel();
 }
 function refreshEditorLocales() {
   for (const editor of editors.values()) {
@@ -509,7 +509,7 @@ function showError(error) {
   notice(errorKey(error), true);
 }
 function filters() {
-  const result = { include_variants: true, ...statusFilters(selectedStatus), ...selectedAdvanced };
+  const result = { include_variants: true, ...savedFilters(selectedSaved), ...selectedAdvanced };
   for (const [key, value] of Object.entries({
     keyword: $("#search").value.trim(),
     language: selectedLanguage,
@@ -544,10 +544,14 @@ function card(record, expanded = false) {
   const heading = element("div", undefined, "entry-heading");
   const title = element("h3");
   const titleGroup = element("div", undefined, "entry-title");
-  const favoriteButton = element("button", undefined, "icon-button entry-favorite");
+  const actions = element("div", undefined, "entry-actions");
+  const favoriteButton = element("button", undefined, "entry-action entry-favorite");
   favoriteButton.type = "button";
-  favoriteButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg>';
-  titleGroup.append(title, favoriteButton);
+  favoriteButton.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4z"/></svg><span></span>';
+  const deleteButton = element("button", undefined, "entry-action entry-delete");
+  deleteButton.type = "button";
+  deleteButton.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg><span></span>';
+  titleGroup.append(title);
   const listenButton = element("button", undefined, "icon-button entry-listen");
   listenButton.type = "button";
   listenButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15 8c2 2 2 6 0 8M18 5c4 4 4 10 0 14"/></svg>';
@@ -561,16 +565,6 @@ function card(record, expanded = false) {
     event.stopPropagation();
     pronunciation.toggle(record.id);
   });
-  const mastery = element("div", undefined, "entry-status-group");
-  mastery.setAttribute("role", "group");
-  mastery.setAttribute("aria-label", t("status"));
-  const statusButtons = ["new", "mastered"].map((status) => {
-    const button = translated("button", status, {}, "entry-status");
-    button.type = "button";
-    button.dataset.status = status;
-    return button;
-  });
-  mastery.append(...statusButtons);
   const preview = element("p", undefined, "entry-preview");
   const enrichment = element("small", undefined, "entry-enrichment");
   enrichment.setAttribute("role", "status");
@@ -578,8 +572,8 @@ function card(record, expanded = false) {
   const saved = element("small", undefined, "entry-save-count");
   const metadata = element("div", undefined, "entry-summary-meta");
   metadata.append(lastSeen, saved);
-  if (!speechAvailable()) heading.classList.add("without-speech");
-  heading.append(titleGroup, listenButton, mastery, element("span", undefined, "entry-chevron"));
+  actions.append(listenButton, favoriteButton, deleteButton);
+  heading.append(titleGroup, actions, element("span", undefined, "entry-chevron"));
   summary.append(heading, preview, enrichment, metadata);
   function renderSummary(point) {
     const presentation = enrichmentSummary(point);
@@ -592,13 +586,12 @@ function card(record, expanded = false) {
     const favoriteLabel = t(point.favorite === true ? "removeFavorite" : "addFavorite");
     favoriteButton.setAttribute("aria-label", `${favoriteLabel}: ${fullTitle}`);
     favoriteButton.title = favoriteLabel;
+    favoriteButton.querySelector("span").textContent = t(point.favorite === true ? "savedFilter" : "addFavorite");
+    renderDeleteAction(deleteButton, t, fullTitle);
     saved.textContent = savedCount(point, t);
     saved.hidden = !saved.textContent;
     lastSeen.textContent = t("lastSeen", { date: point.last_seen_at });
     lastSeen.dataset.params = JSON.stringify({ date: point.last_seen_at });
-    statusButtons.forEach((button) => {
-      button.setAttribute("aria-pressed", String(button.dataset.status === point.status));
-    });
     preview.textContent = point.note_preview;
     preview.hidden = !point.note_preview;
     enrichment.hidden = !presentation.messageKey;
@@ -615,16 +608,32 @@ function card(record, expanded = false) {
     t, api, languageName, uiLocale: locale, card: details,
     isCurrent: () => !accountPaused && !accountDraftBlocked && editors.get(record.id) === editor,
     onChange: (updated) => { pronunciation.stop(updated.id); displayed.set(updated.id, updated); renderSummary(updated); },
+    onDeleting: (busy) => {
+      for (const button of [favoriteButton, deleteButton, listenButton]) button.disabled = busy;
+      renderDeleteAction(deleteButton, t, title.textContent, busy);
+      if (busy) pronunciation.stop(record.id);
+    },
     onDeleted: async (deleted) => {
+      const source = sourceRevision;
       pronunciation.stop(deleted.id);
+      entryViews.forget(deleted.id);
+      exportDialog.invalidate();
       editors.get(deleted.id)?.dispose();
       editors.delete(deleted.id);
       displayed.delete(deleted.id);
+      const next = details.nextElementSibling ?? details.previousElementSibling;
       details.remove();
-      catalog = await api("languages/list");
-      renderCatalog();
-      await loadRecords(true, true);
+      (next?.querySelector("summary") ?? $("#filters-open")).focus({ preventScroll: true });
       notice("deleted");
+      try {
+        const positionCleared = await historyPosition.forgetRecord(deleted.id);
+        if (source !== sourceRevision || accountPaused) return;
+        if (!positionCleared) notice("deletePositionFailed", true);
+        catalog = await api("languages/list");
+        renderCatalog();
+        await loadScenes(true);
+        await loadRecords(true, true);
+      } catch (error) { showError(error); }
     },
   });
   editor.relabelSummary = () => renderSummary(editor.visibleRecord);
@@ -636,24 +645,20 @@ function card(record, expanded = false) {
     if (!editor.active()) return;
     const selection = ++favoriteSelection;
     void editor.setFavorite(!editor.visibleRecord.favorite).then(async (saved) => {
-      if (selection !== favoriteSelection || !details.isConnected || !editor.active()) return;
+      if (selection !== favoriteSelection || !details.isConnected || !editor.active() || editor.deleting) return;
       if (!saved) notice("favoriteSaveFailed", true);
-      else if (!matchesStatus(editor.record, selectedStatus)) await loadRecords(true, true);
+      else if (!matchesSaved(editor.record, selectedSaved)) await loadRecords(true, true);
     });
   });
-  let statusSelection = 0;
-  statusButtons.forEach((button) => button.addEventListener("click", (event) => {
+  deleteButton.addEventListener("click", async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    const selection = ++statusSelection;
-    void editor.setStatus(button.dataset.status).then(async (saved) => {
-      if (selection !== statusSelection || !details.isConnected || !editor.active()) return;
-      if (!saved) {
-        if (editor.error === "editConflict" || editor.invalidSceneDraft) details.open = true;
-        notice("statusSaveFailed", true);
-      } else if (!matchesStatus(editor.record, selectedStatus)) await loadRecords(true, true);
-    });
-  }));
+    if (!editor.active() || editor.deleting) return;
+    if (!(await deleteDialog.confirm(title.textContent)) || !editor.active()) return;
+    cancelHistoryRestore();
+    const deleted = await editor.delete();
+    if (!deleted && editor.active() && editor.deleteError) notice("deleteFailed", true);
+  });
   editors.set(record.id, editor);
   body.append(editor.node);
   details.append(summary, body);
@@ -692,7 +697,8 @@ function captureHistoryView(reset, preserve) {
   };
 }
 function captureHistoryPosition() {
-  const cards = [...document.querySelectorAll("#records > .history-entry")];
+  const cards = [...document.querySelectorAll("#records > .history-entry")]
+    .filter((node) => !editors.get(Number(node.dataset.id))?.deleting);
   const anchor = cards.find((node) => node.getBoundingClientRect().bottom > 0);
   return {
     anchor_id: anchor ? Number(anchor.dataset.id) : null,
@@ -708,11 +714,11 @@ async function restoreHistoryPosition(plan) {
     selectedLanguage = plan.filters.language ?? "";
     selectedKind = plan.filters.kind ?? "";
     selectedScene = plan.filters.scene ?? "";
-    selectedStatus = statusSelection(plan.filters);
+    selectedSaved = savedSelection(plan.filters);
     selectedAdvanced = advancedFilters(plan.filters);
     $("#search").value = plan.filters.keyword ?? "";
     renderSearchClear();
-    renderCatalog(); renderKinds(); renderStatus(); renderAdvancedFilters();
+    renderCatalog(); renderKinds(); renderSaved(); renderAdvancedFilters();
     await loadScenes();
     if (!plan.isCurrent()) return false;
   }
@@ -1059,7 +1065,7 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
 window.addEventListener("beforeunload", (event) => {
   if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); });
+window.addEventListener("pagehide", () => { deleteDialog.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); });
 window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
 window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
@@ -1071,7 +1077,7 @@ window.addEventListener("keydown", (event) => {
   if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) &&
       !event.target.closest?.("input, textarea, [contenteditable], [role=combobox]")) cancelHistoryRestore();
 });
-document.querySelectorAll("#settings-open, #settings-fields, #ui-language, #language, #scene, #status, #search-clear, #retry-load")
+document.querySelectorAll("#settings-open, #settings-fields, #ui-language, #language, #scene, #saved, #search-clear, #retry-load")
   .forEach((node) => { node.dataset.studyActivity = ""; });
 document.addEventListener("click", (event) => { if (isStudyClick(event)) activity.record("button"); }, { capture: true });
 document.addEventListener("visibilitychange", () => {
@@ -1117,6 +1123,7 @@ if (localAccount) {
     onPause(paused) {
       const next = paused || accountDraftBlocked;
       if (next && !accountPaused) {
+        deleteDialog.invalidate();
         ++sourceRevision;
         ++sceneCatalogVersion;
         ++historyFeed.version;
@@ -1138,6 +1145,7 @@ if (localAccount) {
       }
     },
     async onSourceChange(status, previous) {
+      deleteDialog.invalidate();
       historyPosition.invalidate();
       activity.invalidate();
       entryViews.invalidate();
@@ -1167,14 +1175,14 @@ if (localAccount) {
       versions = undefined;
       catalog = { languages: [], counts: {}, kinds: {}, by_language: {} };
       sceneCatalog = [];
-      selectedLanguage = selectedKind = selectedScene = selectedStatus = "";
+      selectedLanguage = selectedKind = selectedScene = selectedSaved = "";
       selectedAdvanced = {};
       entryViews.invalidate();
       $("#search").value = "";
       renderSearchClear();
       $("#settings-fields").disabled = true;
       localePicker.button.disabled = true;
-      renderCatalog(); renderKinds(); renderScenes(); renderStatus(); renderAdvancedFilters();
+      renderCatalog(); renderKinds(); renderScenes(); renderSaved(); renderAdvancedFilters();
       Object.assign(available, { export: false, speech: true }, status.capabilities);
       $("#export-open").hidden = !available.export;
       if ($("#settings-dialog").open) closeDialog($("#settings-dialog"));

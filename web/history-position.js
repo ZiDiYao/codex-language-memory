@@ -2,6 +2,17 @@ const filterFields = new Set(["keyword", "kind", "scene", "language", "status", 
   "date_field", "start_at", "end_at", "min_encounters", "max_encounters", "viewed"]);
 const integer = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
 const copy = (value) => JSON.parse(JSON.stringify(value));
+function withoutRecord(state, id) {
+  const view = state.view;
+  const expanded = view.expanded_ids.filter((item) => item !== id);
+  if (view.anchor_id !== id && expanded.length === view.expanded_ids.length) return state;
+  return { ...state, view: { ...view, expanded_ids: expanded,
+    ...(view.anchor_id === id ? { anchor_id: null, anchor_top: 0 } : {}) } };
+}
+function withoutRecords(state, identifiers) {
+  for (const id of identifiers) state = withoutRecord(state, id);
+  return state;
+}
 function utcInstant(value) {
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(?:Z|\+00:00)$/.exec(value);
   if (!match || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 19) !== match[1]) return null;
@@ -56,6 +67,8 @@ function bounded(promise, milliseconds, fallback = null) {
 /** Website-only storage. Identity is hashed; notes and authentication are never stored. */
 export function createBrowserHistoryStorage({ apiBaseUrl, issuer, subject, storage, crypto = globalThis.crypto }) {
   const entries = new Map();
+  const forgotten = new Set();
+  let operations = Promise.resolve();
   let lastKey = null, loaded;
   const scope = (async () => {
     try {
@@ -72,28 +85,55 @@ export function createBrowserHistoryStorage({ apiBaseUrl, issuer, subject, stora
       if (!raw || raw.length > 100000) return;
       const data = JSON.parse(raw);
       if (!Array.isArray(data.entries) || data.entries.length > 12) return;
-      for (const state of data.entries) if (validHistoryState(state)) entries.set(state.filter_key, copy(state));
+      for (const state of data.entries) if (validHistoryState(state))
+        entries.set(state.filter_key, withoutRecords(copy(state), forgotten));
       if (entries.has(data.last_key)) lastKey = data.last_key;
     } catch { /* A blocked or unavailable store keeps an isolated in-memory view. */ }
   })();
+  const persist = async (isCurrent) => {
+    try {
+      const key = await scope, target = getStorage();
+      if (!isCurrent() || !key || !target) return false;
+      target.setItem(key, JSON.stringify({ last_key: lastKey, entries: [...entries.values()] }));
+      return true;
+    } catch { return false; /* Keep the memory copy without claiming a durable save. */ }
+  };
   return {
     async read({ filter_key } = {}) {
+      await operations.catch(() => {});
       await hydrate();
-      return copy(entries.get(filter_key ?? lastKey) ?? { filter_key: null, filters: null, view: null });
+      const state = entries.get(filter_key ?? lastKey);
+      return state ? copy(withoutRecords(state, forgotten)) : { filter_key: null, filters: null, view: null };
     },
-    async write(state) {
-      if (!validHistoryState(state)) return null;
-      await hydrate();
-      entries.delete(state.filter_key);
-      entries.set(state.filter_key, copy(state));
-      lastKey = state.filter_key;
-      while (entries.size > 12) entries.delete(entries.keys().next().value);
-      try {
-        const key = await scope, target = getStorage();
-        if (!key || !target) return false;
-        target.setItem(key, JSON.stringify({ last_key: lastKey, entries: [...entries.values()] }));
-      } catch { return false; /* Keep the memory copy without claiming a durable save. */ }
-      return copy(state);
+    write(state, { isCurrent = () => true } = {}) {
+      if (!validHistoryState(state)) return Promise.resolve(null);
+      const snapshot = copy(state);
+      const write = async () => {
+        if (!isCurrent()) return false;
+        await hydrate();
+        if (!isCurrent()) return false;
+        const next = withoutRecords(snapshot, forgotten);
+        entries.delete(next.filter_key);
+        entries.set(next.filter_key, next);
+        lastKey = next.filter_key;
+        while (entries.size > 12) entries.delete(entries.keys().next().value);
+        return await persist(isCurrent) ? copy(next) : false;
+      };
+      operations = operations.then(write, write);
+      return operations;
+    },
+    forgetRecord(id, { isCurrent = () => true } = {}) {
+      if (!integer(id, 1) || !isCurrent()) return Promise.resolve(false);
+      forgotten.add(id);
+      const forget = async () => {
+        if (!isCurrent()) return false;
+        await hydrate();
+        if (!isCurrent()) return false;
+        for (const [key, state] of entries) entries.set(key, withoutRecords(state, forgotten));
+        return persist(isCurrent);
+      };
+      operations = operations.then(forget, forget);
+      return operations;
     },
   };
 }
@@ -109,6 +149,7 @@ export class HistoryPosition {
     this.views = new Map();
     this.writes = Promise.resolve();
     this.writeVersions = new Map();
+    this.forgottenRecords = new Set();
     this.pending = null;
   }
 
@@ -122,7 +163,7 @@ export class HistoryPosition {
     const state = { filter_key: historyFilterKey(filters), filters, view: {
       ...this.capture(), latest_point_id: this.acknowledgedPointId ?? this.latestPointId,
     } };
-    return validHistoryState(state) ? state : null;
+    return validHistoryState(state) ? withoutRecords(state, this.forgottenRecords) : null;
   }
 
   save({ force = false } = {}) {
@@ -141,6 +182,42 @@ export class HistoryPosition {
 
   flush() { return bounded(this.save(), 1000, false); }
 
+  forgetRecord(id) {
+    if (!integer(id, 1)) return Promise.resolve(false);
+    this.cancelRestore();
+    this.forgottenRecords.add(id);
+    const generation = this.generation, storage = this.storage;
+    const isCurrent = () => generation === this.generation && this.canUse();
+    const changed = new Map();
+    for (const [key, state] of this.views) {
+      const next = withoutRecord(state, id);
+      if (next === state) continue;
+      this.views.set(key, next);
+      const version = (this.writeVersions.get(key) ?? 0) + 1;
+      this.writeVersions.set(key, version);
+      changed.set(key, version);
+    }
+    const forget = async () => {
+      if (!isCurrent()) return false;
+      let complete = true;
+      for (const [key, version] of changed) {
+        if (!isCurrent()) return false;
+        // A newer queued save owns this scope and has already been sanitized.
+        if (this.writeVersions.get(key) !== version) continue;
+        try { if (await storage.write(copy(this.views.get(key)), { isCurrent }) === false) complete = false; }
+        catch { complete = false; }
+      }
+      if (!isCurrent()) return false;
+      if (typeof storage.forgetRecord === "function") {
+        try { if (await storage.forgetRecord(id, { isCurrent }) === false) complete = false; }
+        catch { complete = false; }
+      }
+      return isCurrent() && complete;
+    };
+    this.writes = this.writes.then(forget, forget);
+    return this.writes;
+  }
+
   resume({ initial = false, contentVersion } = {}) {
     if (this.pending) return this.pending;
     if (!this.canUse()) return Promise.resolve(false);
@@ -154,7 +231,7 @@ export class HistoryPosition {
       if (!saved) saved = await bounded(this.storage.read(initial ? {} : { filter_key: key }), this.readTimeout);
       if (!isCurrent()) return false;
       if (!validHistoryState(saved)) saved = null;
-      else saved = { ...saved, filters: JSON.parse(saved.filter_key) };
+      else saved = withoutRecords({ ...saved, filters: JSON.parse(saved.filter_key) }, this.forgottenRecords);
       const filters = initial && saved ? saved.filters : currentFilters;
       if (!initial && saved?.filter_key !== key) saved = null;
       const baseline = Math.max(this.acknowledgedPointId ?? 0, saved?.view.latest_point_id ?? 0,
@@ -180,6 +257,7 @@ export class HistoryPosition {
     this.latestPointId = 0;
     this.views.clear();
     this.writeVersions.clear();
+    this.forgottenRecords.clear();
     this.writes = Promise.resolve();
   }
 }

@@ -10,7 +10,7 @@ const read = { readOnlyHint: true, openWorldHint: false };
 const write = { destructiveHint: false, openWorldHint: false };
 
 /** Every transport and tool closure belongs to exactly one verified principal. */
-export function createMcpServer({ repositoryFactory, principal, logger = console }) {
+export function createMcpServer({ repositoryFactory, principal, onDeleted, logger = console }) {
   const server = new McpServer({ name: "language_memory_cloud", version: "0.1.0-beta.1" }, {
     instructions: "Authenticated cloud language memory. Every operation is isolated to the authenticated learner. " +
       "Supported features are captures, notes, scenes, settings and actual reviews. " +
@@ -18,7 +18,11 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
     maxToolInputElements: 20000,
   });
   async function call(method, ...arguments_) {
-    try { return await repositoryFactory(principal)[method](...arguments_); }
+    try {
+      const result = await repositoryFactory(principal)[method](...arguments_);
+      if (method === 'delete' && ['deleted', 'not_found'].includes(result?.status)) onDeleted?.(arguments_[0]);
+      return result;
+    }
     catch (error) {
       if (error instanceof ValidationError || error?.code === "invalid_request") return { status: "failed", error: "invalid_request" };
       logger.error("cloud_repository_failed");
@@ -72,8 +76,8 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
   return server;
 }
 
-export async function handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger }) {
-  const server = createMcpServer({ repositoryFactory, principal, logger });
+export async function handleMcpRequest(request, response, body, { config, repositoryFactory, principal, onDeleted, logger }) {
+  const server = createMcpServer({ repositoryFactory, principal, onDeleted, logger });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined, enableJsonResponse: true,
     enableDnsRebindingProtection: true,

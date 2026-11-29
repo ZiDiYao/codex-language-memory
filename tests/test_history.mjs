@@ -3,21 +3,31 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 const source = await readFile(new URL("../web/history-model.js", import.meta.url), "utf8");
-const { languageSelection, statusFilters, statusSelection, matchesStatus } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+const { languageSelection, savedFilters, savedSelection, matchesSaved } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
 
-test("Saved selects favorites independently of mastery and restores from its query filter", () => {
-  assert.deepEqual(statusFilters("saved"), { favorite: true });
-  assert.deepEqual(statusFilters("new"), { status: "new" });
-  assert.deepEqual(statusFilters("mastered"), { status: "mastered" });
-  assert.deepEqual(statusFilters(""), {});
-  assert.equal(statusSelection({ favorite: true }), "saved");
-  assert.equal(statusSelection({ status: "mastered" }), "mastered");
+test("Saved and Not saved use only the bookmark and restore explicit false correctly", () => {
+  assert.deepEqual(savedFilters("saved"), { favorite: true });
+  assert.deepEqual(savedFilters("not-saved"), { favorite: false });
+  assert.deepEqual(savedFilters(""), {});
+  assert.equal(savedSelection({ favorite: true }), "saved");
+  assert.equal(savedSelection({ favorite: false }), "not-saved");
   for (const status of ["new", "mastered"]) {
-    assert.equal(matchesStatus({ status, favorite: true }, "saved"), true);
-    assert.equal(matchesStatus({ status, favorite: false }, "saved"), false);
+    assert.equal(matchesSaved({ status, favorite: true }, "saved"), true);
+    assert.equal(matchesSaved({ status, favorite: false }, "saved"), false);
+    assert.equal(matchesSaved({ status, favorite: true }, "not-saved"), false);
+    assert.equal(matchesSaved({ status, favorite: false }, "not-saved"), true);
   }
-  assert.equal(matchesStatus({ status: "new", favorite: true }, "new"), true);
-  assert.equal(matchesStatus({ status: "mastered", favorite: true }, "new"), false);
+  assert.equal(matchesSaved({ status: "new" }, "not-saved"), true, "legacy records without a bookmark are not saved");
+});
+
+test("retired mastery selections cannot restore an invisible learning-status filter", () => {
+  for (const status of ["new", "mastered"]) {
+    assert.deepEqual(savedFilters(status), {});
+    assert.equal(savedSelection({ status }), "");
+    assert.equal(matchesSaved({ status: "new", favorite: false }, status), true);
+    assert.equal(savedSelection({ status, favorite: true }), "saved");
+    assert.equal(savedSelection({ status, favorite: false }), "not-saved");
+  }
 });
 
 test("only observed languages appear, and the history always selects one language", () => {

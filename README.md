@@ -32,6 +32,15 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 77 simplifies entries to a right-side bookmark and Delete action, with
+Saved / Not saved filters. Deletion removes the entry’s live learning data,
+related activity and cached speech, and scrubs retained import and retry payloads.
+Previously downloaded exports and separate backups remain independent copies.
+Profile uses a compact layout and a relative learning heatmap: each day’s raw
+word/phrase encounters are compared with the average on learning days in the
+preceding 30 calendar days. Idle days do not dilute that baseline; the first
+learning day uses a middle shade. Future dates use faint outlines.
+
 Beta 46 adds a short capture context (`get_settings(for_capture=true)`) that returns
 preferences and scene names in one tool call. The desktop reuses validated OAuth
 metadata for up to five minutes within an account epoch and uses the existing
@@ -48,10 +57,9 @@ Beta 45 gives the packaged learning Skill the display name **Sayrove** and align
 assistant-facing brand guidance, connection messages and onboarding copy with it.
 Legacy integration IDs, account credentials and storage paths remain compatible.
 
-Beta 44 adds a desktop learning-status filter: All statuses, To Learn and Mastered.
-It combines with language, type, scene and search, and is sent with every page request.
-Changing a card's status refreshes the current filtered list after the save succeeds.
-This desktop-only release leaves the hosted website unchanged.
+The library filters by Saved: all entries, bookmarked entries or entries not yet
+bookmarked. This replaces the former To Learn / Mastered controls in the page.
+Bookmarks are independent of encounter counts and review metadata.
 
 Beta 43 brings the export calendar into view when expanded, scrolling only inside
 its dialog and respecting reduced-motion preferences. This updates the retained
@@ -170,10 +178,10 @@ Ask Codex to open the learning page. `open_memory_page` returns a local URL that
 - Select a language and an optional **Scene** to see its recent learning history. Use **All**, **Word**, **Expression**, or **Grammar** to narrow the same view. **All** also includes correction records. Scenes overlap: a single record can belong to several, and each can mix words and expressions. The page stays a single compact list.
 - Codex classifies new learning points from their meaning and context, reusing existing scene names or adding suitable new ones. For example, rinse and washing-related rub belong to **Cleaning & hygiene**, turn on/off a device to **Device controls**, and sneeze/cough/fart to **Body reactions**. These are examples rather than a fixed taxonomy. Conservative local defaults also cover a few common cases for older clients and legacy data. The page does not run a background AI service. Ask Codex to organize older notes semantically, or edit their scenes directly in an expanded record; these edits do not add encounters or change review progress.
 - Expand a record into one freely editable note. Its initial text contains the captured title, meaning, explanation, context and examples. Change, add, reorder or remove any text; there are no required sections. The first nonempty line becomes the card title. Edits auto-save quietly after a short pause or on leaving the note. There is no permanent save notice. Failed saves show inline recovery controls; concurrent changes preserve the draft and show a conflict message. Editing does not add encounters or reviews.
-- Choose **To Learn** or **Mastered** in the two-option control in a card header. The current state is highlighted; choosing a state does not open or close the note. The user decides whether they know it; no score or quiz is required. The page has no Delete button; deletion remains available through Codex when requested.
+- Use the bookmark **Save / Saved** action on the right of a card. **Saved** filters all entries, saved entries or not-saved entries without changing review metadata. **Delete** asks for confirmation, then removes the entry and its related live notes, encounters, views, review data, retained payloads and audio cache. Cancelling keeps the entry. Already downloaded files and independent backups are separate copies.
 - Open **Settings** in the top-right corner to change recording, captured types, or interface language. English is the initial interface language. Settings save immediately.
 - Scroll to load more records automatically. The visible page checks for database changes every three seconds and when focused. Active edits are preserved. There are no page numbers or Refresh button.
-- **Export** starts with filters: language, one or more types, search, mastery, and dates. Choose all time, the last 7/30/90 calendar days, or a custom inclusive local date range, based on date added or last encountered. Then choose full notes, terms only, or selected captured sections, with optional learning metadata. Continue to the matching record count and file formats; Back preserves your choices. All matching records are included, even if not loaded on screen.
+- **Export** starts with language, scene, type, Saved and date filters. Confirm an inclusive date range in the floating calendar, then choose the file format. Saved and Not saved retain their distinct scopes. All matching records are included, even if not loaded on screen; Back preserves the choices.
 
 The current note is returned to Codex and used by full-note exports in every format, including JSON. Terms-only export uses the current note title. Selected-section export explicitly uses the structured fields captured by Codex (original title, meaning, explanation, examples and optional translations/context/correction); it does not parse later freeform note edits. This source distinction is shown in the dialog. Excluded fields are removed before rendering every format, including JSON and both Notion views. User edits, including empty notes, survive repeated encounters. Existing records are converted to note text on read without discarding their original data. Older Betas cannot display custom notes, but preserve them for a subsequent upgrade.
 
@@ -191,7 +199,7 @@ The server binds only to loopback and uses a random URL token. The page shares t
 
 ## Export
 
-The export dialog selects groups by language, learning status, type and date added. A collapsible calendar selects an inclusive start/end range in two clicks, with month navigation and keyboard controls. Choosing dates keeps the calendar open; Choose format explicitly advances to the file formats. The page always exports complete editable notes, then asks for the file format. It has no keyword search or content selector and does not inherit the history view's search term.
+The export dialog selects groups by language, Saved, scene, type and date added. A floating calendar selects an inclusive start/end range, with month navigation and keyboard controls. Confirm dates commits the range; Choose format advances to the file formats. The page always exports complete editable notes, then asks for the file format. It has no keyword search or content selector and does not inherit the history view's search term.
 
 A compact message shows the last-export cutoff, stored in SQLite for the same filters and marked on the calendar. It also shows the start date, record count and format, so a partial range is not presented as complete earlier coverage. Previews, empty selections and rendering failures do not advance it. Browser history is recorded after writing the download response; Codex file exports are recorded after writing the file. The browser may still cancel saving a delivered response. Earlier Beta exports were not tracked and are not reconstructed. A future end date is capped at the actual export snapshot time.
 

@@ -1062,47 +1062,47 @@ const activityKeys = ["activityRefresh", "activityRetry", "activityLoading", "ac
   "activityScoreHelp", "activitySummary", "activityDayDetail"];
 const activityMessages = {
   en: ["Refresh", "Try again", "Loading activity…", "Updating activity…", "Activity could not be loaded. Try again.",
-    "Activity is unavailable right now.", "No activity in this period yet.", "Point to a day or use the arrow keys for details.", "Less", "More",
-    "Words & phrases 70% · app activity 30%", "Daily score: 70% from word/phrase learning and 30% from app activity. Five learning encounters and ten interactions reach the daily maximum.",
+    "Activity is unavailable right now.", "No activity in this period yet.", "Compared with learning days in the previous 30 days.", "Less", "More",
+    "Relative to your recent learning", "Colors compare each day’s word/phrase encounters with your average on learning days in the previous 30 days. Your first learning day uses a middle shade.",
     "{days} active days · {learning} word/phrase encounters · {interactions} interactions",
-    "{date} · {learning} word/phrase encounters · {interactions} interactions · {score}/100"],
+    "{date} · {learning} word/phrase encounters · {interactions} interactions"],
   zh: ["刷新", "重试", "正在读取学习活动…", "正在更新学习活动…", "暂时无法读取学习活动，请重试。",
-    "学习活动暂时不可用。", "这段时间还没有学习活动。", "悬停日期或使用方向键查看详情。", "少", "多",
-    "词句学习 70% · 应用互动 30%", "每日分数由词句学习贡献 70%、应用互动贡献 30%。每天 5 次词句学习和 10 次互动可达到满分。",
+    "学习活动暂时不可用。", "这段时间还没有学习活动。", "颜色与你此前 30 天中有学习的日均量相比。", "少", "多",
+    "相对于你近期的学习量", "颜色按每天的词句学习次数，与此前 30 天中有学习记录的日均量比较。首次学习使用中间色阶。",
     "{days} 天有活动 · {learning} 次词句学习 · {interactions} 次互动",
-    "{date} · {learning} 次词句学习 · {interactions} 次互动 · {score}/100 分"],
+    "{date} · {learning} 次词句学习 · {interactions} 次互动"],
   ja: ["更新", "再試行", "学習履歴を読み込み中…", "学習履歴を更新中…", "学習履歴を読み込めませんでした。もう一度お試しください。",
-    "学習履歴は現在利用できません。", "この期間の学習履歴はまだありません。", "日付にポインターを合わせるか、矢印キーで詳細を確認できます。", "少", "多",
-    "単語・表現 70% · アプリ操作 30%", "1日のスコアは単語・表現の学習が70%、アプリ操作が30%です。学習5回と操作10回で上限に達します。",
+    "学習履歴は現在利用できません。", "この期間の学習履歴はまだありません。", "色は直前30日間の学習日の平均と比較しています。", "少", "多",
+    "最近の学習量との比較", "各日の単語・表現の学習回数を、直前30日間の学習日の平均と比較して色分けします。最初の学習日は中間の色になります。",
     "活動日数 {days}日 · 単語・表現の学習 {learning}回 · 操作 {interactions}回",
-    "{date} · 単語・表現の学習 {learning}回 · 操作 {interactions}回 · {score}/100点"],
+    "{date} · 単語・表現の学習 {learning}回 · 操作 {interactions}回"],
   ko: ["새로고침", "다시 시도", "학습 활동을 불러오는 중…", "학습 활동을 업데이트하는 중…", "학습 활동을 불러올 수 없습니다. 다시 시도하세요.",
-    "지금은 학습 활동을 이용할 수 없습니다.", "이 기간에는 아직 학습 활동이 없습니다.", "날짜에 마우스를 올리거나 방향키로 세부 정보를 확인하세요.", "적음", "많음",
-    "단어·표현 학습 70% · 앱 활동 30%", "일일 점수는 단어·표현 학습 70%, 앱 활동 30%로 구성됩니다. 학습 5회와 상호작용 10회로 만점에 도달합니다.",
+    "지금은 학습 활동을 이용할 수 없습니다.", "이 기간에는 아직 학습 활동이 없습니다.", "색은 이전 30일 중 학습한 날의 평균과 비교합니다.", "적음", "많음",
+    "최근 학습량과 비교", "매일의 단어·표현 학습 횟수를 이전 30일 중 학습한 날의 평균과 비교해 색으로 표시합니다. 첫 학습일은 중간 색을 사용합니다.",
     "활동 {days}일 · 단어·표현 학습 {learning}회 · 상호작용 {interactions}회",
-    "{date} · 단어·표현 학습 {learning}회 · 상호작용 {interactions}회 · {score}/100점"],
+    "{date} · 단어·표현 학습 {learning}회 · 상호작용 {interactions}회"],
   fr: ["Actualiser", "Réessayer", "Chargement de l’activité…", "Actualisation de l’activité…", "Impossible de charger l’activité. Réessayez.",
-    "L’activité est momentanément indisponible.", "Aucune activité pour cette période.", "Survolez un jour ou utilisez les flèches pour voir les détails.", "Moins", "Plus",
-    "Mots et expressions 70 % · activité 30 %", "Le score quotidien provient à 70 % de l’apprentissage de mots et expressions et à 30 % des actions dans l’application. Cinq rencontres d’apprentissage et dix interactions donnent le maximum.",
+    "L’activité est momentanément indisponible.", "Aucune activité pour cette période.", "Couleurs comparées aux jours d’apprentissage des 30 jours précédents.", "Moins", "Plus",
+    "Par rapport à votre apprentissage récent", "Les couleurs comparent les rencontres de mots et expressions à votre moyenne des jours d’apprentissage au cours des 30 jours précédents. Le premier jour utilise une teinte intermédiaire.",
     "{days} jours actifs · {learning} rencontres d’apprentissage · {interactions} interactions",
-    "{date} · {learning} rencontres d’apprentissage · {interactions} interactions · {score}/100"],
+    "{date} · {learning} rencontres d’apprentissage · {interactions} interactions"],
   es: ["Actualizar", "Reintentar", "Cargando actividad…", "Actualizando actividad…", "No se pudo cargar la actividad. Inténtalo de nuevo.",
-    "La actividad no está disponible ahora mismo.", "Todavía no hay actividad en este período.", "Pasa el cursor sobre un día o usa las flechas para ver los detalles.", "Menos", "Más",
-    "Palabras y expresiones 70 % · actividad 30 %", "La puntuación diaria procede en un 70 % del aprendizaje de palabras y expresiones y en un 30 % de la actividad en la aplicación. Cinco encuentros de aprendizaje y diez interacciones alcanzan el máximo.",
+    "La actividad no está disponible ahora mismo.", "Todavía no hay actividad en este período.", "Colores comparados con los días de aprendizaje de los 30 días anteriores.", "Menos", "Más",
+    "En relación con tu aprendizaje reciente", "Los colores comparan los encuentros de palabras y expresiones con tu promedio de los días de aprendizaje de los 30 días anteriores. El primer día usa un tono intermedio.",
     "{days} días activos · {learning} encuentros de aprendizaje · {interactions} interacciones",
-    "{date} · {learning} encuentros de aprendizaje · {interactions} interacciones · {score}/100"],
+    "{date} · {learning} encuentros de aprendizaje · {interactions} interacciones"],
 };
 for (const [locale, values] of Object.entries(activityMessages))
   Object.assign(messages[locale], Object.fromEntries(activityKeys.map((key, index) => [key, values[index]])));
 
 const activityYearKeys = ["activityYear", "activityFutureDay", "activityLegendLabel", "activityPartialYear", "activityYearUnavailable"];
 const activityYearMessages = {
-  en: ["Year", "{date} · Future date", "Activity intensity from dark to bright silver. Dashed cells are future dates.", "Only the available recent period is shown.", "This server does not support the selected year yet."],
-  zh: ["年份", "{date} · 未来日期", "银灰从暗到亮表示活动增加，虚线格是未来日期。", "目前仅显示已有的近期数据。", "当前服务暂不支持查询所选年份。"],
-  ja: ["年", "{date} · 未来の日付", "暗い銀色から明るい銀色ほど活動が多く、破線は未来の日付です。", "現在取得できる直近の期間だけを表示しています。", "このサーバーは選択した年にまだ対応していません。"],
-  ko: ["연도", "{date} · 미래 날짜", "밝은 은색일수록 활동이 많고 점선 칸은 미래 날짜입니다.", "현재 확인할 수 있는 최근 기간만 표시합니다.", "현재 서버는 선택한 연도 조회를 지원하지 않습니다."],
-  fr: ["Année", "{date} · Date future", "Du gris argenté sombre au clair selon l’activité. Les cases en pointillés sont des dates futures.", "Seule la période récente disponible est affichée.", "Ce serveur ne prend pas encore en charge l’année sélectionnée."],
-  es: ["Año", "{date} · Fecha futura", "Del gris plata oscuro al claro según la actividad. Los cuadros discontinuos son fechas futuras.", "Solo se muestra el período reciente disponible.", "Este servidor aún no admite el año seleccionado."],
+  en: ["Year", "{date} · Future date", "Stronger green means more learning relative to your recent learning days. Faint outlines are future dates.", "Only the available recent period is shown.", "This server does not support the selected year yet."],
+  zh: ["年份", "{date} · 未来日期", "绿色越明显，表示相对近期日均学习量越多；浅轮廓为未来日期。", "目前仅显示已有的近期数据。", "当前服务暂不支持查询所选年份。"],
+  ja: ["年", "{date} · 未来の日付", "緑が強いほど最近の学習日の平均より学習量が多く、薄い枠は未来の日付です。", "現在取得できる直近の期間だけを表示しています。", "このサーバーは選択した年にまだ対応していません。"],
+  ko: ["연도", "{date} · 미래 날짜", "녹색이 선명할수록 최근 학습일 평균보다 학습량이 많으며, 옅은 테두리는 미래 날짜입니다.", "현재 확인할 수 있는 최근 기간만 표시합니다.", "현재 서버는 선택한 연도 조회를 지원하지 않습니다."],
+  fr: ["Année", "{date} · Date future", "Un vert plus marqué indique davantage d’apprentissage par rapport à vos jours récents. Les contours pâles indiquent les dates futures.", "Seule la période récente disponible est affichée.", "Ce serveur ne prend pas encore en charge l’année sélectionnée."],
+  es: ["Año", "{date} · Fecha futura", "Un verde más intenso indica más aprendizaje respecto a tus días recientes. Los bordes tenues son fechas futuras.", "Solo se muestra el período reciente disponible.", "Este servidor aún no admite el año seleccionado."],
 };
 for (const [locale, values] of Object.entries(activityYearMessages))
   Object.assign(messages[locale], Object.fromEntries(activityYearKeys.map((key, index) => [key, values[index]])));
@@ -1182,26 +1182,72 @@ const statusSaveMessages = {
 for (const [locale, value] of Object.entries(statusSaveMessages)) messages[locale].statusSaveFailed = value;
 
 const favoriteMessages = {
-  en: { addFavorite: "Add to favorites", removeFavorite: "Remove from favorites", savedOnce: "Saved {count} time", savedTimes: "Saved {count} times", favoriteSaveFailed: "Could not save the favorite. The last saved selection is shown; please try again." },
-  zh: { addFavorite: "收藏", removeFavorite: "取消收藏", savedOnce: "保存过 {count} 次", savedTimes: "保存过 {count} 次", favoriteSaveFailed: "收藏暂未确认保存，已显示上次保存的选择，请重试。" },
-  ja: { addFavorite: "お気に入りに追加", removeFavorite: "お気に入りから削除", savedOnce: "{count}回保存", savedTimes: "{count}回保存", favoriteSaveFailed: "お気に入りの保存を確認できませんでした。最後に保存した状態を表示しています。もう一度お試しください。" },
-  ko: { addFavorite: "즐겨찾기 추가", removeFavorite: "즐겨찾기 해제", savedOnce: "{count}회 저장", savedTimes: "{count}회 저장", favoriteSaveFailed: "즐겨찾기 저장을 확인하지 못했습니다. 마지막으로 저장된 상태가 표시됩니다. 다시 시도해 주세요." },
+  en: { addFavorite: "Save", removeFavorite: "Unsave", savedOnce: "Recorded {count} time", savedTimes: "Recorded {count} times", favoriteSaveFailed: "Could not update Saved. The last confirmed choice is shown; please try again." },
+  zh: { addFavorite: "收藏", removeFavorite: "取消收藏", savedOnce: "记录过 {count} 次", savedTimes: "记录过 {count} 次", favoriteSaveFailed: "收藏暂未确认保存，已显示上次保存的选择，请重试。" },
+  ja: { addFavorite: "お気に入りに追加", removeFavorite: "お気に入りから削除", savedOnce: "{count}回記録", savedTimes: "{count}回記録", favoriteSaveFailed: "お気に入りの保存を確認できませんでした。最後に保存した状態を表示しています。もう一度お試しください。" },
+  ko: { addFavorite: "즐겨찾기 추가", removeFavorite: "즐겨찾기 해제", savedOnce: "{count}회 기록", savedTimes: "{count}회 기록", favoriteSaveFailed: "즐겨찾기 저장을 확인하지 못했습니다. 마지막으로 저장된 상태가 표시됩니다. 다시 시도해 주세요." },
   fr: { addFavorite: "Ajouter aux favoris", removeFavorite: "Retirer des favoris", savedOnce: "Enregistré {count} fois", savedTimes: "Enregistré {count} fois", favoriteSaveFailed: "L’enregistrement du favori n’a pas pu être confirmé. Le dernier choix enregistré est affiché. Réessayez." },
-  es: { addFavorite: "Añadir a favoritos", removeFavorite: "Quitar de favoritos", savedOnce: "Guardado {count} vez", savedTimes: "Guardado {count} veces", favoriteSaveFailed: "No se pudo confirmar el favorito. Se muestra la última selección guardada. Inténtalo de nuevo." },
+  es: { addFavorite: "Añadir a favoritos", removeFavorite: "Quitar de favoritos", savedOnce: "Registrado {count} vez", savedTimes: "Registrado {count} veces", favoriteSaveFailed: "No se pudo confirmar el favorito. Se muestra la última selección guardada. Inténtalo de nuevo." },
 };
 for (const [locale, values] of Object.entries(favoriteMessages)) Object.assign(messages[locale], values);
 
-const savedFilterMessages = { en: "Saved", zh: "已收藏", ja: "お気に入り", ko: "즐겨찾기", fr: "Favoris", es: "Guardados" };
-for (const [locale, value] of Object.entries(savedFilterMessages)) messages[locale].savedFilter = value;
+const savedFilterMessages = {
+  en: {
+    savedFilterLabel: "Saved", allEntries: "All entries", savedFilter: "Saved", notSavedFilter: "Not saved",
+    deleteEntry: "Delete", deleteEntryTitle: "Delete “{title}”?",
+    deleteEntryHelp: "Permanently delete this entry and all its related data from Sayrove. This cannot be undone.",
+    deleteConfirm: "Delete permanently", deleteFailed: "Could not delete the entry. Please try again.", deleting: "Deleting…",
+  },
+  zh: {
+    savedFilterLabel: "收藏", allEntries: "全部词条", savedFilter: "已收藏", notSavedFilter: "未收藏",
+    deleteEntry: "删除", deleteEntryTitle: "删除“{title}”？",
+    deleteEntryHelp: "将从 Sayrove 永久删除此词条及其全部关联数据。此操作无法撤销。",
+    deleteConfirm: "永久删除", deleteFailed: "暂时无法删除词条，请重试。", deleting: "正在删除…",
+  },
+  ja: {
+    savedFilterLabel: "お気に入り", allEntries: "すべての項目", savedFilter: "お気に入り", notSavedFilter: "未登録",
+    deleteEntry: "削除", deleteEntryTitle: "「{title}」を削除しますか？",
+    deleteEntryHelp: "この項目と関連するすべてのデータを Sayrove から完全に削除します。この操作は取り消せません。",
+    deleteConfirm: "完全に削除", deleteFailed: "項目を削除できませんでした。もう一度お試しください。", deleting: "削除中…",
+  },
+  ko: {
+    savedFilterLabel: "즐겨찾기", allEntries: "모든 항목", savedFilter: "즐겨찾기", notSavedFilter: "즐겨찾기 아님",
+    deleteEntry: "삭제", deleteEntryTitle: "“{title}”을(를) 삭제할까요?",
+    deleteEntryHelp: "이 항목과 관련된 모든 데이터를 Sayrove에서 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+    deleteConfirm: "영구 삭제", deleteFailed: "항목을 삭제하지 못했습니다. 다시 시도해 주세요.", deleting: "삭제 중…",
+  },
+  fr: {
+    savedFilterLabel: "Favoris", allEntries: "Toutes les entrées", savedFilter: "Favoris", notSavedFilter: "Hors favoris",
+    deleteEntry: "Supprimer", deleteEntryTitle: "Supprimer « {title} » ?",
+    deleteEntryHelp: "Cette entrée et toutes ses données associées seront définitivement supprimées de Sayrove. Cette action est irréversible.",
+    deleteConfirm: "Supprimer définitivement", deleteFailed: "Impossible de supprimer cette entrée. Réessayez.", deleting: "Suppression…",
+  },
+  es: {
+    savedFilterLabel: "Guardados", allEntries: "Todas las entradas", savedFilter: "Guardados", notSavedFilter: "No guardados",
+    deleteEntry: "Eliminar", deleteEntryTitle: "¿Eliminar «{title}»?",
+    deleteEntryHelp: "Se eliminarán permanentemente esta entrada y todos sus datos relacionados de Sayrove. Esta acción no se puede deshacer.",
+    deleteConfirm: "Eliminar permanentemente", deleteFailed: "No se pudo eliminar la entrada. Inténtalo de nuevo.", deleting: "Eliminando…",
+  },
+};
+for (const [locale, values] of Object.entries(savedFilterMessages)) Object.assign(messages[locale], values);
+const deletePositionMessages = {
+  "en": "Entry deleted. This browser could not update its saved page position.",
+  "zh": "词条已删除，但当前浏览器未能更新保存的页面位置。",
+  "ja": "項目は削除されましたが、このブラウザーで保存したページ位置を更新できませんでした。",
+  "ko": "항목은 삭제되었지만 이 브라우저에 저장된 페이지 위치를 업데이트하지 못했습니다.",
+  "fr": "L’entrée a été supprimée, mais ce navigateur n’a pas pu actualiser la position de page enregistrée.",
+  "es": "La entrada se eliminó, pero este navegador no pudo actualizar la posición de página guardada."
+};
+for (const [locale, value] of Object.entries(deletePositionMessages)) messages[locale].deletePositionFailed = value;
 
 const advancedFilterMessages = {
   en: {
     filterButton: "Filters", filterTitle: "Filters", filterActive: "Filters (active)",
-    filterHelp: "Combine these with your language, scene and status filters.",
+    filterHelp: "Combine these with your language, scene and Saved filters.",
     filterDates: "Date range",
     filterViews: "Viewing history", filterAnyViews: "Any viewing history", filterViewed: "Viewed", filterNotViewed: "Not viewed",
     filterViewsHelp: "Viewed means you expanded the entry. Tracking starts with this update.",
-    filterSaveCount: "Times saved", filterAnyCount: "Any", filterCountHelp: "Numbers show how many entries match your other filters.",
+    filterSaveCount: "Times recorded", filterAnyCount: "Any", filterCountHelp: "Numbers show how many entries match your other filters.",
     filterReset: "Reset", filterCancel: "Cancel", filterApply: "Apply filters", filterApplying: "Applying filters…",
     filterDateInvalid: "Enter a valid date range; the end date must be on or after the start.",
     filterApplyFailed: "Could not apply filters. Your previous results are kept. Please try again.",
@@ -1219,11 +1265,11 @@ const advancedFilterMessages = {
   },
   zh: {
     filterButton: "筛选", filterTitle: "高级筛选", filterActive: "筛选（已启用）",
-    filterHelp: "与已选择的语言、场景和状态同时生效。",
+    filterHelp: "与已选择的语言、场景和收藏筛选同时生效。",
     filterDates: "日期范围",
     filterViews: "查看记录", filterAnyViews: "不限查看记录", filterViewed: "展开查看过", filterNotViewed: "尚未查看",
     filterViewsHelp: "手动展开词条即记为查看过，从本次更新起统计。",
-    filterSaveCount: "保存次数", filterAnyCount: "不限", filterCountHelp: "右侧数字为符合其他筛选条件的词条数。",
+    filterSaveCount: "记录次数", filterAnyCount: "不限", filterCountHelp: "右侧数字为符合其他筛选条件的词条数。",
     filterReset: "重置", filterCancel: "取消", filterApply: "应用筛选", filterApplying: "正在应用筛选…",
     filterDateInvalid: "请输入有效日期，结束日期不能早于开始日期。",
     filterApplyFailed: "筛选暂未生效，已保留之前的结果，请重试。", viewSaveFailed: "查看记录未能保存，再次展开此词条可重试。",
@@ -1240,11 +1286,11 @@ const advancedFilterMessages = {
   },
   ja: {
     filterButton: "絞り込み", filterTitle: "絞り込み", filterActive: "絞り込み（適用中）",
-    filterHelp: "言語・場面・学習状態の条件と組み合わせます。",
+    filterHelp: "言語・場面・お気に入りの条件と組み合わせます。",
     filterDates: "日付の範囲",
     filterViews: "閲覧履歴", filterAnyViews: "すべての閲覧履歴", filterViewed: "閲覧済み", filterNotViewed: "未閲覧",
     filterViewsHelp: "項目を展開すると閲覧済みになります。この更新から記録します。",
-    filterSaveCount: "保存回数", filterAnyCount: "すべて", filterCountHelp: "右側の数字は他の条件に一致する項目数です。",
+    filterSaveCount: "記録回数", filterAnyCount: "すべて", filterCountHelp: "右側の数字は他の条件に一致する項目数です。",
     filterReset: "リセット", filterCancel: "キャンセル", filterApply: "適用", filterApplying: "適用中…",
     filterDateInvalid: "有効な日付の範囲を入力してください。終了日は開始日以降にしてください。",
     filterApplyFailed: "条件を適用できませんでした。前の結果を保持しています。再度お試しください。", viewSaveFailed: "閲覧履歴を保存できませんでした。もう一度項目を展開してください。",
@@ -1261,11 +1307,11 @@ const advancedFilterMessages = {
   },
   ko: {
     filterButton: "필터", filterTitle: "필터", filterActive: "필터 (적용 중)",
-    filterHelp: "선택한 언어, 상황, 학습 상태와 함께 적용됩니다.",
+    filterHelp: "언어, 상황, 즐겨찾기 필터와 함께 적용됩니다.",
     filterDates: "날짜 범위",
     filterViews: "조회 기록", filterAnyViews: "모든 조회 기록", filterViewed: "조회함", filterNotViewed: "조회하지 않음",
     filterViewsHelp: "항목을 펼치면 조회한 것으로 기록됩니다. 이번 업데이트부터 기록합니다.",
-    filterSaveCount: "저장 횟수", filterAnyCount: "전체", filterCountHelp: "오른쪽 숫자는 다른 필터 조건에 맞는 항목 수입니다.",
+    filterSaveCount: "기록 횟수", filterAnyCount: "전체", filterCountHelp: "오른쪽 숫자는 다른 필터 조건에 맞는 항목 수입니다.",
     filterReset: "초기화", filterCancel: "취소", filterApply: "필터 적용", filterApplying: "필터 적용 중…",
     filterDateInvalid: "올바른 날짜 범위를 입력하세요. 종료일은 시작일 이후여야 합니다.",
     filterApplyFailed: "필터를 적용하지 못했습니다. 이전 결과를 유지합니다. 다시 시도하세요.", viewSaveFailed: "조회 기록을 저장하지 못했습니다. 항목을 다시 펼쳐 주세요.",
@@ -1282,7 +1328,7 @@ const advancedFilterMessages = {
   },
   fr: {
     filterButton: "Filtres", filterTitle: "Filtres", filterActive: "Filtres (actifs)",
-    filterHelp: "Se combinent avec la langue, la situation et le statut sélectionnés.",
+    filterHelp: "Se combinent avec la langue, la situation et les favoris sélectionnés.",
     filterDates: "Période",
     filterViews: "Historique de consultation", filterAnyViews: "Toutes les consultations", filterViewed: "Consultés", filterNotViewed: "Non consultés",
     filterViewsHelp: "Développer une entrée la marque comme consultée. Le suivi commence avec cette mise à jour.",
@@ -1303,11 +1349,11 @@ const advancedFilterMessages = {
   },
   es: {
     filterButton: "Filtros", filterTitle: "Filtros", filterActive: "Filtros (activos)",
-    filterHelp: "Se combinan con el idioma, la situación y el estado seleccionados.",
+    filterHelp: "Se combinan con el idioma, la situación y los guardados seleccionados.",
     filterDates: "Intervalo de fechas",
     filterViews: "Historial de consulta", filterAnyViews: "Todas las consultas", filterViewed: "Vistos", filterNotViewed: "Sin ver",
     filterViewsHelp: "Al desplegar una entrada se marca como vista. El seguimiento comienza con esta actualización.",
-    filterSaveCount: "Veces guardado", filterAnyCount: "Cualquiera", filterCountHelp: "Los números indican las entradas que coinciden con los demás filtros.",
+    filterSaveCount: "Veces registrado", filterAnyCount: "Cualquiera", filterCountHelp: "Los números indican las entradas que coinciden con los demás filtros.",
     filterReset: "Restablecer", filterCancel: "Cancelar", filterApply: "Aplicar filtros", filterApplying: "Aplicando filtros…",
     filterDateInvalid: "Introduce un intervalo válido; el final debe ser igual o posterior al inicio.",
     filterApplyFailed: "No se pudieron aplicar los filtros. Se conservan los resultados anteriores. Inténtalo de nuevo.", viewSaveFailed: "No se pudo guardar la consulta. Despliega esta entrada de nuevo.",

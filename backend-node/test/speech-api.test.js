@@ -38,6 +38,7 @@ async function fixture(t, { enabled = true, fetchImpl } = {}) {
   handler = createApp({ config, speech, verifyToken: createTokenVerifier(config, { jwks }),
     repositoryFactory: principal => ({
       async get_point(id) { const record = records.get(principal.subject)?.get(id); return record ? { status: 'found', record: structuredClone(record) } : { status: 'not_found' }; },
+      async delete(id) { return { status: records.get(principal.subject)?.delete(id) ? 'deleted' : 'not_found', id }; },
       async settings() { return { enabled: true }; },
     }), logger: { error: code => logs.push(code) } });
   t.after(async () => { speech.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
@@ -73,6 +74,42 @@ test('cloud pronunciation authorizes the record, returns audio bytes, and caches
   f.records.get('alice').delete(1);
   reply = await f.call(); assert.equal(reply.status, 404); assert.equal(f.calls, 3);
   assert.deepEqual(f.logs, []);
+});
+
+test('REST and MCP deletion both evict the deleted point audio without touching another tenant', async t => {
+  for (const mcp of [false, true]) {
+    const f = await fixture(t);
+    f.records.get('bob').set(1, { id: 1, note_title: 'secure', language: 'en' });
+    await (await f.call()).arrayBuffer();
+    await (await f.call(undefined, { subject: 'bob' })).arrayBuffer();
+    const removed = mcp ? await f.call('/mcp', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-03-26' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_point', arguments: { record_id: 1 } } }) })
+      : await f.call('/v1/points/1', { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    assert.equal((await f.call()).status, 404);
+    await (await f.call(undefined, { subject: 'bob' })).arrayBuffer();
+    assert.equal(f.calls, 2);
+    // Reusing an ID in this in-memory transport fixture detects retained audio.
+    f.records.get('alice').set(1, { id: 1, note_title: 'secure', language: 'en' });
+    await (await f.call()).arrayBuffer();
+    assert.equal(f.calls, 3, `audio was retained after ${mcp ? 'MCP' : 'REST'} deletion`);
+  }
+});
+
+test('deleting a point during synthesis prevents a late audio response or cache entry', async t => {
+  let release;
+  const f = await fixture(t, { fetchImpl: async () => {
+    await new Promise(resolve => { release = resolve; });
+    return new Response(wave(), { headers: { 'Content-Type': 'audio/wav' } });
+  } });
+  const pending = f.call();
+  while (!release) await new Promise(setImmediate);
+  assert.equal((await f.call('/v1/points/1', { method: 'DELETE' })).status, 200);
+  const cancelled = await pending;
+  assert.equal(cancelled.status, 503);
+  release();
+  assert.equal((await f.call()).status, 404);
 });
 
 test('speech errors remain authenticated, origin restricted, and cannot accept arbitrary text or URL inputs', async t => {

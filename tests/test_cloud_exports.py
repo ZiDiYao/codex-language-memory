@@ -20,9 +20,9 @@ from exports import ExportError, ExportRequest, build_export
 from test_desktop_account import AudioStream, FakeCallback, MemoryKeyring, MockCloud
 
 
-def record(identifier, *, kind="word", created="2026-11-01T00:00:00+00:00", seen="2026-11-03T00:00:00+00:00"):
+def record(identifier, *, kind="word", created="2026-11-01T00:00:00+00:00", seen="2026-11-03T00:00:00+00:00", favorite=False):
     return {"id": identifier, "kind": kind, "title": "Fixture " + str(identifier), "language": "en",
-            "status": "new", "note_title": "Fixture " + str(identifier), "note_is_custom": False,
+            "status": "new", "favorite": favorite, "note_title": "Fixture " + str(identifier), "note_is_custom": False,
             "note": "# Fixture note", "meaning": "Fixture meaning", "explanation": None, "examples": [],
             "created_at": created, "last_seen_at": seen, "encounter_count": 1, "sense_key": "fixture",
             "last_reviewed_at": None, "last_review_result": None, "scenes": ["Fixture scene"]}
@@ -84,6 +84,27 @@ class CloudSnapshotTests(unittest.TestCase):
             "scene": "Fixture scene", "include_variants": False, "limit": 50})
         self.assertEqual(self.account.calls[2][1]["cursor"], "next-page")
         self.assertTrue(all(call[2] == 7 and 0 < call[3] <= 50 and call[4] <= 16 * 1024 * 1024 for call in self.account.calls))
+
+    def test_saved_filter_reaches_every_page_and_cannot_silently_include_the_other_selection(self):
+        for favorite in (True, False):
+            self.account.calls.clear()
+            self.account.versions = [20, 20]
+            self.account.pages = {None: page([record(3, favorite=True), record(2, favorite=False)], True, "next-page"),
+                                  "next-page": page([record(1, favorite=favorite)])}
+            with self.store.expect_epoch(7, require_cloud=True):
+                records = self.store.export_records(favorite=favorite)
+            self.assertEqual([row["id"] for row in records], [3 if favorite else 2, 1])
+            for path, params, *_ in self.account.calls:
+                if path == "/v1/points":
+                    self.assertIs(params["favorite"], favorite)
+            self.assertIs(cloud_exports.ExportPageQuery(favorite=favorite).model_dump(exclude_none=True)["favorite"], favorite)
+
+    def test_missing_bookmark_metadata_cannot_masquerade_as_not_saved(self):
+        item = record(3)
+        del item["favorite"]
+        self.account.pages = {None: page([item])}
+        with self.store.expect_epoch(7, require_cloud=True), self.assertRaisesRegex(ExportError, "exportChanged"):
+            self.store.export_records(favorite=False)
 
     def test_local_multiple_kind_id_and_half_open_date_filters_preserve_complete_result(self):
         self.account.pages = {None: page([
@@ -148,7 +169,8 @@ class CloudSnapshotTests(unittest.TestCase):
 
     def test_invalid_selection_and_stale_or_missing_epoch_do_not_fetch_records(self):
         for filters in ({"date_field": "updated_at"}, {"kind": "word", "kinds": ["word"]}, {"record_ids": [True]},
-                        {"start_at": "2026-11-03T00:00:00Z", "end_at": "2026-11-01T00:00:00Z"}):
+                        {"start_at": "2026-11-03T00:00:00Z", "end_at": "2026-11-01T00:00:00Z"},
+                        {"favorite": "false"}, {"favorite": 0}):
             with self.assertRaises((ValueError, ValidationError)):
                 self.store.export_records(**filters)
         with self.assertRaises(CloudAccountUnavailable):

@@ -8,7 +8,7 @@ import re
 import time
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, StrictBool
 
 from exports import ExportError, ExportSelection
 from store import Kind, Language, SceneName, Status, StrictModel, Title
@@ -23,6 +23,7 @@ class ExportPageQuery(StrictModel):
     kind: Kind | None = None
     language: Language | None = None
     status: Status | None = None
+    favorite: StrictBool | None = None
     scene: SceneName | None = None
     include_variants: bool = True
     limit: Literal[50] = 50
@@ -96,6 +97,8 @@ def export_records(account, *, expected_epoch, **filters):
     before = version()
     params = {name: getattr(selection, name) for name in
               ("keyword", "kind", "language", "status", "scene", "include_variants")}
+    if selection.favorite is not None:
+        params["favorite"] = selection.favorite
     params["limit"] = 50
     kinds = set(selection.kinds or ([selection.kind] if selection.kind else []))
     identifiers = set(selection.record_ids) if selection.record_ids else None
@@ -122,6 +125,11 @@ def export_records(account, *, expected_epoch, **filters):
                 continue
             if identifiers is not None and row["id"] not in identifiers:
                 continue
+            if selection.favorite is not None:
+                if type(row.get("favorite")) is not bool:
+                    raise ExportError("exportChanged")
+                if row["favorite"] is not selection.favorite:
+                    continue
             value = created if selection.date_field == "created_at" else encountered
             if selection.start_at is not None and value < selection.start_at:
                 continue

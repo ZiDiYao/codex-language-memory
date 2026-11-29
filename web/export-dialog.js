@@ -3,6 +3,7 @@ import { animate, openDialog } from "./motion.js";
 import { DateRange } from "./date-range.js";
 import { localDate, exportRange } from "./export-model.js";
 import { sceneLabel, sceneSelection } from "./scene-model.js";
+import { savedFilters, savedSelection } from "./history-model.js";
 
 /** Keep export choices separate from the history view until a file is requested. */
 export class ExportDialog {
@@ -15,7 +16,7 @@ export class ExportDialog {
     this.generation = 0;
     this.pick = (id) => root.querySelector(`#export-${id}`);
     this.pickers = {};
-    for (const name of ["language", "status", "scene"]) {
+    for (const name of ["language", "saved", "scene"]) {
       this.pickers[name] = new Picker(this.pick(name), {
         label: name, onChange: () => {
           this.generation++;
@@ -43,6 +44,10 @@ export class ExportDialog {
     this.sceneVersion++;
     this.historyVersion = (this.historyVersion || 0) + 1;
     this.prepared = this.preview = this.history = null;
+    for (const name of ["selection-title", "selection-range", "selection-preview"]) {
+      const node = this.pick(name);
+      if (node) node.textContent = "";
+    }
   }
 
   relabel() {
@@ -53,7 +58,7 @@ export class ExportDialog {
     const language = this.pickers.language;
     language.setLabel(this.t("notebook"));
     language.setOptions([{value:"", label:this.t("allLanguages")}, ...this.getCatalog().languages.map(value => ({value,label:this.languageName(value)}))]);
-    options("status", "status", [["", "allStatuses"], ["new", "new"], ["mastered", "mastered"]]);
+    options("saved", "savedFilterLabel", [["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]);
     this.renderScenes();
     this.renderKinds();
     this.dates.render();
@@ -152,7 +157,7 @@ export class ExportDialog {
 
   scope() {
     return {
-      language: this.pickers.language.value || null, status: this.pickers.status.value || null,
+      language: this.pickers.language.value || null, ...savedFilters(this.pickers.saved.value),
       scene: this.pickers.scene.value || null,
       include_variants: true, kinds: this.kinds.size ? [...this.kinds] : null,
       date_field: "created_at", content: "notes", include_metadata: false,
@@ -208,7 +213,7 @@ export class ExportDialog {
     this.pick("filters").reset();
     this.kinds = new Set(current.kind ? [current.kind] : []);
     this.relabel();
-    for (const [name, value] of Object.entries({language:current.language || "", status:"", scene:current.scene || ""}))
+    for (const [name, value] of Object.entries({language:current.language || "", saved:savedSelection(current), scene:current.scene || ""}))
       this.pickers[name].setValue(value);
     this.renderScenes();
     this.preview = null;
