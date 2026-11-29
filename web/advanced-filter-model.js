@@ -29,6 +29,21 @@ export function filterDraft(filters = {}) {
   return result;
 }
 
+export function filterDraftMatches(draft, filters) {
+  const applied = filterDraft(filters);
+  return ["from", "through", "viewed", "countMode"].every((key) => draft[key] === applied[key]);
+}
+
+export function filterSelectionStates(draft, filters) {
+  const applied = filterDraft(filters);
+  const state = (selected, matches) => ({ selected: !!selected, applied: !!selected && matches });
+  return {
+    dates: state(draft.from || draft.through, draft.from === applied.from && draft.through === applied.through),
+    viewed: state(draft.viewed, draft.viewed === applied.viewed),
+    countMode: state(draft.countMode, draft.countMode === applied.countMode),
+  };
+}
+
 export function draftFilters(draft) {
   const result = {};
   if (draft.from || draft.through) {

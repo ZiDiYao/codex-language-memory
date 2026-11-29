@@ -29,6 +29,7 @@ export class ExportDialog {
         this.generation++;
         this.updateNextState();
       },
+      onOpenChange: () => this.updateNextState(),
     });
     this.pick("filters").addEventListener("submit", (event) => { event.preventDefault(); this.next(); });
     this.pick("back").addEventListener("click", () => this.showStep(false));
@@ -95,7 +96,7 @@ export class ExportDialog {
   }
 
   updateNextState() {
-    this.pick("next").disabled = !!this.sceneLoading || Boolean(this.dates.from && !this.dates.through);
+    this.pick("next").disabled = !!this.sceneLoading || !!this.dates?.expanded || Boolean(this.dates.from && !this.dates.through);
   }
 
   loadScenes() {
@@ -235,6 +236,11 @@ export class ExportDialog {
   }
 
   async next() {
+    if (this.dates.expanded) {
+      this.feedback(".export-feedback", "calendarConfirmFirst");
+      this.dates.host.querySelector(".calendar-confirm").focus();
+      return;
+    }
     const generation = ++this.generation;
     this.pick("next").disabled = true;
     this.root.querySelector(".export-feedback").textContent = "";

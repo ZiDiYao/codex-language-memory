@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advancedFilters, advancedFilterCount, filterDraft, draftFilters, saveCountScope, saveCountScopeMatches, validSaveCounts, SaveCountLoader } from "../web/advanced-filter-model.js";
+import { advancedFilters, advancedFilterCount, filterDraft, draftFilters, filterDraftMatches, filterSelectionStates, saveCountScope, saveCountScopeMatches, validSaveCounts, SaveCountLoader } from "../web/advanced-filter-model.js";
 import { EntryViews } from "../web/entry-views.js";
 import { messages } from "../web/i18n.js";
 
@@ -57,6 +57,23 @@ test("retired date-type selections cannot leave a hidden date basis", () => {
   assert.equal(draftFilters(draft).date_field, "last_seen_at");
   assert.equal(saveCountScope(prior, draft).date_field, "last_seen_at");
   assert.deepEqual(advancedFilters({ date_field: "created_at", viewed: false }), { viewed: false });
+});
+
+test("selected conditions are distinct from the conditions applied to the result list", () => {
+  const applied = { start_at: "2026-11-28T05:00:00.000000+00:00", end_at: "2026-11-29T05:00:00.000000+00:00", viewed: false, min_encounters: 2 };
+  const draft = filterDraft(applied);
+  assert.equal(filterDraftMatches(draft, applied), true);
+  assert.deepEqual(filterSelectionStates(draft, applied), {
+    dates: { selected: true, applied: true }, viewed: { selected: true, applied: true }, countMode: { selected: true, applied: true },
+  });
+  draft.from = "2026-11-27"; draft.countMode = "once";
+  assert.equal(filterDraftMatches(draft, applied), false);
+  assert.deepEqual(filterSelectionStates(draft, applied), {
+    dates: { selected: true, applied: false }, viewed: { selected: true, applied: true }, countMode: { selected: true, applied: false },
+  });
+  assert.deepEqual(filterSelectionStates(filterDraft(), applied), {
+    dates: { selected: false, applied: false }, viewed: { selected: false, applied: false }, countMode: { selected: false, applied: false },
+  });
 });
 
 test("option counts follow all other draft filters and ignore the current frequency selection", () => {

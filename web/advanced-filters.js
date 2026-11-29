@@ -1,19 +1,19 @@
 import { Picker } from "./picker.js";
 import { DateRange } from "./date-range.js";
 import { openDialog, closeDialog } from "./motion.js";
-import { filterDraft, draftFilters, saveCountScope, saveCountScopeMatches, SaveCountLoader } from "./advanced-filter-model.js";
+import { filterDraft, draftFilters, filterDraftMatches, filterSelectionStates, saveCountScope, saveCountScopeMatches, SaveCountLoader } from "./advanced-filter-model.js";
 
 /** Draft changes are applied together, and cancel never changes the history scope. */
 export class AdvancedFilters {
-  constructor(root, { t, api, getFilters, getContext, getLocale, apply }) {
-    Object.assign(this, { root, t, getFilters, getContext, apply });
+  constructor(root, { t, api, getFilters, getContext, getLocale, apply, onApplied = () => {}, getSource = () => 0 }) {
+    Object.assign(this, { root, t, getFilters, getContext, apply, onApplied, getSource });
     this.generation = 0;
     this.pick = (name) => root.querySelector(`#filter-${name}`);
     this.pickers = {};
     for (const name of ["viewed", "countMode"]) {
       this.pickers[name] = new Picker(this.pick(name), {
         label: name, showSelectedCount: name === "countMode", onChange: (value) => {
-          this.draft[name] = value; this.feedback();
+          this.draft[name] = value; this.renderSelection(); this.feedback();
           if (name !== "countMode") this.refreshCounts();
         },
       });
@@ -28,7 +28,11 @@ export class AdvancedFilters {
       t, getLocale, onChange: () => {
         this.draft.from = this.dates.from;
         this.draft.through = this.dates.through;
-        this.feedback(); this.refreshCounts();
+        this.renderSelection(); this.feedback(); this.refreshCounts();
+      },
+      onOpenChange: (expanded) => {
+        this.updateApplyState();
+        this.feedback(expanded ? "calendarConfirmFirst" : undefined);
       },
     });
     this.pick("form").addEventListener("submit", (event) => { event.preventDefault(); void this.submit(); });
@@ -60,9 +64,29 @@ export class AdvancedFilters {
       this.dates.setRange({ from: this.draft.from, through: this.draft.through });
     else this.dates.render();
     this.renderCount();
+    this.renderSelection();
   }
 
   relabel() { if (this.draft) this.render(); }
+
+  updateApplyState() {
+    this.pick("apply").disabled = !!this.busy || !!this.dates?.expanded;
+  }
+
+  renderSelection() {
+    if (!this.draft) return;
+    const states = filterSelectionStates(this.draft, this.getFilters());
+    for (const [name, state] of Object.entries(states)) {
+      const control = name === "dates" ? this.dates.trigger : this.pickers[name].button;
+      control.dataset.selected = String(state.selected);
+      const badge = this.pick(`${name}-state`);
+      badge.hidden = !state.selected;
+      badge.dataset.applied = String(state.applied && !this.busy);
+      badge.textContent = this.t(state.applied && !this.busy ? "filterApplied" : "filterSelected");
+      if (state.selected) control.setAttribute("aria-describedby", badge.id);
+      else control.removeAttribute("aria-describedby");
+    }
+  }
 
   renderCount() {
     if (!this.draft) return;
@@ -88,6 +112,7 @@ export class AdvancedFilters {
   }
 
   feedback(key, error = false) {
+    if (!key && !this.busy && this.draft && !filterDraftMatches(this.draft, this.getFilters())) key = "filterPending";
     const node = this.pick("feedback");
     node.textContent = key ? this.t(key) : "";
     node.classList.toggle("error", error);
@@ -95,10 +120,16 @@ export class AdvancedFilters {
 
   async submit() {
     if (this.busy) return;
+    if (this.dates.expanded) {
+      this.feedback("calendarConfirmFirst");
+      this.dates.host.querySelector(".calendar-confirm").focus();
+      return;
+    }
     let filters;
     try { filters = draftFilters(this.draft); }
     catch (error) { this.feedback(error.message, true); return; }
     const generation = this.generation;
+    const source = this.getSource();
     const isCurrent = () => generation === this.generation && this.root.open && !this.root.dataset.closing;
     this.busy = true;
     this.pick("fields").disabled = true;
@@ -107,16 +138,21 @@ export class AdvancedFilters {
     this.pick("form").setAttribute("aria-busy", "true");
     this.feedback("filterApplying");
     try {
-      if (await this.apply(filters, isCurrent) && isCurrent()) await closeDialog(this.root);
+      if (await this.apply(filters, isCurrent) && isCurrent()) {
+        await closeDialog(this.root);
+        if (source === this.getSource() && !this.root.open) this.onApplied(filters);
+      }
       else if (isCurrent()) this.feedback("filterApplyFailed", true);
     } catch { if (isCurrent()) this.feedback("filterApplyFailed", true); }
     finally {
       this.busy = false;
       this.pick("fields").disabled = false;
       Object.values(this.pickers).forEach((picker) => { picker.button.disabled = false; });
-      this.pick("apply").disabled = this.pick("reset").disabled = false;
+      this.pick("reset").disabled = false;
+      this.updateApplyState();
       this.pick("form").removeAttribute("aria-busy");
       this.renderCount();
+      this.renderSelection();
     }
   }
 }

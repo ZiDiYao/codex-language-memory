@@ -213,6 +213,8 @@ const exportDialog = new ExportDialog($("#export-dialog"), {
 });
 const filterDialog = new AdvancedFilters($("#filters-dialog"), {
   t, api, getFilters: () => selectedAdvanced, getContext: filters, getLocale: () => locale, apply: applyAdvancedFilters,
+  getSource: () => sourceRevision,
+  onApplied: (filters) => notice(advancedFilterCount(filters) ? "filterAppliedNotice" : "filterClearedNotice"),
 });
 const entryViews = new EntryViews({
   request: (record_id) => api("points/view", { record_id }),
@@ -292,10 +294,9 @@ async function applyAdvancedFilters(next, isCurrent) {
   try {
     if (!(await flushEditors()) || source !== sourceRevision || !isCurrent()) return false;
     selectedAdvanced = { ...next };
-    renderAdvancedFilters();
     const loaded = await loadRecords(true, false, { animateFilterChange: !runtime,
       requestCurrent: () => source === sourceRevision && isCurrent() });
-    if (loaded) return true;
+    if (loaded) { renderAdvancedFilters(); return true; }
     if (source === sourceRevision) {
       selectedAdvanced = previous;
       Object.assign(historyFeed, previousFeed);

@@ -66,16 +66,19 @@ function fixture() {
     fire(type, event) { for (const listener of events.get(type) ?? []) listener(event); } };
   globalThis.document = document;
   let locale = "en";
-  const create = (id) => {
+  const create = (id, { observeOpen = false } = {}) => {
     const host = new Element(document); host.id = id;
-    let changes = 0;
-    const range = new DateRange(host, { t: (key) => messages[locale][key], getLocale: () => locale, onChange: () => changes++ });
-    return { host, range, changes: () => changes };
+    let changes = 0, range;
+    const commits = [], transitions = [];
+    range = new DateRange(host, { t: (key) => messages[locale][key], getLocale: () => locale,
+      onChange: () => { changes++; commits.push({ from: range.from, through: range.through }); },
+      ...(observeOpen ? { onOpenChange: (open) => transitions.push(open) } : {}) });
+    return { host, range, changes: () => changes, commits, transitions };
   };
   return { document, create, locale: (value) => { locale = value; } };
 }
 
-test("Export and Filters calendars have separate accessible targets and independent selections", () => {
+test("Export and Filters calendars have separate accessible targets and independent confirmed selections", async () => {
   const f = fixture(), exported = f.create("export-range"), filtered = f.create("filter-range");
   assert.notEqual(exported.range.panel.id, filtered.range.panel.id);
   for (const { host, range } of [exported, filtered]) {
@@ -87,10 +90,18 @@ test("Export and Filters calendars have separate accessible targets and independ
   exported.range.setRange({ from: "2026-11-01", through: "2026-11-05" });
   exported.range.marker = "2026-11-05"; exported.range.render();
   filtered.range.setRange({ from: "2026-11-02", through: "2026-11-03" });
+  await filtered.range.open();
   filtered.range.days.querySelector('[data-date="2026-11-04"]').fire("click");
+  assert.equal(filtered.range.confirmButton.disabled, true);
+  filtered.range.days.querySelector('[data-date="2026-11-06"]').fire("click");
   assert.deepEqual([exported.range.from, exported.range.through], ["2026-11-01", "2026-11-05"]);
-  assert.deepEqual([filtered.range.from, filtered.range.through], ["2026-11-04", ""]);
+  assert.deepEqual([filtered.range.from, filtered.range.through], ["2026-11-02", "2026-11-03"], "day clicks do not change the caller's dates");
+  assert.equal(filtered.changes(), 0);
+  filtered.range.confirmButton.fire("click");
+  assert.deepEqual([filtered.range.from, filtered.range.through], ["2026-11-04", "2026-11-06"]);
   assert.equal(exported.changes(), 0); assert.equal(filtered.changes(), 1);
+  assert.deepEqual(filtered.commits, [{ from: "2026-11-04", through: "2026-11-06" }]);
+  assert.equal(filtered.range.expanded, false); assert.equal(f.document.activeElement, filtered.range.trigger);
   assert.equal(exported.host.querySelector(".calendar-legend").hidden, false);
   assert.equal(filtered.host.querySelector(".calendar-legend").hidden, true, "export receipt markers do not leak to Filters");
 });
@@ -102,25 +113,34 @@ test("silent restoration and reset update the displayed range, endpoint and cale
   assert.equal(range.month, "2024-02-29"); assert.equal(range.endpoint, "end");
   assert.equal(range.summary(), `${range.dayLabel("2024-02-29")} – ${messages.en.exportThrough}`);
   range.setRange({ from: "2026-11-01", through: "2026-11-08" });
+  assert.equal(range.trigger.dataset.selected, "true");
   assert.equal(range.endpoint, "start");
   assert.equal(range.trigger.textContent, `${range.dayLabel("2026-11-01")} – ${range.dayLabel("2026-11-08")}`);
   range.reset();
   assert.deepEqual([range.from, range.through, range.endpoint, range.month], ["", "", "start", localDate()]);
   assert.equal(range.trigger.textContent, messages.en.exportAllTime);
+  assert.equal(range.trigger.dataset.selected, "false");
   assert.equal(changes(), 0, "restoring/resetting does not pretend the user selected a date");
 });
 
-test("through-only historical filters remain visible and open at their selected month", async () => {
-  const { create } = fixture(), { range } = create("filter-range");
+test("through-only historical filters remain visible and require a completed confirmed range", async () => {
+  const { create } = fixture(), { range, changes } = create("filter-range");
   range.setRange({ through: "2024-02-29" });
   assert.equal(range.summary(), `${messages.en.exportBeginning} – ${range.dayLabel("2024-02-29")}`);
   assert.notEqual(range.summary(), messages.en.exportAllTime);
   await range.open();
   assert.equal(range.month, "2024-02-29"); assert.equal(range.endpoint, "start");
+  assert.equal(range.confirmButton.disabled, true);
+  range.confirmButton.fire("click"); assert.equal(changes(), 0);
   range.host.querySelector('[data-endpoint="start"]').fire("click");
   assert.equal(range.month, "2024-02-29", "choosing the empty From endpoint retains the restored range month");
   assert.equal(range.trigger.getAttribute("aria-expanded"), "true");
-  range.close(); await Promise.resolve();
+  range.days.querySelector('[data-date="2024-02-27"]').fire("click");
+  assert.equal(range.confirmButton.disabled, false);
+  assert.deepEqual([range.from, range.through], ["", "2024-02-29"]);
+  range.confirmButton.fire("click"); await Promise.resolve();
+  assert.deepEqual([range.from, range.through], ["2024-02-27", "2024-02-29"]);
+  assert.equal(changes(), 1);
   assert.equal(range.trigger.getAttribute("aria-expanded"), "false");
   assert.equal(range.panel.hidden, true, "the dialog caller can close the old calendar before a reopen");
 });
@@ -137,22 +157,84 @@ test("a detached selected day stays inside its original calendar for both range 
     f.document.fire("click", { target: day, composedPath: () => path });
     assert.equal(range.expanded, true, "the original event path keeps the calendar open for the range selection");
   }
-  assert.deepEqual([range.from, range.through], ["2026-11-02", "2026-11-04"]);
-  assert.equal(changes(), 2);
+  assert.deepEqual(range.pendingRange, { from: "2026-11-02", through: "2026-11-04" });
+  assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
+  assert.equal(changes(), 0);
   f.document.fire("click", { target: range.trigger });
   assert.equal(range.expanded, true, "contained targets still work without composedPath");
   const outside = new Element(f.document);
   f.document.fire("click", { target: outside, composedPath: () => [outside, f.document] });
   assert.equal(range.expanded, false, "a genuine outside click closes the calendar");
+  assert.equal(range.pendingRange, null);
+  assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"], "outside close discards the unconfirmed selection");
 });
 
-test("locale relabeling changes dates without changing either range or Export receipt metadata", () => {
+test("locale relabeling preserves both the pending draft and Export's confirmed dates and receipt metadata", async () => {
   const f = fixture(), { range, changes } = f.create("export-range");
   range.setRange({ from: "2026-11-01", through: "2026-11-08" }); range.marker = "2026-11-05"; range.render();
+  await range.open();
+  range.days.querySelector('[data-date="2026-11-03"]').fire("click");
+  range.days.querySelector('[data-date="2026-11-06"]').fire("click");
   const before = range.summary(), id = range.panel.id;
   f.locale("fr"); range.render();
   assert.notEqual(range.summary(), before);
   assert.deepEqual([range.from, range.through, range.marker, range.panel.id], ["2026-11-01", "2026-11-08", "2026-11-05", id]);
+  assert.deepEqual(range.pendingRange, { from: "2026-11-03", through: "2026-11-06" });
   assert.equal(range.trigger.getAttribute("aria-label"), `${messages.fr.exportRangeLabel}: ${range.summary()}`);
+  assert.equal(changes(), 0);
+  range.confirmButton.fire("click");
+  assert.deepEqual([range.from, range.through, range.marker], ["2026-11-03", "2026-11-06", "2026-11-05"]);
+  assert.equal(changes(), 1);
+});
+
+test("Escape and trigger collapse discard pending days without notifying a caller", async () => {
+  const f = fixture(), { host, range, changes } = f.create("filter-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" });
+  for (const close of [() => host.fire("keydown", { key: "Escape" }), () => range.trigger.fire("click")]) {
+    await range.open();
+    range.days.querySelector('[data-date="2026-11-02"]').fire("click");
+    close();
+    assert.equal(range.expanded, false); assert.equal(range.pendingRange, null);
+    assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
+    assert.equal(changes(), 0);
+  }
+});
+
+test("All time is a pending choice and Confirm notifies once only for a changed committed value", async () => {
+  const f = fixture(), { host, range, changes, commits } = f.create("filter-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" });
+  await range.open(); host.querySelector(".calendar-clear").fire("click");
+  assert.equal(range.confirmButton.disabled, false);
+  assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
+  assert.equal(changes(), 0);
+  range.close();
+  assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
+  await range.open(); host.querySelector(".calendar-clear").fire("click"); range.confirmButton.fire("click");
+  assert.deepEqual(commits, [{ from: "", through: "" }]);
+  assert.equal(range.trigger.dataset.selected, "false");
+  range.confirmButton.fire("click"); assert.equal(changes(), 1, "a second click after closing cannot recommit");
+  await range.open(); range.confirmButton.fire("click");
+  assert.equal(changes(), 1, "confirming an unchanged range just closes the calendar");
+});
+
+test("silent external restore replaces an open pending draft without emitting a selection", async () => {
+  const { create } = fixture(), { range, changes } = create("export-range");
+  range.setRange({ from: "2026-11-01", through: "2026-11-05" }); await range.open();
+  range.days.querySelector('[data-date="2026-11-02"]').fire("click");
+  range.setRange({ from: "2026-12-01", through: "2026-12-03" });
+  assert.deepEqual(range.pendingRange, { from: "2026-12-01", through: "2026-12-03" });
+  assert.equal(range.month, "2026-12-01"); assert.equal(range.confirmButton.disabled, false);
+  range.reset();
+  assert.deepEqual(range.pendingRange, { from: "", through: "" });
+  range.confirmButton.fire("click"); assert.equal(changes(), 0);
+});
+
+test("optional open-state notifications track real transitions and unchanged Confirm closes", async () => {
+  const { create } = fixture(), { range, changes, transitions } = create("filter-range", { observeOpen: true });
+  assert.deepEqual(transitions, []); range.close(); assert.deepEqual(transitions, []);
+  await range.open(); await range.open(); assert.deepEqual(transitions, [true]);
+  range.close(); range.close(); assert.deepEqual(transitions, [true, false]);
+  await range.open(); range.confirmButton.fire("click");
+  assert.deepEqual(transitions, [true, false, true, false]);
   assert.equal(changes(), 0);
 });
