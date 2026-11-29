@@ -609,7 +609,6 @@ input[role="switch"]:checked::after {
 .filter-section { padding: 16px 0; border-bottom: 1px solid var(--line); }
 .filter-section:first-child { padding-top: 12px; }
 .filter-section h3 { font-size: 13px; font-weight: 550; margin: 0 0 10px; }
-.filter-date-range { margin-top: 12px; }
 .filter-feedback { min-height: 18px; margin: 10px 0; }
 .filter-count-status { display: flex; align-items: baseline; gap: 8px; }
 .filter-count-status:has(#filter-counts-state:empty) { display: none; }

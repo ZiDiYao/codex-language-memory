@@ -20,7 +20,8 @@ test("calendar ranges include the entire end date and round trip over DST", () =
   const before = process.env.TZ;
   process.env.TZ = "America/Toronto";
   try {
-    const scope = draftFilters({ ...filterDraft(), dateField: "created_at", from: "2026-11-01", through: "2026-11-01" });
+    const scope = draftFilters({ ...filterDraft(), from: "2026-11-01", through: "2026-11-01" });
+    assert.equal(scope.date_field, "last_seen_at");
     assert.equal(scope.start_at, "2026-11-01T04:00:00.000Z");
     assert.equal(scope.end_at, "2026-11-02T05:00:00.000Z");
     assert.equal(Date.parse(scope.end_at) - Date.parse(scope.start_at), 25 * 60 * 60 * 1000);
@@ -46,6 +47,16 @@ test("saved-frequency choices are only once or more than once", () => {
   assert.deepEqual(advancedFilters({ language: "en", viewed: false, max_encounters: 3 }), { viewed: false }, "retired preview ranges cannot hide behind an Any label");
   assert.equal("count" in filterDraft(), false);
   assert.equal("maximum" in filterDraft(), false);
+});
+
+test("retired date-type selections cannot leave a hidden date basis", () => {
+  const prior = { date_field: "created_at", start_at: "2026-11-28T05:00:00.000Z", end_at: "2026-11-29T05:00:00.000Z", viewed: false, min_encounters: 2 };
+  assert.deepEqual(advancedFilters(prior), { ...prior, date_field: "last_seen_at" });
+  const draft = filterDraft(prior);
+  assert.equal("dateField" in draft, false);
+  assert.equal(draftFilters(draft).date_field, "last_seen_at");
+  assert.equal(saveCountScope(prior, draft).date_field, "last_seen_at");
+  assert.deepEqual(advancedFilters({ date_field: "created_at", viewed: false }), { viewed: false });
 });
 
 test("option counts follow all other draft filters and ignore the current frequency selection", () => {

@@ -4,6 +4,9 @@ const fields = ["date_field", "start_at", "end_at", "min_encounters", "max_encou
 
 export function advancedFilters(filters = {}) {
   const result = Object.fromEntries(fields.filter((key) => filters[key] != null).map((key) => [key, filters[key]]));
+  // The simplified date range always uses the library's default date basis.
+  if (result.start_at || result.end_at) result.date_field = "last_seen_at";
+  else delete result.date_field;
   // Retire ranges from the earlier preview rather than leave a hidden bound.
   if (!countSelection(result)) { delete result.min_encounters; delete result.max_encounters; }
   return result;
@@ -16,7 +19,7 @@ function countSelection(filters) {
 }
 
 export function filterDraft(filters = {}) {
-  const result = { dateField: filters.date_field ?? "last_seen_at", from: "", through: "", viewed: "", countMode: countSelection(filters) };
+  const result = { from: "", through: "", viewed: "", countMode: countSelection(filters) };
   if (filters.start_at) result.from = localDate(new Date(filters.start_at));
   if (filters.end_at) {
     // The stored end is exclusive. Subtract an instant, not a 24-hour day (DST).
@@ -29,9 +32,8 @@ export function filterDraft(filters = {}) {
 export function draftFilters(draft) {
   const result = {};
   if (draft.from || draft.through) {
-    if (!["created_at", "last_seen_at"].includes(draft.dateField)) throw new Error("filterDateInvalid");
     if ([draft.from, draft.through].some((date) => date && date.startsWith("0000"))) throw new Error("filterDateInvalid");
-    try { Object.assign(result, { date_field: draft.dateField }, exportRange("custom", draft.from, draft.through)); }
+    try { Object.assign(result, { date_field: "last_seen_at" }, exportRange("custom", draft.from, draft.through)); }
     catch { throw new Error("filterDateInvalid"); }
   }
   if (!["", "yes", "no"].includes(draft.viewed)) throw new Error("invalid");

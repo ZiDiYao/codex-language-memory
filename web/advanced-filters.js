@@ -10,7 +10,7 @@ export class AdvancedFilters {
     this.generation = 0;
     this.pick = (name) => root.querySelector(`#filter-${name}`);
     this.pickers = {};
-    for (const name of ["dateField", "viewed", "countMode"]) {
+    for (const name of ["viewed", "countMode"]) {
       this.pickers[name] = new Picker(this.pick(name), {
         label: name, showSelectedCount: name === "countMode", onChange: (value) => {
           this.draft[name] = value; this.feedback();
@@ -55,7 +55,6 @@ export class AdvancedFilters {
       this.pickers[name].setOptions(choices.map(([value, key]) => ({ value, label: this.t(key) })));
       this.pickers[name].setValue(this.draft[name]);
     };
-    options("dateField", "filterDateField", [["last_seen_at", "filterLastSeen"], ["created_at", "filterDateAdded"]]);
     options("viewed", "filterViews", [["", "filterAnyViews"], ["yes", "filterViewed"], ["no", "filterNotViewed"]]);
     if (this.dates.from !== this.draft.from || this.dates.through !== this.draft.through)
       this.dates.setRange({ from: this.draft.from, through: this.draft.through });
