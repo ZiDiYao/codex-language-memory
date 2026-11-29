@@ -32,6 +32,10 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 87 displays Quiz meaning clues as plain text. Prepared images keep their
+original aspect ratio within the compact dialog, including square, landscape and
+portrait images; unavailable images retain their placeholder and meaning clue.
+
 Beta 86 adds a server-owned vocabulary Quiz. Open the icon to the left of Profile,
 choose Random, Image, Audio, Meaning or Combined prompts, and filter by Saved,
 language, scene and date added. Quiz material is prepared when notes are saved or

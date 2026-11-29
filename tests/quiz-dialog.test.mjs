@@ -10,6 +10,7 @@ class Node {
     this.classList = { toggle: (name, value) => value ? this.classes.add(name) : this.classes.delete(name) }; }
   replaceChildren(...children) { this.children = children; }
   append(...children) { this.children.push(...children); }
+  removeAttribute(name) { delete this[name]; }
   focus(options) { this.focused = options; }
 }
 
@@ -68,6 +69,46 @@ test("audio-only questions hide image and meaning while results use server score
   assert.equal(pick("round").hidden, true);
   assert.equal(pick("results").hidden, false);
   assert.equal(pick("score").textContent, "1 / 2 correct");
+});
+
+test("prepared images replace the placeholder only after loading and restore the clue on failure", () => {
+  const { dialog, pick } = fixture();
+  const data = "data:image/png;base64,aGVsbG8=";
+  dialog.run.session = session();
+  dialog.run.session.question.prompt.image = { status: "ready", data_url: data, alt: "Do not expose the answer" };
+  dialog.renderRun();
+  assert.equal(pick("image-content").src, data);
+  assert.equal(pick("image-content").hidden, true);
+  assert.equal(pick("image-placeholder").hidden, false);
+  assert.equal(pick("image-content").alt, undefined);
+  pick("image-content").onload();
+  assert.equal(pick("image-content").hidden, false);
+  assert.equal(pick("image-placeholder").hidden, true);
+  pick("image-content").onerror();
+  assert.equal(pick("image-content").src, undefined);
+  assert.equal(pick("image-content").hidden, true);
+  assert.equal(pick("image-placeholder").hidden, false);
+  assert.equal(pick("meaning").hidden, false);
+});
+
+test("images clear between questions and stale load events cannot reveal an old image", () => {
+  const { dialog, pick } = fixture();
+  dialog.renderImage({ status: "ready", data_url: "data:image/webp;base64,aGVsbG8=" });
+  const oldLoad = pick("image-content").onload;
+  dialog.renderImage(null);
+  oldLoad();
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("image-content").src, undefined);
+  assert.equal(pick("image-content").hidden, true);
+  dialog.renderImage({ status: "ready", data_url: "data:image/webp;base64,aGVsbG8=" });
+  oldLoad();
+  assert.equal(pick("image-content").hidden, true);
+  dialog.renderImage(null);
+  for (const data_url of ["https://example.com/answer.jpg", "data:image/svg+xml;base64,aGVsbG8="]) {
+    dialog.renderImage({ status: "ready", data_url });
+    assert.equal(pick("image-content").src, undefined);
+    assert.equal(pick("image-placeholder").hidden, false);
+  }
 });
 
 test("only the newest matching preview can replace totals or expose a resumable round", async () => {

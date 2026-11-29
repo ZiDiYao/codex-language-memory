@@ -349,6 +349,7 @@ export class QuizDialog {
     this.pick("setup").hidden = round;
     this.pick("round").hidden = !round || complete;
     this.pick("results").hidden = !complete;
+    if (!round || complete) this.renderImage(null);
     if (round) {
       this.pick("progress-text").textContent = this.t("quizProgress", { answered: session.answered, total: session.total });
       this.pick("progress").max = Math.max(1, session.total);
@@ -370,7 +371,7 @@ export class QuizDialog {
       this.pick("question-mode").textContent = (question.modes || [question.mode]).map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
       this.pick("meaning").hidden = !prompt.meaning;
       this.pick("meaning").textContent = typeof prompt.meaning === "string" ? prompt.meaning : "";
-      this.pick("image").hidden = !prompt.image;
+      this.renderImage(prompt.image);
       this.pick("play-audio").hidden = !question.record_id;
       const answered = session.phase === "feedback";
       if (answered && typeof session.feedback?.answer === "string") this.pick("answer").value = session.feedback.answer;
@@ -381,6 +382,36 @@ export class QuizDialog {
     }
     this.renderFeedback();
     this.updateControls();
+  }
+
+  renderImage(image) {
+    this.pick("image").hidden = !image;
+    // Prepared raster data works in both the native and web CSP without external requests.
+    const source = image?.status === "ready" && typeof image.data_url === "string"
+      && image.data_url.length <= 8 * 1024 * 1024
+      && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data_url)
+      ? image.data_url : null;
+    if (this.imageSource === source) return;
+    this.imageSource = source;
+    const version = this.imageVersion = (this.imageVersion || 0) + 1;
+    const content = this.pick("image-content"), placeholder = this.pick("image-placeholder");
+    content.onload = content.onerror = null;
+    content.removeAttribute("src");
+    content.hidden = true;
+    placeholder.hidden = false;
+    if (!source) return;
+    content.onload = () => {
+      if (this.imageVersion !== version) return;
+      content.hidden = false;
+      placeholder.hidden = true;
+    };
+    content.onerror = () => {
+      if (this.imageVersion !== version) return;
+      content.hidden = true;
+      placeholder.hidden = false;
+      content.removeAttribute("src");
+    };
+    content.src = source;
   }
 
   invalidate() {
@@ -402,6 +433,7 @@ export class QuizDialog {
     this.renderScenes();
     this.pick("answer").value = "";
     this.pick("meaning").textContent = "";
+    this.renderImage(null);
     this.pick("score").textContent = "";
     this.pick("skipped").textContent = "";
     this.pick("progress-text").textContent = "";

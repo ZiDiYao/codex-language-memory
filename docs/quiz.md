@@ -44,6 +44,16 @@ present an unverified URL or a generic illustration as a verified picture of the
 word. Abstract words can retain an image context plus a definition when verified
 images are added later.
 
+Meaning clues are plain text below the image. The image renderer preserves each
+image's intrinsic aspect ratio, with a 220px / 30vh maximum height and the dialog's
+available width. It supports square, landscape and portrait media without
+stretching or cropping. A future prepared image can use
+`{status: "ready", data_url: "data:image/png;base64,..."}` (PNG, JPEG, WebP or GIF,
+at most 8 MiB of encoded data), accompanied by an answer-safe meaning clue.
+Only a successfully decoded image replaces the placeholder. Remote URLs and SVG
+are not loaded, and old image sources are cleared when the question disappears
+or the account changes. The current backend still returns placeholders.
+
 DeepSeek's current [Web Tools](https://api-docs.deepseek.com/guides/web_tools/)
 support web search, but the documented image-search workflow describes searching
 from an input image and does not establish reliable word-to-image retrieval.
