@@ -1,10 +1,11 @@
 import { Picker } from "./picker.js";
+import { DateRange } from "./date-range.js";
 import { openDialog, closeDialog } from "./motion.js";
 import { filterDraft, draftFilters, saveCountScope, saveCountScopeMatches, SaveCountLoader } from "./advanced-filter-model.js";
 
 /** Draft changes are applied together, and cancel never changes the history scope. */
 export class AdvancedFilters {
-  constructor(root, { t, api, getFilters, getContext, apply }) {
+  constructor(root, { t, api, getFilters, getContext, getLocale, apply }) {
     Object.assign(this, { root, t, getFilters, getContext, apply });
     this.generation = 0;
     this.pick = (name) => root.querySelector(`#filter-${name}`);
@@ -23,25 +24,25 @@ export class AdvancedFilters {
         saveCountScopeMatches(scope, this.getContext(), this.draft),
       onChange: ({ state, counts }) => { this.countState = state; this.counts = counts; this.renderCount(); },
     });
-    for (const name of ["from", "through"]) {
-      this.pick(name).addEventListener("input", (event) => {
-        this.draft[name] = event.target.value; this.feedback();
-        this.countLoader.invalidate("loading");
-        clearTimeout(this.countTimer);
-        this.countTimer = setTimeout(() => this.refreshCounts(), 180);
-      });
-    }
+    this.dates = new DateRange(this.pick("range"), {
+      t, getLocale, onChange: () => {
+        this.draft.from = this.dates.from;
+        this.draft.through = this.dates.through;
+        this.feedback(); this.refreshCounts();
+      },
+    });
     this.pick("form").addEventListener("submit", (event) => { event.preventDefault(); void this.submit(); });
-    this.pick("reset").addEventListener("click", () => { this.draft = filterDraft(); this.render(); this.feedback(); this.refreshCounts(); });
+    this.pick("reset").addEventListener("click", () => { this.draft = filterDraft(); this.dates.close(); this.render(); this.feedback(); this.refreshCounts(); });
     this.pick("counts-retry").addEventListener("click", () => this.refreshCounts());
     this.pick("cancel").addEventListener("click", () => closeDialog(root));
-    root.addEventListener("close", () => { ++this.generation; clearTimeout(this.countTimer); this.countLoader.invalidate(); });
+    root.addEventListener("close", () => { ++this.generation; this.dates.close(); this.countLoader.invalidate(); });
   }
 
   open() {
     if (this.busy) return;
     ++this.generation;
     this.draft = filterDraft(this.getFilters());
+    this.dates.close();
     this.countLoader.invalidate();
     this.render(); this.feedback();
     openDialog(this.root);
@@ -56,7 +57,9 @@ export class AdvancedFilters {
     };
     options("dateField", "filterDateField", [["last_seen_at", "filterLastSeen"], ["created_at", "filterDateAdded"]]);
     options("viewed", "filterViews", [["", "filterAnyViews"], ["yes", "filterViewed"], ["no", "filterNotViewed"]]);
-    for (const name of ["from", "through"]) this.pick(name).value = this.draft[name];
+    if (this.dates.from !== this.draft.from || this.dates.through !== this.draft.through)
+      this.dates.setRange({ from: this.draft.from, through: this.draft.through });
+    else this.dates.render();
     this.renderCount();
   }
 
@@ -78,7 +81,6 @@ export class AdvancedFilters {
   }
 
   refreshCounts() {
-    clearTimeout(this.countTimer);
     if (!this.root.open || this.root.dataset.closing) return;
     let scope;
     try { scope = saveCountScope(this.getContext(), this.draft); }

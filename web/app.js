@@ -212,7 +212,7 @@ const exportDialog = new ExportDialog($("#export-dialog"), {
   getFilters: filters, getCatalog: () => catalog, getLocale: () => locale,
 });
 const filterDialog = new AdvancedFilters($("#filters-dialog"), {
-  t, api, getFilters: () => selectedAdvanced, getContext: filters, apply: applyAdvancedFilters,
+  t, api, getFilters: () => selectedAdvanced, getContext: filters, getLocale: () => locale, apply: applyAdvancedFilters,
 });
 const entryViews = new EntryViews({
   request: (record_id) => api("points/view", { record_id }),

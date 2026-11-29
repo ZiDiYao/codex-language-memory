@@ -1204,7 +1204,7 @@ const advancedFilterMessages = {
   en: {
     filterButton: "Filters", filterTitle: "Filters", filterActive: "Filters (active)",
     filterHelp: "Combine these with your language, scene and status filters.",
-    filterDates: "Date range", filterDateField: "Date to filter", filterLastSeen: "Last seen", filterDateAdded: "Date added", filterFrom: "From", filterThrough: "Through",
+    filterDates: "Date range", filterDateField: "Date to filter", filterLastSeen: "Last seen", filterDateAdded: "Date added",
     filterViews: "Viewing history", filterAnyViews: "Any viewing history", filterViewed: "Viewed", filterNotViewed: "Not viewed",
     filterViewsHelp: "Viewed means you expanded the entry. Tracking starts with this update.",
     filterSaveCount: "Times saved", filterAnyCount: "Any", filterCountHelp: "Numbers show how many entries match your other filters.",
@@ -1220,7 +1220,7 @@ const advancedFilterMessages = {
   zh: {
     filterButton: "筛选", filterTitle: "高级筛选", filterActive: "筛选（已启用）",
     filterHelp: "与已选择的语言、场景和状态同时生效。",
-    filterDates: "日期范围", filterDateField: "筛选日期", filterLastSeen: "最近记录", filterDateAdded: "首次加入", filterFrom: "开始日期", filterThrough: "结束日期（含当天）",
+    filterDates: "日期范围", filterDateField: "筛选日期", filterLastSeen: "最近记录", filterDateAdded: "首次加入",
     filterViews: "查看记录", filterAnyViews: "不限查看记录", filterViewed: "展开查看过", filterNotViewed: "尚未查看",
     filterViewsHelp: "手动展开词条即记为查看过，从本次更新起统计。",
     filterSaveCount: "保存次数", filterAnyCount: "不限", filterCountHelp: "右侧数字为符合其他筛选条件的词条数。",
@@ -1235,7 +1235,7 @@ const advancedFilterMessages = {
   ja: {
     filterButton: "絞り込み", filterTitle: "絞り込み", filterActive: "絞り込み（適用中）",
     filterHelp: "言語・場面・学習状態の条件と組み合わせます。",
-    filterDates: "日付の範囲", filterDateField: "対象の日付", filterLastSeen: "最終記録日", filterDateAdded: "追加日", filterFrom: "開始日", filterThrough: "終了日（当日を含む）",
+    filterDates: "日付の範囲", filterDateField: "対象の日付", filterLastSeen: "最終記録日", filterDateAdded: "追加日",
     filterViews: "閲覧履歴", filterAnyViews: "すべての閲覧履歴", filterViewed: "閲覧済み", filterNotViewed: "未閲覧",
     filterViewsHelp: "項目を展開すると閲覧済みになります。この更新から記録します。",
     filterSaveCount: "保存回数", filterAnyCount: "すべて", filterCountHelp: "右側の数字は他の条件に一致する項目数です。",
@@ -1250,7 +1250,7 @@ const advancedFilterMessages = {
   ko: {
     filterButton: "필터", filterTitle: "필터", filterActive: "필터 (적용 중)",
     filterHelp: "선택한 언어, 상황, 학습 상태와 함께 적용됩니다.",
-    filterDates: "날짜 범위", filterDateField: "기준 날짜", filterLastSeen: "최근 기록일", filterDateAdded: "추가일", filterFrom: "시작일", filterThrough: "종료일 (당일 포함)",
+    filterDates: "날짜 범위", filterDateField: "기준 날짜", filterLastSeen: "최근 기록일", filterDateAdded: "추가일",
     filterViews: "조회 기록", filterAnyViews: "모든 조회 기록", filterViewed: "조회함", filterNotViewed: "조회하지 않음",
     filterViewsHelp: "항목을 펼치면 조회한 것으로 기록됩니다. 이번 업데이트부터 기록합니다.",
     filterSaveCount: "저장 횟수", filterAnyCount: "전체", filterCountHelp: "오른쪽 숫자는 다른 필터 조건에 맞는 항목 수입니다.",
@@ -1265,7 +1265,7 @@ const advancedFilterMessages = {
   fr: {
     filterButton: "Filtres", filterTitle: "Filtres", filterActive: "Filtres (actifs)",
     filterHelp: "Se combinent avec la langue, la situation et le statut sélectionnés.",
-    filterDates: "Période", filterDateField: "Date à filtrer", filterLastSeen: "Dernier enregistrement", filterDateAdded: "Date d’ajout", filterFrom: "Du", filterThrough: "Au (inclus)",
+    filterDates: "Période", filterDateField: "Date à filtrer", filterLastSeen: "Dernier enregistrement", filterDateAdded: "Date d’ajout",
     filterViews: "Historique de consultation", filterAnyViews: "Toutes les consultations", filterViewed: "Consultés", filterNotViewed: "Non consultés",
     filterViewsHelp: "Développer une entrée la marque comme consultée. Le suivi commence avec cette mise à jour.",
     filterSaveCount: "Nombre d’enregistrements", filterAnyCount: "Tous", filterCountHelp: "Les nombres indiquent les entrées correspondant aux autres filtres.",
@@ -1280,7 +1280,7 @@ const advancedFilterMessages = {
   es: {
     filterButton: "Filtros", filterTitle: "Filtros", filterActive: "Filtros (activos)",
     filterHelp: "Se combinan con el idioma, la situación y el estado seleccionados.",
-    filterDates: "Intervalo de fechas", filterDateField: "Fecha de referencia", filterLastSeen: "Último registro", filterDateAdded: "Fecha de creación", filterFrom: "Desde", filterThrough: "Hasta (incluido)",
+    filterDates: "Intervalo de fechas", filterDateField: "Fecha de referencia", filterLastSeen: "Último registro", filterDateAdded: "Fecha de creación",
     filterViews: "Historial de consulta", filterAnyViews: "Todas las consultas", filterViewed: "Vistos", filterNotViewed: "Sin ver",
     filterViewsHelp: "Al desplegar una entrada se marca como vista. El seguimiento comienza con esta actualización.",
     filterSaveCount: "Veces guardado", filterAnyCount: "Cualquiera", filterCountHelp: "Los números indican las entradas que coinciden con los demás filtros.",

@@ -177,10 +177,7 @@
           <section class="filter-section">
             <h3 data-i18n="filterDates">Date range</h3>
             <span class="field-label" data-i18n="filterDateField"></span><div id="filter-dateField"></div>
-            <div class="filter-input-grid">
-              <label><span class="field-label" data-i18n="filterFrom">From</span><input id="filter-from" type="date" /></label>
-              <label><span class="field-label" data-i18n="filterThrough">Through</span><input id="filter-through" type="date" /></label>
-            </div>
+            <div class="date-range-field filter-date-range"><div id="filter-range"></div></div>
           </section>
           <section class="filter-section">
             <h3 data-i18n="filterViews">Viewing history</h3>
@@ -294,7 +291,7 @@
         <div id="export-scene"></div>
         <span class="field-label" data-i18n="kind"></span>
         <div id="export-kinds" class="type-tabs"></div>
-        <div class="export-date-range"><span class="field-label" data-i18n="exportRangeLabel"></span><div id="export-range"></div></div>
+        <div class="date-range-field export-date-range"><span class="field-label" data-i18n="exportRangeLabel"></span><div id="export-range"></div></div>
         <button id="export-next" class="export-next" type="submit" data-i18n="exportChooseFormat"></button>
       </form>
       <section id="export-formats" hidden>

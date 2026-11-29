@@ -1,6 +1,8 @@
 import { reveal, conceal } from "./motion.js";
 import { calendarDate, calendarDays, localDate, selectDate } from "./export-model.js";
 
+let nextCalendarId = 0;
+
 /** A compact two-click range calendar, with keyboard navigation and local dates. */
 export class DateRange {
   constructor(host, {t, getLocale, onChange}) {
@@ -9,8 +11,8 @@ export class DateRange {
     this.month = localDate();
     this.endpoint = "start";
     this.expanded = false;
-    host.innerHTML = `<button type="button" class="picker-trigger date-trigger" aria-expanded="false" aria-controls="export-calendar"></button>
-      <div id="export-calendar" class="range-calendar" hidden>
+    host.innerHTML = `<button type="button" class="picker-trigger date-trigger" aria-expanded="false"></button>
+      <div class="range-calendar" hidden>
         <div class="range-endpoints"><button type="button" data-endpoint="start"></button><span aria-hidden="true">→</span><button type="button" data-endpoint="end"></button></div>
         <div class="calendar-heading"><button type="button" class="calendar-prev">‹</button><strong aria-live="polite"></strong><button type="button" class="calendar-next">›</button></div>
         <div class="calendar-weekdays" aria-hidden="true"></div><div class="calendar-days" role="group"></div>
@@ -18,11 +20,13 @@ export class DateRange {
       </div>`;
     this.trigger = host.querySelector(".date-trigger");
     this.panel = host.querySelector(".range-calendar");
+    this.panel.id = `${(host.id || "date-range").replace(/[^a-zA-Z0-9_-]/g, "-")}-calendar-${++nextCalendarId}`;
+    this.trigger.setAttribute("aria-controls", this.panel.id);
     this.days = host.querySelector(".calendar-days");
     this.trigger.addEventListener("click", () => this.expanded ? this.close() : this.open());
     host.querySelectorAll("[data-endpoint]").forEach(button => button.addEventListener("click", () => {
       this.endpoint = button.dataset.endpoint;
-      this.month = (this.endpoint === "start" ? this.from : this.through) || this.from || localDate();
+      this.month = (this.endpoint === "start" ? this.from : this.through) || this.from || this.through || localDate();
       this.render();
     }));
     host.querySelector(".calendar-prev").addEventListener("click", () => this.changeMonth(-1));
@@ -36,7 +40,10 @@ export class DateRange {
       }
     });
     document.addEventListener("click", event => {
-      if (this.expanded && !host.contains(event.target)) this.close();
+      // Selecting a day rebuilds the buttons before this bubbling listener runs.
+      // The composed path still records the original host of that detached day.
+      const path = typeof event.composedPath === "function" ? event.composedPath() : null;
+      if (this.expanded && !(path ? path.includes(host) : host.contains(event.target))) this.close();
     });
     this.days.addEventListener("keydown", event => {
       const value = event.target.dataset.date;
@@ -57,17 +64,23 @@ export class DateRange {
   }
 
   summary() {
-    if (!this.from) return this.t("exportAllTime");
+    if (!this.from && !this.through) return this.t("exportAllTime");
+    if (!this.from) return `${this.t("exportBeginning")} – ${this.dayLabel(this.through)}`;
     return `${this.dayLabel(this.from)} – ${this.through ? this.dayLabel(this.through) : this.t("exportThrough")}`;
   }
 
-  reset() {
-    this.from = this.through = ""; this.endpoint = "start"; this.month = localDate(); this.render();
+  setRange({ from = "", through = "" } = {}) {
+    this.from = from; this.through = through;
+    this.endpoint = from && !through ? "end" : "start";
+    this.month = from || through || localDate();
+    this.render();
   }
+
+  reset() { this.setRange(); }
 
   async open() {
     this.expanded = true;
-    this.month = this.from || localDate();
+    this.month = this.from || this.through || localDate();
     this.endpoint = this.from && !this.through ? "end" : "start";
     this.trigger.setAttribute("aria-expanded", "true");
     this.render();
@@ -83,7 +96,7 @@ export class DateRange {
     const bottom = bounds.top + dialog.clientTop + dialog.clientHeight - 16;
     const panel = this.panel.getBoundingClientRect();
     if (panel.top >= top && panel.bottom <= bottom) return;
-    const range = (this.host.closest(".export-date-range") || this.host).getBoundingClientRect();
+    const range = (this.host.closest(".date-range-field, .export-date-range") || this.host).getBoundingClientRect();
     // Keep the range label and trigger visible when they fit; scroll only the dialog.
     const target = range.height <= bottom - top ? range.top : panel.top;
     dialog.scrollBy({
