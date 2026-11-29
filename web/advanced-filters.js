@@ -75,16 +75,10 @@ export class AdvancedFilters {
 
   renderSelection() {
     if (!this.draft) return;
-    const states = filterSelectionStates(this.draft, this.getFilters());
-    for (const [name, state] of Object.entries(states)) {
+    const states = filterSelectionStates(this.draft);
+    for (const [name, selected] of Object.entries(states)) {
       const control = name === "dates" ? this.dates.trigger : this.pickers[name].button;
-      control.dataset.selected = String(state.selected);
-      const badge = this.pick(`${name}-state`);
-      badge.hidden = !state.selected;
-      badge.dataset.applied = String(state.applied && !this.busy);
-      badge.textContent = this.t(state.applied && !this.busy ? "filterApplied" : "filterSelected");
-      if (state.selected) control.setAttribute("aria-describedby", badge.id);
-      else control.removeAttribute("aria-describedby");
+      control.dataset.selected = String(selected);
     }
   }
 

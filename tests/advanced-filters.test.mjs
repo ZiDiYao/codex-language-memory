@@ -63,17 +63,11 @@ test("selected conditions are distinct from the conditions applied to the result
   const applied = { start_at: "2026-11-28T05:00:00.000000+00:00", end_at: "2026-11-29T05:00:00.000000+00:00", viewed: false, min_encounters: 2 };
   const draft = filterDraft(applied);
   assert.equal(filterDraftMatches(draft, applied), true);
-  assert.deepEqual(filterSelectionStates(draft, applied), {
-    dates: { selected: true, applied: true }, viewed: { selected: true, applied: true }, countMode: { selected: true, applied: true },
-  });
+  assert.deepEqual(filterSelectionStates(draft), { dates: true, viewed: true, countMode: true });
   draft.from = "2026-11-27"; draft.countMode = "once";
   assert.equal(filterDraftMatches(draft, applied), false);
-  assert.deepEqual(filterSelectionStates(draft, applied), {
-    dates: { selected: true, applied: false }, viewed: { selected: true, applied: true }, countMode: { selected: true, applied: false },
-  });
-  assert.deepEqual(filterSelectionStates(filterDraft(), applied), {
-    dates: { selected: false, applied: false }, viewed: { selected: false, applied: false }, countMode: { selected: false, applied: false },
-  });
+  assert.deepEqual(filterSelectionStates(draft), { dates: true, viewed: true, countMode: true });
+  assert.deepEqual(filterSelectionStates(filterDraft()), { dates: false, viewed: false, countMode: false });
 });
 
 test("option counts follow all other draft filters and ignore the current frequency selection", () => {
