@@ -61,14 +61,24 @@ export class AnchoredPopup {
     };
     const gutter = 12, gap = 6;
     const rect = this.anchor.getBoundingClientRect();
-    const leftEdge = bounds.left + gutter, rightEdge = bounds.left + bounds.width - gutter;
-    const topEdge = bounds.top + gutter, bottomEdge = bounds.top + bounds.height - gutter;
+    let leftEdge = bounds.left + gutter, rightEdge = bounds.left + bounds.width - gutter;
+    let topEdge = bounds.top + gutter, bottomEdge = bounds.top + bounds.height - gutter;
+    // A calendar belongs to its modal: a top-layer popover must still fit inside
+    // that dialog, even when the screen has more space outside it.
+    const dialog = this.kind === "calendar" ? this.anchor.closest?.("dialog") : null;
+    if (dialog?.getBoundingClientRect) {
+      const modal = dialog.getBoundingClientRect();
+      leftEdge = Math.max(leftEdge, modal.left + gutter);
+      rightEdge = Math.min(rightEdge, modal.right - gutter);
+      topEdge = Math.max(topEdge, modal.top + gutter);
+      bottomEdge = Math.min(bottomEdge, modal.bottom - gutter);
+    }
     if (rect.bottom < topEdge || rect.top > bottomEdge || rect.right < leftEdge || rect.left > rightEdge) {
       void this.hide(true);
       this.onDismiss();
       return;
     }
-    const preferredWidth = this.kind === "menu" ? rect.width : Math.max(320, Math.min(460, rect.width));
+    const preferredWidth = this.kind === "menu" ? rect.width : 300;
     const width = Math.max(0, Math.min(rightEdge - leftEdge, preferredWidth));
     const maximum = Math.max(0, bottomEdge - topEdge);
     this.panel.style.width = `${width}px`;
@@ -117,6 +127,8 @@ export class AnchoredPopup {
       if (typeof this.view.ResizeObserver === "function") {
         this.observer = new this.view.ResizeObserver(() => this.position());
         this.observer.observe(this.anchor);
+        const dialog = this.kind === "calendar" ? this.anchor.closest?.("dialog") : null;
+        if (dialog) this.observer.observe(dialog);
       }
     }
     const completed = await animate(this.panel, [

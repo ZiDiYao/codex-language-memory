@@ -4,10 +4,11 @@ from typing import Annotated
 from pydantic import Field
 
 from desktop_store import CloudFeatureUnavailable
-from store import RecordId, StrictModel
+from quiz_models import QuizAudioContext
+from store import RecordId
 
 
-class AudioRequest(StrictModel):
+class AudioRequest(QuizAudioContext):
     record_id: RecordId
     expected_epoch: Annotated[int, Field(strict=True, ge=0)] | None = None
 
@@ -18,7 +19,8 @@ def audio_response(store, payload):
     if binder is None or not hasattr(store, "audio"):
         raise CloudFeatureUnavailable("cloud_speech")
     with binder(request.expected_epoch, require_cloud=True):
-        result = store.audio(request.record_id)
+        context = request.model_dump(include={"quiz_session_id", "quiz_question_id"}, exclude_none=True)
+        result = store.audio(request.record_id, **context)
     if result.get("status") == "not_found":
         return 404, {"error": "not_found"}, "application/json"
     if result.get("status") != "ok":

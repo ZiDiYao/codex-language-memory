@@ -383,10 +383,18 @@ class DesktopActionIntegrationTests(unittest.TestCase):
             payload = {"action": action, "arguments": arguments}
             with self.subTest(action=action):
                 self.assertEqual(AppTransport(self.store).request("api", payload),
-                                 {"status": 400, "data": {"error": "invalid_request"}} if action == "points/delete"
-                                 else {"status": 409, "data": {"error": "connection_epoch_required"}})
+                                 {"status": 409, "data": {"error": "connection_epoch_required"}})
                 self.assertEqual(dashboard_post(self.store, payload), (409, {"error": "connection_epoch_required"}))
         self.assertEqual(self.account.calls, [])
+
+    def test_native_ui_cloud_delete_uses_the_current_account_and_rejects_stale_epochs(self):
+        bridge = AppTransport(self.store)
+        payload = {"action": "points/delete", "arguments": {"record_id": 900}, "expected_epoch": 6}
+        self.assertEqual(bridge.request("api", payload), {"status": 409, "data": {"error": "account_changed"}})
+        self.assertEqual(self.account.calls, [])
+        self.assertEqual(bridge.request("api", {**payload, "expected_epoch": 7}),
+                         {"status": 200, "data": {"status": "deleted", "id": 900}})
+        self.assertEqual(self.account.calls, [("delete_point", {"record_id": 900}, 7)])
 
     def test_local_speech_reads_current_cloud_point_without_running_real_speech(self):
         process = Mock()

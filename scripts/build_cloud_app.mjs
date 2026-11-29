@@ -36,7 +36,7 @@ html = html
       <button id="cloud-session-login" type="button" class="subtle" data-cloud-login data-i18n="cloudLogin">Sign in</button>
     </aside>
     <main hidden>`)
-  .replace('<div class="header-actions">', `<div class="header-actions">${profile}`)
+  .replace('<!-- quiz-entry:end -->', `<!-- quiz-entry:end -->${profile}`)
   .replace(/(<div class="app-heading">\s*)<svg[\s\S]*?<\/svg>/, '$1<img class="cloud-brand-mark" src="/assets/sayrove-mark.svg" width="24" height="24" alt="" />')
   .replace('id="export-open"', 'id="export-open" hidden');
 await writeFile(new URL("index.html", output), html);

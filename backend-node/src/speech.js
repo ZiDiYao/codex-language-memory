@@ -142,6 +142,7 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
   }
   return {
     enabled: synthesize !== null,
+    supportedLanguages: synthesize === null ? [] : provider === 'deepseek' ? Object.freeze([...DEEPSEEK_LANGUAGES]) : null,
     async audio({ principal, record, signal }) {
       if (!synthesize) throw new SpeechError();
       if (signal?.aborted) throw new SpeechError('speech_cancelled', 499);

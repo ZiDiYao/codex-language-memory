@@ -7,6 +7,7 @@ import { startEnrichmentWorker } from "./enrichment.js";
 import { createEnricher } from "./providers/index.js";
 import { Repository } from "./repository.js";
 import { createSpeechService } from "./speech.js";
+import { startQuizWorker } from "./quiz.js";
 
 export async function start(environment = process.env) {
   const config = loadConfig(environment);
@@ -27,6 +28,7 @@ export async function start(environment = process.env) {
     throw new Error("Cloud service startup failed");
   }
   const worker = startEnrichmentWorker({ pool, provider });
+  const quizWorker = startQuizWorker({ pool });
   let closing;
   function close() {
     closing ??= (async () => {
@@ -34,7 +36,7 @@ export async function start(environment = process.env) {
       const forceClose = setTimeout(() => server.closeAllConnections(), 5000);
       forceClose.unref();
       try { await new Promise((resolve) => server.close(resolve)); }
-      finally { clearTimeout(forceClose); speech.close(); await worker.close(); await pool.end(); }
+      finally { clearTimeout(forceClose); speech.close(); await worker.close(); await quizWorker.close(); await pool.end(); }
     })();
     return closing;
   }

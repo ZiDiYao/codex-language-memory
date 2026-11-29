@@ -3,6 +3,7 @@ import test from "node:test";
 import { advancedFilters, advancedFilterCount, filterDraft, draftFilters, filterDraftMatches, filterSelectionStates, saveCountScope, saveCountScopeMatches, validSaveCounts, SaveCountLoader } from "../web/advanced-filter-model.js";
 import { EntryViews } from "../web/entry-views.js";
 import { messages } from "../web/i18n.js";
+import { calendarDate, localDate } from "../web/export-model.js";
 
 test("advanced conditions combine without dropping false or changing basic filters", () => {
   const draft = { ...filterDraft(), from: "2026-11-28", through: "2026-11-28", viewed: "no", countMode: "repeated" };
@@ -34,6 +35,18 @@ test("calendar ranges include the entire end date and round trip over DST", () =
   assert.equal("end_at" in draftFilters({ ...base, from: "2026-11-28" }), false);
   for (const patch of [{ from: "2026-02-30" }, { through: "0000-01-01" }, { from: "2026-11-29", through: "2026-11-28" }])
     assert.throws(() => draftFilters({ ...base, ...patch }), /filterDateInvalid/);
+});
+
+test("future draft dates cannot reach Apply or scoped count requests", () => {
+  const date = calendarDate(localDate()); date.setDate(date.getDate() + 1);
+  const tomorrow = localDate(date), base = filterDraft();
+  const current = saveCountScope({}, base);
+  for (const patch of [{ from: tomorrow }, { through: tomorrow }, { from: localDate(), through: tomorrow }]) {
+    const draft = { ...base, ...patch };
+    assert.throws(() => draftFilters(draft), /filterDateInvalid/);
+    assert.throws(() => saveCountScope({}, draft), /filterDateInvalid/);
+    assert.equal(saveCountScopeMatches(current, {}, draft), false);
+  }
 });
 
 test("saved-frequency choices are only once or more than once", () => {

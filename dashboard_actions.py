@@ -9,6 +9,7 @@ from activity import ActivityEvents, ActivityScope
 from exports import ExportSelection, export_history, preview_export
 from desktop_actions import ACCOUNT_ACTIONS, account_action
 from ui_state import HistoryViewRead, HistoryViewWrite
+from quiz_models import QuizAnswer, QuizNext, QuizPreview, QuizRead, QuizStart
 import speech
 from store import (AdvancedFilters, Kind, Language, Patch, RecordId, Revision, SaveCountScope, SceneName, SettingsPatch,
                    Status, Store, StrictModel, Title)
@@ -61,9 +62,22 @@ def _activity_call(store, name, *arguments, **keywords):
     return operation(*arguments, **keywords)
 
 
+def _quiz_call(store, name, request):
+    operation = getattr(store, name, None)
+    if not callable(operation):
+        from desktop_store import CloudFeatureUnavailable
+        raise CloudFeatureUnavailable("quiz")
+    return operation(request.model_dump(mode="json", exclude_none=True))
+
+
 # Keep the allowlist, argument schema and operation together. No arbitrary Store
 # method names or paths from a client are ever executed.
 ACTIONS = {
+    "quiz/preview": Action(QuizPreview, lambda store, request: _quiz_call(store, "quiz_preview", request)),
+    "quiz/start": Action(QuizStart, lambda store, request: _quiz_call(store, "quiz_start", request)),
+    "quiz/read": Action(QuizRead, lambda store, request: _quiz_call(store, "quiz_read", request)),
+    "quiz/answer": Action(QuizAnswer, lambda store, request: _quiz_call(store, "quiz_answer", request)),
+    "quiz/next": Action(QuizNext, lambda store, request: _quiz_call(store, "quiz_next", request)),
     "history/view/read": Action(HistoryViewRead, lambda store, scope: store.history_view_read(scope.filter_key)),
     "history/view/write": Action(HistoryViewWrite, lambda store, state: store.history_view_write(
         state.filter_key, state.filters.model_dump(mode="json"), state.view.model_dump(mode="json"))),
@@ -103,6 +117,6 @@ def dispatch(store: Store, request):
         raise ValueError("Invalid account epoch")
     binder = getattr(store, "expect_epoch", None)
     if binder is not None:
-        with binder(expected, require_cloud=name in {"settings/update", "points/update", "points/delete", "points/view", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write"}):
+        with binder(expected, require_cloud=name in {"settings/update", "points/update", "points/delete", "points/view", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write", "quiz/preview", "quiz/start", "quiz/read", "quiz/answer", "quiz/next"}):
             return ACTIONS[name].call(store, request["arguments"])
     return ACTIONS[name].call(store, request["arguments"])

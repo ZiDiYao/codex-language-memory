@@ -287,6 +287,10 @@ input::placeholder {
   min-height: 36px;
   font-size: 12px;
   background: transparent;
+}
+.picker-options button > span {
+  flex: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .picker-options button:hover,
@@ -309,9 +313,11 @@ input::placeholder {
   transform: rotate(45deg);
 }
 .picker-options small {
+  flex: none;
   margin: 0;
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 small {
   display: block;
@@ -820,27 +826,47 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .export-history small { display: block; margin-top: 2px; color: var(--muted); }
 .export-date-range { margin-top: var(--dialog-section-gap); }
 .date-trigger { width: 100%; text-align: left; }
-.range-calendar { margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.range-endpoints { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: var(--muted); }
-.range-endpoints button { flex: 1; font-size: 12px; padding: 8px; background: transparent; }
+.range-calendar { width: min(300px, 100%); margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 11px; line-height: 1.4; }
+.range-endpoints { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--muted); }
+.range-endpoints button { flex: 1; min-width: 0; min-height: 26px; padding: 4px 6px; border-radius: 5px; background: transparent; font-size: 10.5px; line-height: 1.3; }
 .range-endpoints button[aria-pressed="true"] { background: var(--hover); color: var(--text); }
-.calendar-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.calendar-heading strong { font-size: 13px; font-weight: 500; }
-.calendar-heading button { border: 0; background: transparent; padding: 3px 10px; font-size: 22px; }
+.calendar-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.calendar-heading strong { font-size: 12px; font-weight: 500; }
+.calendar-heading button { width: 24px; height: 24px; min-height: 24px; border: 0; border-radius: 5px; background: transparent; padding: 0; font-size: 18px; line-height: 1; }
 .calendar-weekdays, .calendar-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
-.calendar-weekdays { text-align: center; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
-.calendar-days button { position: relative; min-width: 0; border: 0; padding: 8px 0; border-radius: 6px; background: transparent; font-size: 12px; }
+.calendar-weekdays { text-align: center; font-size: 10px; color: var(--muted); margin-bottom: 4px; }
+.calendar-days button { position: relative; min-width: 0; height: 24px; min-height: 24px; border: 0; padding: 0; border-radius: 4px; background: transparent; font-size: 11px; line-height: 1.3; }
 .calendar-days .outside-month { color: var(--muted); opacity: .55; }
 .calendar-days .in-range { background: var(--hover); border-radius: 0; }
 .calendar-days button[aria-pressed="true"] { background: var(--text); color: var(--bg); opacity: 1; }
 .calendar-days button[aria-current="date"] { text-decoration: underline; text-underline-offset: 3px; }
+.calendar-days button:disabled { color: var(--muted); opacity: .3; cursor: default; }
 .calendar-days .last-export-day::after { content: ""; position: absolute; width: 4px; height: 4px; border-radius: 50%; background: currentColor; bottom: 2px; left: calc(50% - 2px); }
-.calendar-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 11px; color: var(--muted); }
-.calendar-legend { flex: 1 1 120px; min-width: 0; }
+.calendar-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; font-size: 10px; color: var(--muted); }
+.calendar-legend { flex: 1 1 100%; min-width: 0; font-size: 10px; }
 .calendar-legend::before { content: "•"; padding-right: 5px; }
-.calendar-clear { margin-left: auto; font-size: 11px; border: 0; background: transparent; padding: 5px 8px; }
-.calendar-confirm { flex: none; font-size: 11px; padding: 7px 12px; border-color: var(--text); background: var(--text); color: var(--bg); }
+.calendar-clear, .calendar-confirm { min-height: 26px; padding: 4px 8px; border-radius: 5px; font-size: 10.5px; line-height: 1.3; }
+.calendar-clear { margin-left: auto; border: 0; background: transparent; }
+.calendar-confirm { flex: none; border-color: var(--text); background: var(--text); color: var(--bg); }
 .calendar-confirm:hover:not(:disabled) { background: var(--text); color: var(--bg); opacity: .9; }
+
+/* Compact date controls keep the full month readable without oversized cells. */
+:is(#filters-dialog, #export-dialog) {
+  width: min(480px, calc(100vw - 2 * var(--dialog-gutter)));
+  padding: 20px;
+  font-size: 12px;
+}
+:is(#filters-dialog, #export-dialog) h2 { font-size: 16px; }
+:is(#filters-dialog, #export-dialog) .help,
+:is(#filters-dialog, #export-dialog) .export-history { font-size: 11px; }
+:is(#filters-dialog, #export-dialog) .filter-section h3,
+:is(#filters-dialog, #export-dialog) .field-label { font-size: 12px; }
+:is(#filters-dialog, #export-dialog) .picker-trigger,
+:is(#filters-dialog, #export-dialog) .dialog-actions > button {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
 
 /* Shared top-layer menus stay out of dialog layout and scroll geometry. */
 .picker-options[data-popup-floating="true"],
@@ -858,4 +884,57 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
   color: var(--text);
   z-index: 1000;
 }
-.range-calendar[data-popup-floating="true"] .calendar-footer { position: sticky; bottom: 0; padding-top: 8px; background: var(--surface); }
+.range-calendar[data-popup-floating="true"] .calendar-footer { position: sticky; bottom: 0; padding-top: 4px; background: var(--surface); }
+
+.quiz-dialog { width: min(480px, calc(100vw - 2 * var(--dialog-gutter))); height: min(620px, calc(100dvh - 2 * var(--dialog-gutter))); padding: 20px; font-size: 12px; }
+.quiz-dialog h2 { font-size: 16px; }
+.quiz-dialog .help { font-size: 11px; }
+.quiz-dialog .picker-trigger, .quiz-dialog .dialog-actions > button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.quiz-dialog .field-label { font-size: 12px; font-weight: 500; }
+.quiz-intro { margin-top: 0; }
+.quiz-section { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.quiz-section > .field-label:first-child { margin-top: 0; }
+.quiz-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.quiz-mode { min-width: 0; min-height: 32px; padding: 6px; font-size: 11px; background: transparent; }
+.quiz-mode[aria-pressed="true"] { background: var(--raised); border-color: var(--text); }
+.quiz-combined { margin-top: 10px; min-width: 0; }
+.quiz-cues { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 6px; }
+.quiz-cues label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 11px; }
+.quiz-cues input { margin: 0; }
+.quiz-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.quiz-grid > div { min-width: 0; }
+.quiz-grid .field-label { margin-top: 0; }
+.quiz-scope-row { margin-top: 12px; grid-template-columns: minmax(0, 1.3fr) minmax(0, .7fr); }
+.quiz-date-range { margin-top: 12px; }
+.quiz-preview-row { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; }
+.quiz-preview-row > p { flex: 1; margin: 0; }
+#quiz-retry { min-height: 0; padding: 0; border: 0; font-size: 11px; }
+.quiz-primary { background: var(--text); border-color: var(--text); color: var(--bg); }
+.quiz-primary:hover:not(:disabled) { background: var(--text); color: var(--bg); opacity: .88; }
+.quiz-resume-region { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 10px 0; }
+.quiz-resume-region > p { flex: 1; margin: 0; }
+#quiz-resume { padding: 4px 8px; min-height: 30px; font-size: 11px; }
+.quiz-round-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#quiz-back { min-height: 30px; padding: 4px 0; border: 0; font-size: 11px; color: var(--muted); }
+#quiz-progress-text { margin: 0; font-variant-numeric: tabular-nums; }
+#quiz-progress { display: block; width: 100%; height: 4px; margin: 10px 0 20px; accent-color: var(--text); }
+#quiz-question-instruction { margin: 4px 0 16px; font-size: 16px; font-weight: 550; }
+.quiz-image-placeholder { display: flex; min-height: 116px; align-items: center; justify-content: center; flex-direction: column; gap: 8px; padding: 16px; margin: 0 0 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); background: var(--surface); text-align: center; font-size: 11px; }
+.quiz-meaning { padding: 14px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-line; }
+.quiz-audio { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-bottom: 16px; font-size: 12px; }
+.quiz-answer { display: block; width: 100%; min-height: 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 9px 11px; font-size: 15px; }
+.quiz-answer:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+.quiz-answer[readonly] { color: var(--muted); }
+.quiz-feedback:not(:empty) { margin-top: 14px; }
+.quiz-feedback p + p { margin-top: 4px; }
+.quiz-expected { font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
+.quiz-correct { color: var(--text); font-weight: 550; }
+.quiz-incorrect { color: var(--muted); }
+.quiz-results { padding: 32px 0; }
+.quiz-results h3 { font-size: 16px; font-weight: 550; }
+.quiz-score { font-size: 28px; margin: 12px 0; font-variant-numeric: tabular-nums; }
+#quiz-open > svg { transform-origin: 50% 50%; animation: quiz-notice 38s ease-in-out 6s infinite; }
+@keyframes quiz-notice { 0%, 1.8%, 100% { transform: rotate(0); } .35% { transform: rotate(-8deg); } .7% { transform: rotate(8deg); } 1.05% { transform: rotate(-5deg); } 1.4% { transform: rotate(4deg); } }
+body:has(dialog[open]) #quiz-open > svg, #quiz-open:hover > svg, #quiz-open:focus-visible > svg { animation: none; }
+@media (prefers-reduced-motion: reduce) { #quiz-open > svg { animation: none; } }
+@media (max-width: 520px) { .quiz-dialog { padding: 16px; } .quiz-grid { grid-template-columns: 1fr; gap: 0; } .quiz-grid > div + div .field-label { margin-top: 12px; } }

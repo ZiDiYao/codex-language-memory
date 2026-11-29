@@ -7,6 +7,7 @@ import { ALGORITHM, advance, memorySnapshot, recallRating } from './learning.js'
 import { importDesktopSnapshot } from './desktop-import.js';
 import { readActivity, recordActivityEvents } from './activity.js';
 import { deletedCaptureResults, scrubImportArchive } from './point-deletion.js';
+import { prepareQuizMaterial, quizPreview, quizStart, quizRead, quizAnswer, quizNext, quizAudioPoint } from './quiz.js';
 
 const json = (value) => JSON.stringify(value);
 const now = () => timestamp(new Date());
@@ -177,7 +178,13 @@ export class Repository {
       : `UPDATE lm_points SET ${columns.map((key, index) => `${key}=${slots[index]}`).join(',')}
           WHERE tenant_id=$1 AND id=$${values.length + 1} RETURNING *`;
     if (!insert) values.push(point.id);
-    return (await client.query(statement, values)).rows[0];
+    const persisted = (await client.query(statement, values)).rows[0];
+    // An old-schema migration fixture can still create its baseline records.
+    // Production readiness requires the quiz tables before traffic is accepted.
+    if (persisted.kind === 'word' && (persisted.meaning || persisted.explanation)
+        && (await client.query("SELECT to_regclass('lm_quiz_materials') AS name")).rows[0].name != null)
+      await prepareQuizMaterial(client, this.tenantId, persisted);
+    return persisted;
   }
 
   async save(requestId, items, source = 'automatic') {
@@ -664,4 +671,10 @@ export class Repository {
   get_point(id) { return this.getPoint(id); }
   record_review(id, requestId, review) { return this.recordReview(id, requestId, review); }
   reviewQueue(input) { return this.review(input); }
+  quiz_preview(input, options) { return quizPreview(this, input, options); }
+  quiz_start(input, options) { return quizStart(this, input, options); }
+  quiz_read(id) { return quizRead(this, id); }
+  quiz_audio_point(id, questionId) { return quizAudioPoint(this, id, questionId); }
+  quiz_answer(id, input) { return quizAnswer(this, id, input); }
+  quiz_next(id, input) { return quizNext(this, id, input); }
 }

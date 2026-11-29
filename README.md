@@ -32,6 +32,30 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 86 adds a server-owned vocabulary Quiz. Open the icon to the left of Profile,
+choose Random, Image, Audio, Meaning or Combined prompts, and filter by Saved,
+language, scene and date added. Quiz material is prepared when notes are saved or
+enriched, with a bounded background backfill for older words. Rounds, answer
+checks and resume state live in PostgreSQL. Image prompts currently show an
+explicit placeholder with a meaning clue. See [Quiz implementation](docs/quiz.md)
+for the image limitation and deployment requirements. The icon makes a brief,
+infrequent motion that stops while a dialog is open or reduced motion is enabled.
+
+Beta 85 makes Filters and Export more compact, with smaller type and controls.
+Their calendars use a 300px-wide surface, 24px date cells and tighter spacing,
+so a complete month remains visible in a typical desktop dialog. Filters places
+Date range last, immediately above its actions, matching Export's field order.
+
+Beta 84 keeps Filters and Export calendars inside their parent dialog, with
+internal scrolling when space is limited. Both calendars stop at the user's
+local current date, including keyboard navigation and restored selections;
+future custom ranges are also rejected before count and export requests.
+
+Beta 83 fixes confirmed deletion in the native app by forwarding the validated
+request through the page bridge, retaining account checks. Dropdown counts stay
+on one line and use compact K/M units for large totals, with exact values in
+tooltips and accessible names. This release requires a full native runtime rebuild.
+
 Beta 82 preloads All entries, Saved and Not saved totals in the background as
 the library initializes, including when restoring saved filters. Opening the
 dropdown reuses completed or in-flight totals instead of clearing and requesting

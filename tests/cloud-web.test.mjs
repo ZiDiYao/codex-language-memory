@@ -108,6 +108,61 @@ test("saved-frequency totals use the authenticated read route and the full other
   assert.match(calls[0].options.headers.Authorization, /^Bearer /);
 });
 
+test("Quiz configuration, answers and advancement stay on authenticated backend routes with stable request IDs", async () => {
+  const { session } = sessionFixture(), calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return Response.json({ session: { status: "active" } });
+  } });
+  const session_id = "90f5b3ef-a295-4339-8eae-7d2a37c27bbf";
+  const question_id = "68e12187-634c-4cd2-b451-8a817167dd89";
+  const request_id = "808910af-af8e-41ad-a961-99b785e71055";
+  const selection = { scope: { language: "en", favorite: true, scene: "Food & cooking",
+    date_field: "created_at", start_at: "2026-11-01T04:00:00Z" }, mode: "combined", modes: ["image", "meaning"], count: 10 };
+  await transport.request("api", { action: "quiz/preview", arguments: selection });
+  await transport.request("api", { action: "quiz/start", arguments: { ...selection, request_id } });
+  await transport.request("api", { action: "quiz/read", arguments: { session_id } });
+  const answer = { session_id, question_id, answer: "réserver", request_id };
+  for (let retry = 0; retry < 2; retry++) await transport.request("api", { action: "quiz/answer", arguments: answer });
+  await transport.request("api", { action: "quiz/next", arguments: { session_id, question_id, request_id } });
+  assert.deepEqual(calls.map(({ url, options }) => [new URL(url).pathname, options.method]), [
+    ["/v1/quiz/preview", "POST"], ["/v1/quiz/sessions", "POST"], [`/v1/quiz/sessions/${session_id}`, "GET"],
+    [`/v1/quiz/sessions/${session_id}/answers`, "POST"], [`/v1/quiz/sessions/${session_id}/answers`, "POST"],
+    [`/v1/quiz/sessions/${session_id}/next`, "POST"],
+  ]);
+  assert.deepEqual(JSON.parse(calls[0].options.body), selection);
+  assert.equal(calls[2].options.body, undefined);
+  assert.deepEqual(JSON.parse(calls[3].options.body), { question_id, answer: "réserver", request_id });
+  assert.equal(calls[3].options.body, calls[4].options.body, "a retry cannot become a second attempt");
+  for (const { url, options } of calls) {
+    assert.equal(new URL(url).search, "");
+    assert.equal(options.credentials, "omit");
+    assert.match(options.headers.Authorization, /^Bearer /);
+    assert.equal(url.includes("réserver"), false);
+  }
+  for (const args of [{ session_id: "../settings" }, { session_id, user_id: "another-tenant" }])
+    await assert.rejects(transport.request("api", { action: "quiz/read", arguments: args }), /invalid/);
+  await assert.rejects(transport.request("api", { action: "quiz/next", arguments: {
+    session_id, question_id: "../questions", request_id,
+  } }), /invalid/);
+  assert.equal(calls.length, 6);
+});
+
+test("Quiz pronunciation is bound to the current server question and rejects incomplete or unsafe IDs", async () => {
+  const { session } = sessionFixture(), calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options }); return new Response(new Uint8Array([1, 2]), { headers: { "Content-Type": "audio/wav" } });
+  } });
+  const payload = { record_id: 7, quiz_session_id: "90f5b3ef-a295-4339-8eae-7d2a37c27bbf",
+    quiz_question_id: "68e12187-634c-4cd2-b451-8a817167dd89" };
+  await transport.request("audio", payload);
+  assert.equal(calls[0].url, `https://memory.example/v1/quiz/sessions/${payload.quiz_session_id}/questions/${payload.quiz_question_id}/audio`);
+  assert.equal(calls[0].options.method, "GET");
+  assert.equal(calls[0].options.body, undefined);
+  for (const patch of [{ quiz_question_id: undefined }, { quiz_session_id: "../points/7" }, { quiz_question_id: "x?answer=secret" }])
+    await assert.rejects(transport.request("audio", { ...payload, ...patch }), /invalid/);
+  assert.equal(calls.length, 1);
+});
+
 test("activity routes send only timezone or bounded interaction events under the authenticated account", async () => {
   const { session } = sessionFixture();
   const calls = [];

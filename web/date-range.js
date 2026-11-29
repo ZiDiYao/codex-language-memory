@@ -62,7 +62,9 @@ export class DateRange {
       else if (event.key === "Home") date.setDate(date.getDate() - (date.getDay() + 6) % 7);
       else if (event.key === "End") date.setDate(date.getDate() + 6 - (date.getDay() + 6) % 7);
       else return;
-      event.preventDefault(); this.month = localDate(date); this.render(localDate(date));
+      const today = localDate(), requested = localDate(date);
+      const destination = requested > today ? today : requested;
+      event.preventDefault(); this.month = destination; this.render(destination);
     });
     this.render();
   }
@@ -78,6 +80,9 @@ export class DateRange {
   }
 
   setRange({ from = "", through = "" } = {}) {
+    const today = localDate();
+    from = from > today ? today : from;
+    through = through > today ? today : through;
     this.from = from; this.through = through;
     this.pendingRange = this.expanded ? { from, through } : null;
     this.endpoint = from && !through ? "end" : "start";
@@ -89,6 +94,7 @@ export class DateRange {
 
   async open() {
     if (this.expanded) return;
+    this.setRange({ from: this.from, through: this.through });
     this.expanded = true;
     this.pendingRange = { from: this.from, through: this.through };
     this.month = this.from || this.through || localDate();
@@ -132,7 +138,9 @@ export class DateRange {
 
   confirm() {
     const range = this.pendingRange;
+    const today = localDate();
     if (!this.expanded || !range || Boolean(range.from) !== Boolean(range.through) ||
+        range.from > today || range.through > today ||
         (range.from && range.through && range.from > range.through)) return;
     const changed = this.from !== range.from || this.through !== range.through;
     this.from = range.from; this.through = range.through;
@@ -143,10 +151,14 @@ export class DateRange {
   changeMonth(amount) {
     const date = calendarDate(this.month.slice(0, 7) + "-01");
     date.setMonth(date.getMonth() + amount);
+    if (localDate(date).slice(0, 7) > localDate().slice(0, 7)) return;
     this.month = localDate(date); this.render();
   }
 
   render(focusDate) {
+    const today = localDate();
+    if (this.month > today) this.month = today;
+    if (focusDate > today) focusDate = today;
     const { from, through } = this.pendingRange ?? this;
     this.triggerLabel.textContent = this.summary();
     this.trigger.dataset.selected = String(Boolean(this.from || this.through));
@@ -160,32 +172,35 @@ export class DateRange {
     this.host.querySelector(".calendar-heading strong").textContent = this.dayLabel(this.month, {month:"long",year:"numeric"});
     this.host.querySelector(".calendar-prev").setAttribute("aria-label", this.t("exportPreviousMonth"));
     this.host.querySelector(".calendar-next").setAttribute("aria-label", this.t("exportNextMonth"));
+    this.host.querySelector(".calendar-next").disabled = this.month.slice(0, 7) >= today.slice(0, 7);
     this.host.querySelector(".calendar-clear").textContent = this.t("exportAllTime");
     this.confirmButton.textContent = this.t("calendarConfirm");
-    this.confirmButton.disabled = !this.expanded || Boolean(from) !== Boolean(through) || Boolean(from && through && from > through);
+    this.confirmButton.disabled = !this.expanded || Boolean(from) !== Boolean(through) || from > today || through > today || Boolean(from && through && from > through);
     this.days.setAttribute("aria-label", this.t(this.endpoint === "start" ? "exportFrom" : "exportThrough"));
     const weekdays = this.host.querySelector(".calendar-weekdays");
     weekdays.replaceChildren(...calendarDays("2026-06-01").slice(0, 7).map(value => {
       const span = document.createElement("span");
       span.textContent = this.dayLabel(value, {weekday:"narrow"}); return span;
     }));
-    const focus = focusDate || through || from || localDate();
+    const requestedFocus = focusDate || through || from || today;
+    const focus = requestedFocus > today ? today : requestedFocus;
     const values = calendarDays(this.month);
     const tabStop = values.includes(focus) ? focus : this.month.slice(0, 7) + "-01";
     this.days.replaceChildren(...values.map(value => {
       const button = document.createElement("button");
       button.type = "button"; button.dataset.date = value;
       button.textContent = String(calendarDate(value).getDate());
-      button.tabIndex = value === tabStop ? 0 : -1;
+      button.disabled = value > today;
+      button.tabIndex = !button.disabled && value === tabStop ? 0 : -1;
       button.setAttribute("aria-label", this.dayLabel(value, {dateStyle:"full"}));
       button.setAttribute("aria-pressed", String(value === from || value === through));
-      if (value === localDate()) button.setAttribute("aria-current", "date");
+      if (value === today) button.setAttribute("aria-current", "date");
       button.classList.toggle("outside-month", value.slice(0,7) !== this.month.slice(0,7));
       button.classList.toggle("in-range", Boolean(from && through && value > from && value < through));
       button.classList.toggle("last-export-day", value === this.marker);
       if (value === this.marker) button.title = this.t("exportLastThrough", {day:this.dayLabel(value)});
       button.addEventListener("click", () => {
-        if (!this.expanded || !this.pendingRange) return;
+        if (!this.expanded || !this.pendingRange || value > localDate()) return;
         this.pendingRange = !from && through && this.endpoint === "start"
           ? selectDate(through, value, "end") : selectDate(from, value, this.endpoint);
         this.endpoint = this.pendingRange.through ? "start" : "end";

@@ -125,7 +125,22 @@ const activityEvent = z.object({ event_id: z.string().uuid().transform(value => 
   kind: z.enum(['button', 'pronunciation']), occurred_at: z.string().max(40).datetime({ offset: true }),
 }).strict();
 const activityEvents = z.object({ events: z.array(activityEvent).min(1).max(20) }).strict();
-export const schemas = { activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
+const quizCue = z.enum(['image', 'audio', 'meaning']);
+const quizScope = z.object({ language: defaultNull(language), scene: defaultNull(sceneName),
+  favorite: defaultNull(z.boolean()), date_field: z.literal('created_at').default('created_at'),
+  start_at: defaultNull(utcInstant), end_at: defaultNull(utcInstant),
+}).strict().refine(value => value.start_at == null || value.end_at == null || value.start_at < value.end_at,
+  { message: 'invalid_request' });
+const quizOptions = { scope: quizScope.default({}), mode: z.enum(['random', 'image', 'audio', 'meaning', 'combined']).default('random'),
+  modes: z.array(quizCue).min(1).max(3).refine(value => new Set(value).size === value.length).optional(),
+  count: z.number().int().min(1).max(50).default(10) };
+const quizValid = value => value.mode !== 'combined' || value.modes === undefined || value.modes.length >= 2;
+const quizPreview = z.object({ ...quizOptions, request_id: requestId.optional() }).strict().refine(quizValid, { message: 'invalid_request' });
+const quizStart = z.object({ ...quizOptions, request_id: requestId }).strict().refine(quizValid, { message: 'invalid_request' });
+const quizSessionId = z.string().uuid().transform(value => value.toLowerCase());
+const quizAnswer = z.object({ question_id: quizSessionId, answer: string({ min: 1, max: 500, trim: false }), request_id: requestId }).strict();
+const quizNext = z.object({ question_id: quizSessionId, request_id: requestId }).strict();
+export const schemas = { quizPreview, quizStart, quizAnswer, quizNext, quizSessionId, activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
   KnowledgePoint: point, Patch: patch, Review: review, LearningSettings: settings, SettingsPatch: settingsPatch,
   Query: query, SceneQuery: sceneQuery, ReviewQuery: reviewQuery, Capture: capture, PointUpdate: pointUpdate, ReviewAttempt: reviewAttempt,
 };

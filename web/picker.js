@@ -1,4 +1,13 @@
 import { AnchoredPopup } from "./popup.js";
+import { formatCount, formatExactCount } from "./count-format.js";
+
+function appendCount(button, value) {
+  const count = document.createElement("small");
+  count.textContent = formatCount(value);
+  count.title = formatExactCount(value);
+  count.setAttribute("aria-hidden", "true");
+  button.append(count);
+}
 
 /** Small accessible listbox with the same styling as the surrounding page. */
 export class Picker {
@@ -83,24 +92,29 @@ export class Picker {
 
   setLabel(label) {
     this.label = label;
-    this.button.setAttribute("aria-label", label);
+    this.updateButtonLabel();
     this.list.setAttribute("aria-label", label);
     if (!this.options.some((option) => option.value === this.value)) this.render();
+  }
+
+  updateButtonLabel(selected = this.options.find((option) => option.value === this.value)) {
+    const label = this.showSelectedCount && selected?.count !== undefined
+      ? `${this.label}: ${selected.label}, ${formatExactCount(selected.count)}`
+      : this.label;
+    this.button.setAttribute("aria-label", label);
   }
 
   render() {
     this.rendering = true;
     const focusedIndex = [...this.list.children].indexOf(document.activeElement);
-    this.button.setAttribute("aria-label", this.label);
     this.list.setAttribute("aria-label", this.label);
     const selectedLabel = document.createElement("span");
     const selected = this.options.find((option) => option.value === this.value);
+    this.updateButtonLabel(selected);
     selectedLabel.textContent = selected?.label || this.label;
     this.button.replaceChildren(selectedLabel);
     if (this.showSelectedCount && selected?.count !== undefined) {
-      const count = document.createElement("small");
-      count.textContent = selected.count;
-      this.button.append(count);
+      appendCount(this.button, selected.count);
     }
     this.list.replaceChildren(
       ...this.options.map((option) => {
@@ -116,9 +130,8 @@ export class Picker {
         label.textContent = option.label;
         button.append(label);
         if (option.count !== undefined) {
-          const count = document.createElement("small");
-          count.textContent = option.count;
-          button.append(count);
+          appendCount(button, option.count);
+          button.setAttribute("aria-label", `${option.label}, ${formatExactCount(option.count)}`);
         }
         button.addEventListener("click", () => {
           this.close(true);

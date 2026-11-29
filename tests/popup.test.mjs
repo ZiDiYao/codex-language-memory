@@ -15,11 +15,11 @@ function emitter(extra = {}) {
   }, extra);
 }
 
-function fixture({ width = 320, height = 480, top = 120, left = 16, anchorWidth = 288, naturalWidth = anchorWidth, naturalHeight = 420, native = true, kind = "calendar" } = {}) {
+function fixture({ width = 320, height = 480, top = 120, left = 16, anchorWidth = 288, naturalWidth = anchorWidth, naturalHeight = 420, native = true, kind = "calendar", dialogBounds } = {}) {
   const viewport = emitter({ width, height, offsetLeft: 0, offsetTop: 0 });
   const view = emitter({ innerWidth: width, innerHeight: height, visualViewport: viewport });
   const document = emitter({ defaultView: view });
-  const dialog = emitter({ open: true });
+  const dialog = emitter({ open: true, ...(dialogBounds ? { getBoundingClientRect: () => ({ ...dialogBounds }) } : {}) });
   const rect = { top, left, width: anchorWidth, height: 36, bottom: top + 36, right: left + anchorWidth };
   const anchor = { isConnected: true, getBoundingClientRect: () => ({ ...rect }), closest: () => dialog };
   let shown = false, shows = 0, hides = 0, dismissed = 0;
@@ -58,16 +58,76 @@ test("floating calendars stay within a narrow viewport and use their own scrolla
 test("surfaces flip above low anchors and follow viewport resize and anchor movement", async () => {
   const f = fixture({ width: 1280, height: 720, top: 640, left: 800, anchorWidth: 450, naturalHeight: 300 });
   await f.popup.show();
+  assert.equal(f.panel.style.width, "300px", "a calendar stays compact even when its trigger is wider");
   assert.equal(f.panel.style.top, "334px");
   f.rect.left = 100; f.rect.right = 550;
   f.document.fire("scroll", { target: f.dialog });
   assert.equal(f.panel.style.left, "100px");
   f.viewport.width = 400; f.rect.left = 16; f.rect.right = 466;
   f.viewport.fire("resize");
-  assert.equal(f.panel.style.width, "376px"); assert.equal(f.panel.style.left, "12px");
+  assert.equal(f.panel.style.width, "300px"); assert.equal(f.panel.style.left, "16px");
   f.rect.top = -100; f.rect.bottom = -64;
   f.document.fire("scroll", { target: f.dialog });
   assert.equal(f.panel.hidden, true); assert.equal(f.dismissed(), 1);
+});
+
+test("Filters and Export calendars fit inside the enclosing modal even with a large viewport", async () => {
+  for (const native of [true, false]) for (const anchorTop of [220, 500]) {
+    const dialogBounds = { left: 400, right: 960, top: 100, bottom: 650 };
+    const f = fixture({ width: 1440, height: 900, top: anchorTop, left: 424,
+      anchorWidth: 512, naturalHeight: 600, dialogBounds, native });
+    await f.popup.show();
+    const panel = f.panel.getBoundingClientRect();
+    assert.equal(panel.width, 300, "wide Filters and Export triggers do not stretch the calendar");
+    assert.ok(panel.left >= dialogBounds.left + 12);
+    assert.ok(panel.left + panel.width <= dialogBounds.right - 12);
+    assert.ok(panel.top >= dialogBounds.top + 12);
+    assert.ok(panel.bottom <= dialogBounds.bottom - 12);
+    assert.ok(panel.height < 600, "the calendar scrolls within its own available space");
+    assert.equal(f.dialog.scrollTop, undefined);
+    await f.popup.hide();
+  }
+});
+
+test("short narrow dialogs constrain oversized calendars and allow overlap instead of overflowing", async () => {
+  const dialogBounds = { left: 300, right: 580, top: 200, bottom: 400 };
+  const f = fixture({ width: 1200, height: 800, top: 270, left: 310,
+    anchorWidth: 260, naturalHeight: 500, dialogBounds });
+  await f.popup.show();
+  assert.equal(f.panel.style.width, "256px");
+  assert.equal(f.panel.style.left, "312px");
+  assert.equal(f.panel.style.top, "212px");
+  assert.equal(f.panel.style.maxHeight, "176px");
+  assert.equal(f.panel.getBoundingClientRect().bottom, 388);
+  await f.popup.hide();
+});
+
+test("calendar bounds follow modal resizing and the visual viewport intersection", async () => {
+  const dialogBounds = { left: 300, right: 860, top: 100, bottom: 700 };
+  const f = fixture({ width: 1280, height: 900, top: 220, left: 324,
+    anchorWidth: 512, naturalHeight: 500, dialogBounds });
+  const observed = [];
+  let observer;
+  f.view.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observer = this; }
+    observe(node) { observed.push(node); }
+    disconnect() {}
+  };
+  await f.popup.show();
+  assert.deepEqual(observed, [f.anchor, f.dialog]);
+  Object.assign(dialogBounds, { right: 640, bottom: 520 });
+  observer.callback();
+  assert.equal(f.panel.style.width, "300px");
+  assert.ok(f.panel.getBoundingClientRect().bottom <= 508);
+  f.viewport.offsetLeft = 350;
+  f.viewport.width = 260;
+  f.viewport.height = 420;
+  f.viewport.fire("resize");
+  const panel = f.panel.getBoundingClientRect();
+  assert.ok(panel.left >= 362);
+  assert.ok(panel.left + panel.width <= 598);
+  assert.ok(panel.bottom <= 408);
+  await f.popup.hide();
 });
 
 test("a close finishing after a reopen cannot hide the newly opened popover", async () => {

@@ -98,6 +98,9 @@ test('speech is opt-in and DeepSeek never borrows another vendor credential', ()
   const compatible = loadConfig({ ...base, SAYROVE_SPEECH_PROVIDER: 'openai-compatible',
     SAYROVE_SPEECH_BASE_URL: 'https://voice.example/v1', SAYROVE_SPEECH_MODEL: 'chosen-model', DEEPSEEK_API_KEY: 'wrong-vendor' });
   assert.equal(compatible.speechApiKey, null);
+  assert.deepEqual(createSpeechService().supportedLanguages, []);
+  assert.ok(createSpeechService({ provider: 'deepseek', apiKey: 'fixture' }).supportedLanguages.includes('en'));
+  assert.equal(createSpeechService({ provider: 'openai-compatible', apiKey: 'fixture', model: 'fixture', baseUrl: 'https://voice.example' }).supportedLanguages, null);
   assert.equal(createSpeechService({ provider: compatible.speechProvider, apiKey: compatible.speechApiKey,
     model: compatible.speechModel, voice: compatible.speechVoice, baseUrl: compatible.speechBaseUrl }).enabled, false);
   for (const value of ['http://voice.example', 'https://user:secret@voice.example', 'https://voice.example?key=secret'])

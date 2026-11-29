@@ -8,6 +8,7 @@ import { RecordFeed } from "./record-feed.js";
 import { languageSelection, enrichmentSummary, savedFilters, savedSelection, matchesSaved } from "./history-model.js";
 import { sceneSelection, sceneLabel } from "./scene-model.js";
 import { ExportDialog } from "./export-dialog.js";
+import { QuizDialog } from "./quiz-dialog.js";
 import { AdvancedFilters } from "./advanced-filters.js";
 import { DeleteDialog, renderDeleteAction } from "./delete-dialog.js";
 import { advancedFilters, advancedFilterCount } from "./advanced-filter-model.js";
@@ -27,6 +28,8 @@ const available = capabilities();
 const runtime = globalThis.languageMemoryRuntime;
 const localAccount = !runtime && $("#local-profile-open");
 let localProfile;
+let quizDialog;
+let quizAudioButton;
 let accountPaused = false;
 let accountDraftBlocked = false;
 let sourceRevision = 0;
@@ -63,7 +66,12 @@ const pronunciation = new PronunciationController({
   canPlay: () => speechAvailable() && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(),
   requestAudio: async (recordId) => {
     const source = sourceRevision;
-    const response = await request("audio", { record_id: recordId });
+    const session = quizAudioButton?.isConnected && quizAudioButton.dataset.recordId === String(recordId)
+      ? quizDialog?.run.session : null;
+    const response = await request("audio", { record_id: recordId,
+      ...(session?.question?.record_id === recordId ? {
+        quiz_session_id: session.id, quiz_question_id: session.question.id,
+      } : {}) });
     if (source !== sourceRevision) throw new Error("accountSuperseded");
     return response;
   },
@@ -75,7 +83,8 @@ const pronunciation = new PronunciationController({
       speechButton.removeAttribute("aria-busy");
       speechButton.classList.remove("is-speaking");
     }
-    speechButton = state ? editors.get(state.recordId)?.card.querySelector(".entry-listen") : null;
+    speechButton = state ? (quizAudioButton?.isConnected && quizAudioButton.dataset.recordId === String(state.recordId)
+      ? quizAudioButton : editors.get(state.recordId)?.card.querySelector(".entry-listen")) : null;
     if (speechButton) {
       speechButton.setAttribute("aria-pressed", String(state.phase !== "ready"));
       speechButton.setAttribute("aria-busy", String(state.phase === "loading"));
@@ -94,6 +103,7 @@ const pronunciation = new PronunciationController({
   },
   onError(error) {
     if (["cloud_not_connected", "account_changed"].includes(error.message)) localProfile?.session.refresh();
+    if (quizDialog?.root?.open && quizAudioButton) { quizDialog.audioError(error); return; }
     if (error.message === "speechTapToPlay") { notice("speechTapToPlay"); return; }
     showError(error);
   },
@@ -231,6 +241,16 @@ const filterDialog = new AdvancedFilters($("#filters-dialog"), {
   onApplied: (filters) => notice(advancedFilterCount(filters) ? "filterAppliedNotice" : "filterClearedNotice"),
   onResetFailed: () => notice("filterResetFailed", true),
 });
+quizDialog = new QuizDialog($("#quiz-dialog"), {
+  t, api, getLocale: () => locale, getCatalog: () => catalog, getFilters: filters,
+  languageName, flushEditors, getSource: () => sourceRevision,
+  playAudio: (recordId, button) => {
+    quizAudioButton = button;
+    button.dataset.recordId = String(recordId);
+    return pronunciation.toggle(recordId);
+  },
+  stopAudio: () => { pronunciation.stop(); quizAudioButton = null; },
+});
 const entryViews = new EntryViews({
   request: (record_id) => api("points/view", { record_id }),
   canUse: () => ready && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(),
@@ -239,6 +259,7 @@ const entryViews = new EntryViews({
   },
 });
 $("#export-open").hidden = !available.export;
+$("#quiz-open").hidden = true;
 
 function renderLanguagePreferences() {
   const codes = [...new Set(["en", "zh", "ja", "ko", "fr", "es", ...catalog.languages,
@@ -293,7 +314,7 @@ function renderSaved() {
   savedPicker.setLabel(t("savedFilterLabel"));
   savedPicker.setOptions([["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]
     .map(([value, key]) => ({ value, label: t(key),
-      ...(counts ? { count: new Intl.NumberFormat(locale).format(values[value]) }
+      ...(counts ? { count: values[value] }
         : current && savedCounts.state === "loading" ? { count: "…" } : {}) })));
   savedPicker.setValue(selectedSaved);
 }
@@ -424,7 +445,10 @@ async function flushLearningInstructions() {
 if (runtime) {
   runtime.activity = activity;
   runtime.stopPronunciation = () => pronunciation.stop();
-  runtime.invalidateLearningInstructions = () => { deleteDialog.invalidate(); learningInstructions.invalidate(); };
+  runtime.invalidateLearningInstructions = () => {
+    deleteDialog.invalidate(); learningInstructions.invalidate(); quizDialog.invalidate();
+    $("#quiz-open").disabled = !!runtime.isPaused?.();
+  };
   runtime.saveHistoryPosition = historyLifecycle.save;
   runtime.invalidateHistoryPosition = historyLifecycle.invalidate;
   runtime.invalidateSavedCounts = () => savedCounts.invalidate();
@@ -433,6 +457,7 @@ if (runtime) {
     if (!(await flushEditors()) || !(await flushLearningInstructions())) return false;
     await historyPosition.flush();
     pronunciation.stop();
+    quizDialog.invalidate();
     activity.invalidate();
     entryViews.invalidate();
     savedCounts.invalidate();
@@ -471,6 +496,7 @@ function applyLocale() {
   filterDialog?.relabel();
   refreshEditorLocales();
   exportDialog?.relabel();
+  quizDialog?.relabel();
   localProfile?.relabel();
   activity.relabel();
   learningInstructions.relabel();
@@ -513,6 +539,8 @@ async function api(action, arguments_ = {}) {
   if (!action.startsWith("account/") && source !== sourceRevision) throw new Error("accountSuperseded");
   if (!action.startsWith("account/") && (data.error === "cloud_not_connected" || data.error === "account_changed"))
     localProfile?.session.refresh();
+  if (action.startsWith("quiz/") && (!response.ok || data.status === "failed" || data.status === "not_found"))
+    throw new Error(data.error || (data.status === "not_found" ? "not_found" : "quizRequestFailed"));
   if (!response.ok)
     throw new Error(
       messages[locale][data.error]
@@ -562,6 +590,8 @@ function renderSettings() {
   renderLanguagePreferences();
   learningInstructions.load(settings);
   renderSpeechAvailability();
+  $("#quiz-open").hidden = settings?._capabilities?.quiz !== true;
+  $("#quiz-open").disabled = accountPaused || accountDraftBlocked || !!runtime?.isPaused?.();
 }
 function card(record, expanded = false) {
   const details = element("details", undefined, "history-entry");
@@ -1046,6 +1076,9 @@ $("#settings-open").addEventListener("click", async () => {
   }
 });
 $("#export-open").addEventListener("click", () => { if (available.export) exportDialog?.open(); });
+$("#quiz-open").addEventListener("click", () => {
+  if (ready && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.() && settings?._capabilities?.quiz === true) void quizDialog.open();
+});
 $("#filters-open").addEventListener("click", () => {
   if (ready && !accountPaused && (!switchingFilters || filterDialog.resetting)) filterDialog.open();
 });
@@ -1103,7 +1136,7 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
 window.addEventListener("beforeunload", (event) => {
   if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { deleteDialog.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
+window.addEventListener("pagehide", () => { deleteDialog.invalidate(); quizDialog.dispose(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
 window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
 window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
@@ -1171,6 +1204,7 @@ if (localAccount) {
         historyPosition.invalidate();
         clearTimeout(searchTimer);
         pronunciation.stop();
+        quizDialog.invalidate();
         activity.invalidate();
         entryViews.invalidate();
         learningInstructions.invalidate();
@@ -1179,6 +1213,7 @@ if (localAccount) {
       $("#records-panel").inert = next && !accountDraftBlocked;
       $("#settings-open").disabled = next;
       $("#export-open").disabled = next;
+      $("#quiz-open").disabled = next;
       if (accountDraftBlocked) {
         $("#records-panel").querySelectorAll("button, input").forEach((node) => { node.disabled = true; });
         $("#records-panel").querySelectorAll("textarea").forEach((node) => { node.readOnly = true; });
@@ -1192,6 +1227,7 @@ if (localAccount) {
       entryViews.invalidate();
       learningInstructions.invalidate();
       exportDialog.invalidate();
+      quizDialog.invalidate();
       setAccountEpoch(status.epoch);
       if (previous && hasDirtyEditors()) {
         accountDraftBlocked = true;
@@ -1212,6 +1248,7 @@ if (localAccount) {
       clearRecords();
       $("#records").removeAttribute("aria-busy");
       settings = undefined;
+      $("#quiz-open").hidden = true;
       settingsWriteError = null;
       versions = undefined;
       catalog = { languages: [], counts: {}, kinds: {}, by_language: {} };

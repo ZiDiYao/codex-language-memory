@@ -1,0 +1,71 @@
+# Vocabulary Quiz
+
+The Quiz entry sits immediately before Profile in the native and cloud headers.
+Its modal reuses the existing dialogs, pickers, local date calendar, compact type,
+outside-click dismissal and Escape behavior. Dates remain the last scope control.
+
+## Learner flow
+
+Choose Random, Image, Audio, Meaning or Combined. Combined presents at least two
+selected cues on the same question; Random chooses a cue on the server for each
+word. Scope defaults to Saved words and supports all entries or Not saved,
+language, scene and inclusive local dates added. Rounds contain at most the
+selected 10, 20 or 50 eligible prepared words, sampled across the complete scope.
+
+The server returns one question without its answer. The learner types an answer,
+submits it, sees feedback and advances explicitly. Case and Unicode whitespace
+are normalized; spelling is not graded by a fuzzy browser comparison. An
+ambiguous network failure retains the same idempotency key for a retry. Closing
+the modal or reloading does not erase a round: the preview discovers an unfinished
+session for explicit resume. Account changes invalidate all private UI state.
+
+## Preparation and persistence
+
+Node extension migration `0007_quiz` adds tenant-scoped materials, sessions and
+questions. Existing words are backfilled in bounded background batches. Rich
+saves and enrichment commits refresh materials; starting a round does not invoke
+a language model. Current material is derived from a saved word's meaning or
+explanation, with the answer masked out of the clue. Unready words are reported
+separately from ready words.
+
+Audio uses the authenticated saved-record speech service. Audio-only starts are
+unavailable when that service is disabled, and Random excludes audio in that
+case. Changed or deleted source words cannot play new audio against an old
+expected answer. Source deletion also removes its Quiz material and questions.
+
+Quiz attempts and scores are Quiz records. They do not add vocabulary encounters
+or infer FSRS/mastery results. No public MCP learning tools were added: the native
+page forwards a fixed allowlist through its account-bound app bridge.
+
+## Images
+
+This release uses an explicit image placeholder and a meaning clue. It does not
+present an unverified URL or a generic illustration as a verified picture of the
+word. Abstract words can retain an image context plus a definition when verified
+images are added later.
+
+DeepSeek's current [Web Tools](https://api-docs.deepseek.com/guides/web_tools/)
+support web search, but the documented image-search workflow describes searching
+from an input image and does not establish reliable word-to-image retrieval.
+Its separate [Search API](https://api-docs.deepseek.com/guides/search/) does not
+support image search. [Vision](https://api-docs.deepseek.com/guides/vision/)
+can verify a candidate against a specific meaning, once a trustworthy image
+source is available. The current note-generation adapter uses strict JSON and
+rejects server tool calls, so media lookup needs a separate adapter rather than
+silently changing note generation. No production image search was performed.
+
+## Deployment
+
+Deploy the Node backend with its normal pre-deploy migration before enabling the
+updated clients. REST and MCP settings advertise `_capabilities.quiz`; clients
+keep the entry hidden when an older backend does not advertise support. Build
+both the native MCP page and cloud web assets from the same source. The native
+runtime includes new validated Quiz bridge modules and needs a full rebuild.
+
+The REST routes are `POST /v1/quiz/preview`, `POST /v1/quiz/sessions`,
+`GET /v1/quiz/sessions/:id`, `POST /v1/quiz/sessions/:id/answers` and
+`POST /v1/quiz/sessions/:id/next`. Session and question IDs are UUIDs. Scope and
+answers are request bodies, never URL query strings. Every operation is
+authenticated and tenant scoped; mutations require the write scope.
+Question audio uses `GET /v1/quiz/sessions/:id/questions/:question_id/audio`,
+with source checks before synthesis and again before delivering playable bytes.

@@ -14,9 +14,14 @@ const REST_METHODS = Object.freeze({
   "/v1/languages": ["GET"], "/v1/changes": ["GET"],
   "/v1/desktop-imports": ["POST"],
   "/v1/activity": ["GET"], "/v1/activity/events": ["POST"],
+  "/v1/quiz/preview": ["POST"], "/v1/quiz/sessions": ["POST"],
 });
+const QUIZ_SESSION_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})(?:\/(answers|next))?$/;
+const QUIZ_AUDIO_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})\/questions\/([a-fA-F0-9-]{36})\/audio$/;
 const restMethods = (path) => REST_METHODS[path] ?? (/^\/v1\/points\/\d+$/.test(path) ? ["GET", "PATCH", "DELETE"]
-  : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"] : null);
+  : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"]
+    : QUIZ_SESSION_PATH.test(path) ? [path.endsWith('/answers') || path.endsWith('/next') ? 'POST' : 'GET']
+      : QUIZ_AUDIO_PATH.test(path) ? ['GET'] : null);
 
 export class APIError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
@@ -107,7 +112,7 @@ function queryArguments(search, model) {
 
 function resultStatus(result) {
   if (result?.status === "not_found") return 404;
-  if (result?.status === "failed") return ["edit_conflict", "identity_conflict", "request_id_conflict", "import_source_conflict"].includes(result.error) ? 409 : 400;
+  if (result?.status === "failed") return ["edit_conflict", "identity_conflict", "request_id_conflict", "import_source_conflict", "stale_question", "question_answered", "answer_required"].includes(result.error) ? 409 : 400;
   return 200;
 }
 
@@ -142,6 +147,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       if (request.method === "GET" && path === "/.well-known/oauth-protected-resource/mcp") return send(response, 200, metadata);
       if (path !== "/mcp" && !path.startsWith("/v1/")) throw new APIError(404, "not_found");
       const principal = path === "/v1/desktop-imports" || /^\/v1\/points\/\d+\/view$/.test(path)
+        || (path.startsWith('/v1/quiz/') && path !== '/v1/quiz/preview' && request.method === 'POST')
         ? await authenticate(request, writeConfig, verifyWrite) : await authenticate(request, config, verify);
       if (path === "/mcp") {
         // No shared MCP server, session map, global principal or user-controlled user_id.
@@ -167,8 +173,53 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call("import_desktop", await readJson(request, MAX_DESKTOP_IMPORT_BODY));
       }
-      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, activity: true } };
+      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
+      else if (['/v1/quiz/preview', '/v1/quiz/sessions'].includes(path) && request.method === 'POST') {
+        if (url.search) throw new APIError(422, 'invalid_request');
+        const preview = path.endsWith('/preview');
+        result = await call(preview ? 'quiz_preview' : 'quiz_start', parse(preview ? 'quizPreview' : 'quizStart', await readJson(request, 8192)),
+          { audioAvailable: speech?.enabled === true, audioLanguages: speech?.supportedLanguages ?? null });
+      }
+      else if (QUIZ_AUDIO_PATH.test(path)) {
+        if (request.method !== 'GET') throw new APIError(405, 'method_not_allowed');
+        const [, id, questionId] = QUIZ_AUDIO_PATH.exec(path);
+        parse('quizSessionId', id); parse('quizSessionId', questionId);
+        if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+          throw new APIError(422, 'invalid_request');
+        const authorized = await call('quiz_audio_point', id, questionId);
+        if (authorized.status === 'not_found') return send(response, 404, { error: 'not_found' });
+        if (authorized.status !== 'found') throw new APIError(409, 'stale_question');
+        if (!speech?.enabled) throw new SpeechError();
+        const controller = new AbortController();
+        const disconnected = () => { if (!response.writableEnded) controller.abort(); };
+        response.once('close', disconnected);
+        try {
+          const audio = await speech.audio({ principal, record: authorized.record, signal: controller.signal });
+          if (response.destroyed) return;
+          const checked = await call('quiz_audio_point', id, questionId);
+          if (checked.status !== 'found') {
+            speech.forget?.({ principal, recordId: authorized.record.id });
+            return send(response, checked.status === 'not_found' ? 404 : 409, { error: checked.status === 'not_found' ? 'not_found' : 'stale_question' });
+          }
+          response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Sayrove-Speech-Source': 'ai' });
+          return response.end(audio.bytes);
+        } finally { response.off('close', disconnected); }
+      }
+      else if (QUIZ_SESSION_PATH.test(path)) {
+        const [, id, operation] = QUIZ_SESSION_PATH.exec(path);
+        parse('quizSessionId', id);
+        if (url.search) throw new APIError(422, 'invalid_request');
+        if (!operation && request.method === 'GET') {
+          if (request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+            throw new APIError(422, 'invalid_request');
+          result = await call('quiz_read', id);
+        } else if (operation && request.method === 'POST') {
+          result = await call(operation === 'answers' ? 'quiz_answer' : 'quiz_next', id,
+            parse(operation === 'answers' ? 'quizAnswer' : 'quizNext', await readJson(request, 8192)));
+        } else throw new APIError(405, 'method_not_allowed');
+      }
       else if (["/v1/languages", "/v1/changes"].includes(path) && request.method === "GET") {
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call(path === "/v1/languages" ? "languages" : "versions");

@@ -54,9 +54,6 @@ class AppTransport:
             return {"status": 503, "data": {"error": "database_unavailable"}}
 
     def _api(self, payload):
-        # Deletion stays available through the explicit conversational tool.
-        if payload.get("action") == "points/delete":
-            raise ValueError("Unsupported app action")
         return {"status": 200, "data": dispatch(self.store, payload)}
 
     def _export(self, payload):
@@ -101,7 +98,7 @@ def register_app(server, store):
         return {"ready": True}
 
     @server.tool(name="memory_app_request", title="Sayrove page actions",
-                 annotations=ToolAnnotations(destructiveHint=False, openWorldHint=getattr(store, "account", None) is not None),
+                 annotations=ToolAnnotations(destructiveHint=True, openWorldHint=getattr(store, "account", None) is not None),
                  meta={"ui": {"visibility": ["app"]}})
     def memory_app_request(route: Literal["api", "export", "export_complete", "audio"],
                            payload: dict[str, Any]) -> dict[str, Any]:

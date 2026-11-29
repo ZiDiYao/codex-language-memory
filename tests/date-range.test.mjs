@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { messages } from "../web/i18n.js";
 import { localDate } from "../web/export-model.js";
 
 globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 globalThis.getComputedStyle ??= () => ({ opacity: "1", transform: "none" });
 const { DateRange } = await import("../web/date-range.js");
+
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 10, 28, 23, 30).getTime() });
+});
 
 // A small DOM contract keeps calendar interaction checks independent of a browser.
 class Element {
@@ -221,9 +225,9 @@ test("silent external restore replaces an open pending draft without emitting a 
   const { create } = fixture(), { range, changes } = create("export-range");
   range.setRange({ from: "2026-11-01", through: "2026-11-05" }); await range.open();
   range.days.querySelector('[data-date="2026-11-02"]').fire("click");
-  range.setRange({ from: "2026-12-01", through: "2026-12-03" });
-  assert.deepEqual(range.pendingRange, { from: "2026-12-01", through: "2026-12-03" });
-  assert.equal(range.month, "2026-12-01"); assert.equal(range.confirmButton.disabled, false);
+  range.setRange({ from: "2026-10-01", through: "2026-10-03" });
+  assert.deepEqual(range.pendingRange, { from: "2026-10-01", through: "2026-10-03" });
+  assert.equal(range.month, "2026-10-01"); assert.equal(range.confirmButton.disabled, false);
   range.reset();
   assert.deepEqual(range.pendingRange, { from: "", through: "" });
   range.confirmButton.fire("click"); assert.equal(changes(), 0);
@@ -279,4 +283,84 @@ test("Escape after choosing a day closes only the calendar and restores trigger 
   assert.deepEqual(range.trigger.focusOptions, { preventScroll: true });
   assert.deepEqual([range.from, range.through], ["2026-11-01", "2026-11-05"]);
   assert.equal(changes(), 0);
+});
+
+test("Export and Filters disable future days and stop month and keyboard navigation at local today", async () => {
+  const { create, document } = fixture();
+  assert.equal(localDate(), "2026-11-28");
+  for (const id of ["export-range", "filter-range"]) {
+    const { host, range, changes } = create(id);
+    await range.open();
+    const today = range.days.querySelector('[data-date="2026-11-28"]');
+    const tomorrow = range.days.querySelector('[data-date="2026-11-29"]');
+    assert.equal(today.disabled, false);
+    assert.equal(today.tabIndex, 0);
+    assert.equal(tomorrow.disabled, true);
+    assert.equal(tomorrow.tabIndex, -1);
+    assert.equal(host.querySelector(".calendar-next").disabled, true);
+    tomorrow.fire("click");
+    assert.deepEqual(range.pendingRange, { from: "", through: "" }, "future clicks cannot create a draft, even when dispatched directly");
+    range.changeMonth(1);
+    range.changeMonth(12);
+    assert.equal(range.month, "2026-11-28");
+    for (const key of ["ArrowRight", "ArrowDown", "End"]) {
+      range.days.fire("keydown", { target: range.days.querySelector('[data-date="2026-11-28"]'), key });
+      assert.equal(range.month, "2026-11-28");
+      assert.equal(document.activeElement.dataset.date, "2026-11-28");
+    }
+    range.changeMonth(-1);
+    assert.equal(host.querySelector(".calendar-next").disabled, false, "past months retain forward navigation");
+    range.changeMonth(1);
+    assert.equal(range.month, "2026-11-01");
+    assert.equal(host.querySelector(".calendar-next").disabled, true);
+    range.days.querySelector('[data-date="2026-11-28"]').fire("click");
+    range.days.querySelector('[data-date="2026-11-28"]').fire("click");
+    range.confirm();
+    assert.deepEqual([range.from, range.through], ["2026-11-28", "2026-11-28"], "today remains a valid inclusive endpoint");
+    assert.equal(changes(), 1);
+  }
+});
+
+test("restored future ranges are capped at today without emitting a user selection", async () => {
+  const { create } = fixture(), { range, changes } = create("filter-range");
+  range.setRange({ from: "2026-11-13", through: "2027-12-10" });
+  assert.deepEqual([range.from, range.through], ["2026-11-13", "2026-11-28"]);
+  assert.ok(range.summary().endsWith(range.dayLabel("2026-11-28")));
+  await range.open();
+  range.setRange({ from: "2027-01-01", through: "2027-01-08" });
+  assert.deepEqual(range.pendingRange, { from: "2026-11-28", through: "2026-11-28" });
+  assert.equal(range.month, "2026-11-28");
+  range.confirm();
+  assert.equal(changes(), 0, "clamping a restore does not pretend the user changed a date");
+  range.from = "2027-01-01"; range.through = "2027-01-08";
+  await range.open();
+  assert.deepEqual([range.from, range.through], ["2026-11-28", "2026-11-28"], "opening also repairs stale public values");
+});
+
+test("confirmation rejects future pending dates even if they bypass day controls", async () => {
+  const { create } = fixture(), { range, changes } = create("export-range");
+  await range.open();
+  for (const pending of [
+    { from: "2026-11-13", through: "2026-11-29" },
+    { from: "2027-01-01", through: "2027-01-02" },
+  ]) {
+    range.pendingRange = pending;
+    range.render();
+    assert.equal(range.confirmButton.disabled, true);
+    range.confirm();
+    assert.equal(range.expanded, true);
+    assert.deepEqual([range.from, range.through], ["", ""]);
+  }
+  assert.equal(changes(), 0);
+});
+
+test("the date ceiling follows the local day after midnight without reconstructing the calendar", async (t) => {
+  const { create } = fixture(), { range } = create("export-range");
+  await range.open();
+  assert.equal(range.days.querySelector('[data-date="2026-11-29"]').disabled, true);
+  t.mock.timers.setTime(new Date(2026, 10, 29, 0, 1).getTime());
+  range.render();
+  assert.equal(localDate(), "2026-11-29");
+  assert.equal(range.days.querySelector('[data-date="2026-11-29"]').disabled, false);
+  assert.equal(range.days.querySelector('[data-date="2026-11-30"]').disabled, true);
 });

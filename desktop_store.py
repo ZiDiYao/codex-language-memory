@@ -280,13 +280,16 @@ class RoutingStore:
             self._account.request_api("POST", f"/v1/points/{_remote_id(record_id)}/view", expected_epoch=epoch)),
             migrate=False)
 
-    def audio(self, record_id):
+    def audio(self, record_id, *, quiz_session_id=None, quiz_question_id=None):
+        from quiz_models import QuizAudioContext
+        context = QuizAudioContext(quiz_session_id=quiz_session_id, quiz_question_id=quiz_question_id).model_dump(exclude_none=True)
         snapshot = self._snapshot()
         if snapshot["mode"] != "cloud":
             raise CloudFeatureUnavailable("cloud_speech")
         identifier = _remote_id(record_id)
-        return self._dispatch("audio", cloud=lambda epoch: self._response(
-            self._account.request_audio(identifier, expected_epoch=epoch)), migrate=False)
+        with self.expect_epoch(snapshot["epoch"], require_cloud=True):
+            return self._dispatch("audio", cloud=lambda epoch: self._response(
+                self._account.request_audio(identifier, expected_epoch=epoch, **context)), migrate=False)
 
     def activity(self, timezone="UTC", year=None):
         if self._snapshot()["mode"] != "cloud":
@@ -301,6 +304,41 @@ class RoutingStore:
         return self._dispatch("activity_events", cloud=lambda epoch: self._response(
             self._account.request_api("POST", "/v1/activity/events", json=batch,
                                       expected_epoch=epoch)), migrate=False)
+
+    def quiz(self, operation, arguments):
+        from quiz_models import QUIZ_MODELS
+        if not isinstance(operation, str) or operation not in QUIZ_MODELS:
+            raise ValueError("unsupported_quiz_operation")
+        request = QUIZ_MODELS[operation].model_validate(arguments).model_dump(mode="json", exclude_none=True)
+        snapshot = self._snapshot()
+        if snapshot["mode"] != "cloud":
+            raise CloudFeatureUnavailable("quiz")
+        session = request.pop("session_id", None)
+        method = "GET" if operation == "read" else "POST"
+        path = {"preview": "/v1/quiz/preview", "start": "/v1/quiz/sessions"}.get(operation)
+        if path is None:
+            path = f"/v1/quiz/sessions/{session}" + ({"answer": "/answers", "next": "/next"}.get(operation, ""))
+        # Bind both dispatch snapshots as well as the HTTP request. Quiz never
+        # imports old SQLite records or falls back to a local study implementation.
+        with self.expect_epoch(snapshot["epoch"], require_cloud=True):
+            return self._dispatch("quiz", cloud=lambda epoch: self._response(
+                self._account.request_api(method, path, json=None if method == "GET" else request,
+                                          expected_epoch=epoch)), migrate=False)
+
+    def quiz_preview(self, arguments):
+        return self.quiz("preview", arguments)
+
+    def quiz_start(self, arguments):
+        return self.quiz("start", arguments)
+
+    def quiz_read(self, arguments):
+        return self.quiz("read", arguments)
+
+    def quiz_answer(self, arguments):
+        return self.quiz("answer", arguments)
+
+    def quiz_next(self, arguments):
+        return self.quiz("next", arguments)
 
     def update(self, record_id, patch: Patch, expected_revision=None):
         return self._dispatch("update", arguments=(record_id, patch, expected_revision), cloud=lambda epoch: self._tool(

@@ -2,7 +2,7 @@ import pg from 'pg';
 
 export const SCHEMA_REVISION = '0003_point_views';
 export const SUPPORTED_BASE_REVISIONS = Object.freeze(['0001_remote_storage', '0002_point_favorite', SCHEMA_REVISION]);
-export const NODE_SCHEMA_REVISION = '0006_point_views';
+export const NODE_SCHEMA_REVISION = '0007_quiz';
 
 // Keep PostgreSQL microseconds in cursors. The driver's default Date parser
 // truncates them, which can skip points encountered in the same millisecond.
@@ -45,6 +45,9 @@ export async function checkSchema(pool) {
     && (await pool.query("SELECT to_regclass('lm_enrichment_jobs') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_activity_events') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_point_views') AS name")).rows[0].name != null
+    && (await pool.query("SELECT to_regclass('lm_quiz_materials') AS name")).rows[0].name != null
+    && (await pool.query("SELECT to_regclass('lm_quiz_sessions') AS name")).rows[0].name != null
+    && (await pool.query("SELECT to_regclass('lm_quiz_questions') AS name")).rows[0].name != null
     && (await pool.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema=current_schema() AND table_name='lm_points' AND column_name='favorite'
       AND data_type='boolean' AND is_nullable='NO' AND column_default='false') AS present`)).rows[0].present;

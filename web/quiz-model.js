@@ -1,0 +1,131 @@
+import { exportRange } from "./export-model.js";
+import { savedFilters } from "./history-model.js";
+
+export const QUIZ_MODES = ["random", "image", "audio", "meaning", "combined"];
+export const QUIZ_CUES = ["image", "audio", "meaning"];
+
+export function quizSelection({ language = "", scene = "", saved = "saved", mode = "random", modes = QUIZ_CUES,
+  count = 10, from = "", through = "" } = {}) {
+  if (!QUIZ_MODES.includes(mode) || ![10, 20, 50].includes(Number(count))) throw new Error("quizInvalidSelection");
+  if (Boolean(from) !== Boolean(through)) throw new Error("exportDateInvalid");
+  const cues = QUIZ_CUES.filter((cue) => modes.includes(cue));
+  if (mode === "combined" && cues.length < 2) throw new Error("quizChooseTwo");
+  return {
+    scope: { ...(language && { language }), ...(scene && { scene }), ...savedFilters(saved), date_field: "created_at",
+      ...exportRange(from ? "custom" : "all", from, through) },
+    mode, count: Number(count), ...(mode === "combined" && { modes: cues }),
+  };
+}
+
+function requestId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function checkedSession(response) {
+  const session = response?.session;
+  if (!session || typeof session.id !== "string" || !["active", "complete", "empty", "preparing"].includes(session.status)
+      || ![session.total, session.answered, session.correct].every((value) => Number.isSafeInteger(value) && value >= 0)
+      || session.answered > session.total || session.correct > session.answered
+      || (session.status === "active" && (!session.total || !["question", "feedback"].includes(session.phase)
+        || !session.question || typeof session.question.id !== "string"))
+      || (session.phase === "feedback" && (typeof session.feedback?.correct !== "boolean"
+        || typeof session.feedback?.answer !== "string" || typeof session.feedback?.expected_answer !== "string")))
+    throw new Error("quizRequestFailed");
+  return session;
+}
+
+/** The server selects questions, checks answers and advances durable rounds. */
+export class QuizRun {
+  constructor({ api, getSource = () => 0, canCommit = () => true, onChange = () => {}, makeRequestId = requestId }) {
+    Object.assign(this, { api, getSource, canCommit, onChange, makeRequestId });
+    this.generation = 0;
+    this.session = null;
+    this.busy = false;
+    this.error = null;
+  }
+
+  suspend() { ++this.generation; this.busy = false; }
+
+  invalidate() {
+    this.suspend();
+    this.session = this.pendingStart = this.pendingAnswer = this.pendingNext = null;
+    this.error = null;
+    this.onChange();
+  }
+
+  clear() { this.invalidate(); }
+
+  get answerUnconfirmed() {
+    return !!this.pendingAnswer && this.pendingAnswer.question_id === this.session?.question?.id;
+  }
+
+  async request(action, args) {
+    if (this.busy) return false;
+    const generation = this.generation, source = this.getSource();
+    const current = () => generation === this.generation && source === this.getSource() && this.canCommit();
+    this.busy = true;
+    this.error = null;
+    this.onChange();
+    let recover = false;
+    try {
+      const response = await this.api(action, args);
+      if (!current()) return false;
+      const session = checkedSession(response);
+      this.session = session;
+      if (action === "quiz/start" && session.status !== "preparing") this.pendingStart = null;
+      if (session.phase === "feedback" || session.question?.id !== this.pendingAnswer?.question_id) this.pendingAnswer = null;
+      if (session.phase === "question" || session.status !== "active") this.pendingNext = null;
+      return true;
+    } catch (error) {
+      if (current()) {
+        this.error = "quizRequestFailed";
+        const code = error.code || error.message;
+        if (action !== "quiz/read" && ["stale_question", "question_answered", "question_already_answered", "session_complete"].includes(code)) {
+          this.pendingAnswer = this.pendingNext = null;
+          recover = true;
+        } else if (action === "quiz/read" && ["not_found", "quiz_session_not_found"].includes(code)) {
+          this.session = this.pendingAnswer = this.pendingNext = null;
+        }
+      }
+    } finally {
+      if (current()) { this.busy = false; this.onChange(); }
+    }
+    // A definite server conflict refreshes its current question; it never
+    // submits the previous typed answer against a different word.
+    return recover && current() ? this.read(args.session_id) : false;
+  }
+
+  start(selection) {
+    if (this.busy) return Promise.resolve(false);
+    const key = JSON.stringify(selection);
+    if (this.pendingStart?.key !== key)
+      this.pendingStart = { key, args: { ...selection, request_id: this.makeRequestId() } };
+    return this.request("quiz/start", this.pendingStart.args);
+  }
+
+  read(sessionId = this.session?.id) {
+    return sessionId ? this.request("quiz/read", { session_id: sessionId }) : Promise.resolve(false);
+  }
+
+  answer(answer) {
+    if (this.busy || this.session?.status !== "active" || this.session.phase !== "question" || !answer.trim())
+      return Promise.resolve(false);
+    const questionId = this.session.question.id;
+    if (this.pendingAnswer?.question_id !== questionId) this.pendingAnswer = {
+      session_id: this.session.id, question_id: questionId, answer, request_id: this.makeRequestId(),
+    };
+    return this.request("quiz/answer", this.pendingAnswer);
+  }
+
+  next() {
+    if (this.busy || this.session?.status !== "active" || this.session.phase !== "feedback") return Promise.resolve(false);
+    const questionId = this.session.question.id;
+    if (this.pendingNext?.question_id !== questionId) this.pendingNext = {
+      session_id: this.session.id, question_id: questionId, request_id: this.makeRequestId(),
+    };
+    return this.request("quiz/next", this.pendingNext);
+  }
+}

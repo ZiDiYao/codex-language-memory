@@ -5,6 +5,12 @@ function identifier(value) {
   return String(value);
 }
 
+function quizIdentifier(value) {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))
+    throw new Error("invalid");
+  return value;
+}
+
 function target(action, arguments_) {
   const get = (path) => ({ method: "GET", path });
   switch (action) {
@@ -36,6 +42,21 @@ function target(action, arguments_) {
     }
     case "points/query": return { ...get("/v1/points"), query: arguments_ };
     case "points/save-counts": return { ...get("/v1/points/save-counts"), query: arguments_ };
+    case "quiz/preview": return { method: "POST", path: "/v1/quiz/preview", body: arguments_ };
+    case "quiz/start": return { method: "POST", path: "/v1/quiz/sessions", body: arguments_ };
+    case "quiz/read": {
+      if (Object.keys(arguments_).some((key) => key !== "session_id")) throw new Error("invalid");
+      return get("/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id));
+    }
+    case "quiz/answer":
+    case "quiz/next": {
+      const { session_id, ...body } = arguments_;
+      const allowed = action === "quiz/answer" ? ["question_id", "answer", "request_id"] : ["question_id", "request_id"];
+      if (Object.keys(body).some((key) => !allowed.includes(key))) throw new Error("invalid");
+      quizIdentifier(body.question_id);
+      return { method: "POST", path: "/v1/quiz/sessions/" + quizIdentifier(session_id) +
+        (action === "quiz/answer" ? "/answers" : "/next"), body };
+    }
     case "scenes/list": return { ...get("/v1/scenes"), query: arguments_ };
     case "points/read": return get("/v1/points/" + identifier(arguments_.record_id));
     case "points/view":
@@ -58,9 +79,14 @@ export function createCloudTransport({ apiBaseUrl, session, fetchImpl = globalTh
       // Unsupported local-only operations never fall back to loopback or MCP.
       let operation;
       if (route === "audio") {
-        if (!payload || Object.keys(payload).some((key) => !["record_id", "expected_epoch"].includes(key)))
+        if (!payload || Object.keys(payload).some((key) => !["record_id", "expected_epoch", "quiz_session_id", "quiz_question_id"].includes(key)))
           throw new Error("invalid");
-        operation = { method: "GET", path: "/v1/points/" + identifier(payload.record_id) + "/audio" };
+        identifier(payload.record_id);
+        if ((payload.quiz_session_id === undefined) !== (payload.quiz_question_id === undefined)) throw new Error("invalid");
+        operation = { method: "GET", path: payload.quiz_session_id === undefined
+          ? "/v1/points/" + identifier(payload.record_id) + "/audio"
+          : "/v1/quiz/sessions/" + quizIdentifier(payload.quiz_session_id) + "/questions/" +
+            quizIdentifier(payload.quiz_question_id) + "/audio" };
       } else {
         if (route !== "api" || !payload || typeof payload.action !== "string") throw new Error("unavailable");
         operation = target(payload.action, payload.arguments || {});

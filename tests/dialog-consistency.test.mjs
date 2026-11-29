@@ -12,7 +12,7 @@ const cloudDialogs = dialogs(cloudProfileMarkup(source));
 
 test("every native and derived cloud dialog has a named heading and the same close-button-free structure", () => {
   assert.deepEqual(nativeDialogs.map((dialog) => dialog.id).sort(),
-    ["delete-dialog", "export-dialog", "filters-dialog", "local-profile-dialog", "settings-dialog"]);
+    ["delete-dialog", "export-dialog", "filters-dialog", "local-profile-dialog", "quiz-dialog", "settings-dialog"]);
   assert.deepEqual(cloudDialogs.map((dialog) => dialog.id), ["cloud-profile"]);
   for (const dialog of [...nativeDialogs, ...cloudDialogs]) {
     const label = dialog["aria-labelledby"];
@@ -26,8 +26,10 @@ test("every native and derived cloud dialog has a named heading and the same clo
   }
 });
 
-test("Filters places Reset and Apply together before its feedback, and Export uses the shared action region", () => {
+test("Filters places dates last before Reset and Apply, and Export uses the shared action region", () => {
   const filters = nativeDialogs.find((dialog) => dialog.id === "filters-dialog").body;
+  assert.deepEqual([...filters.matchAll(/<h3\b[^>]*data-i18n="([^"]+)"/g)].map(([, key]) => key),
+    ["filterViews", "filterSaveCount", "filterDates"], "the visual and keyboard order puts Date range last");
   const actions = filters.match(/<div\b[^>]*class="[^"]*\bdialog-actions\b[^"]*"[^>]*>([\s\S]*?)<\/div>/);
   assert.ok(actions);
   assert.match(actions[1], /<button\b[^>]*id="filter-reset"[^>]*type="button"/);

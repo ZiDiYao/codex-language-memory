@@ -1107,7 +1107,9 @@ class AccountManager:
                                 raise AccountError("authentication_required")
                             if response.status_code >= 500:
                                 raise AccountError("cloud_unavailable")
-                            accepted = (200, 201, 400, 404, 409, 413, 422) if path == "/v1/desktop-imports" else (200, 404)
+                            from quiz_models import quiz_route
+                            accepted = ((200, 201, 400, 404, 409, 413, 422) if path == "/v1/desktop-imports" else
+                                        (200, 201, 400, 404, 409, 422) if quiz_route(method, path) else (200, 404))
                             if response.status_code not in accepted:
                                 raise AccountError("cloud_request_failed")
                             result = response.json()
@@ -1164,6 +1166,20 @@ class AccountManager:
 
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
         import re
+        from quiz_models import QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
+        quiz = quiz_route(method, path)
+        if quiz is not None:
+            if params is not None:
+                raise AccountError("unsupported_cloud_operation")
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            if quiz == "read":
+                if json is not None:
+                    raise AccountError("unsupported_cloud_operation")
+                return self._call(path=path, method=method, expected_epoch=expected_epoch)
+            model = {"preview": QuizPreview, "start": QuizStart, "answer": QuizAnswerBody, "next": QuizNextBody}[quiz]
+            body = model.model_validate(json).model_dump(mode="json", exclude_none=True)
+            return self._call(path=path, method=method, body=body, expected_epoch=expected_epoch)
         if method == "GET" and path == "/v1/points/save-counts" and json is None:
             from store import SaveCountScope
             scope = SaveCountScope.model_validate(params if params is not None else {}).model_dump(mode="json", exclude_none=True)
@@ -1191,10 +1207,21 @@ class AccountManager:
             raise AccountError("unsupported_cloud_operation")
         return self._call(path=path, expected_epoch=expected_epoch)
 
-    def request_audio(self, record_id, *, expected_epoch=None):
+    def request_audio(self, record_id, *, expected_epoch=None, quiz_session_id=None, quiz_question_id=None):
+        from quiz_models import QuizAudioContext
         if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
             raise AccountError("unsupported_cloud_operation")
-        return self._call(path=f"/v1/points/{record_id}/audio", audio=True, expected_epoch=expected_epoch)
+        try:
+            context = QuizAudioContext(quiz_session_id=quiz_session_id, quiz_question_id=quiz_question_id)
+        except ValueError:
+            raise AccountError("unsupported_cloud_operation") from None
+        if context.quiz_session_id is None:
+            path = f"/v1/points/{record_id}/audio"
+        else:
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            path = f"/v1/quiz/sessions/{context.quiz_session_id}/questions/{context.quiz_question_id}/audio"
+        return self._call(path=path, audio=True, expected_epoch=expected_epoch)
 
     def request_export_page(self, path, params=None, *, expected_epoch, budget, max_bytes):
         from cloud_exports import ExportPageQuery, MAX_SOURCE_BYTES, EXPORT_BUDGET

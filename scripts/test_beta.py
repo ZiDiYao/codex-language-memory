@@ -81,6 +81,7 @@ async def exercise(archive):
             await session.initialize()
             tools = (await session.list_tools()).tools
             assert len(tools) == 26 and {"list_scenes", "capture_points", "capture_and_context"} <= {tool.name for tool in tools}
+            assert next(tool for tool in tools if tool.name == "memory_app_request").annotations.destructiveHint is True
             assert not {"record_view", "record_point_view", "mark_viewed", "save_counts"} & {tool.name for tool in tools}
             sidebar = (await session.read_resource("ui://language-memory/sidebar-v1.html")).contents[0]
             assert sidebar.mimeType == "text/html;profile=mcp-app"
@@ -105,6 +106,16 @@ async def exercise(archive):
                                     {"text": "お手伝いいただき、ありがとうございます。", "translation": "Thank you for your help."}]}]
             saved = await call(session, "save_points", {"request_id": "beta-save-once", "items": points})
             record_id = saved["results"][0]["id"]
+            disposable = await call(session, "save_points", {"request_id": "beta-native-delete", "items": [
+                {**points[0], "title": "Native deletion fixture"}]})
+            disposable_id = disposable["results"][0]["id"]
+            for expected in ("deleted", "not_found"):
+                removed = await call(session, "memory_app_request", {"route": "api", "payload": {
+                    "action": "points/delete", "arguments": {"record_id": disposable_id}}})
+                assert removed == {"status": 200, "data": {"status": expected, "id": disposable_id}}, removed
+            assert {record["id"] for record in (await call(session, "find_points"))["records"]} == {
+                record["id"] for record in saved["results"]}
+            checks.append("Frozen native page deletion succeeds, repeats safely, and preserves unrelated fixture records")
             before_favorite = (await call(session, "find_points", {"keyword": "approach"}))["records"][0]
             assert before_favorite["favorite"] is False
             marked = await call(session, "update_point", {"record_id": record_id,

@@ -65,6 +65,8 @@ export class AdvancedFilters {
     if (this.dates.from !== this.draft.from || this.dates.through !== this.draft.through)
       this.dates.setRange({ from: this.draft.from, through: this.draft.through });
     else this.dates.render();
+    this.draft.from = this.dates.from;
+    this.draft.through = this.dates.through;
     this.renderCount();
     this.renderSelection();
   }

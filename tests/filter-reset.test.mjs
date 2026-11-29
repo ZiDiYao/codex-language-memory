@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { filterDraft, filterSelectionStates } from "../web/advanced-filter-model.js";
+import { exportRange, localDate } from "../web/export-model.js";
 
 globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 globalThis.getComputedStyle ??= () => ({ opacity: "1", transform: "none" });
@@ -82,4 +83,31 @@ test("Reset persistence failures remain visible even when the dialog was dismiss
   assert.deepEqual(f.feedback.at(-1), ["filterResetFailed", true]);
   const retry = f.controller.reset(); f.finishReset(); await retry;
   assert.equal(f.controller.resetError, false);
+});
+
+test("restored date normalization updates the draft used by counts and Apply", async () => {
+  const f = fixture(), controller = f.controller;
+  const today = localDate(), from = "2020-01-01";
+  controller.draft = { ...filterDraft(), from, through: "9999-12-31" };
+  controller.dates = {
+    expanded: false, from: "", through: "",
+    setRange(value) {
+      assert.deepEqual(value, { from, through: "9999-12-31" });
+      this.from = from; this.through = today;
+    },
+  };
+  controller.t = (key) => key;
+  for (const picker of Object.values(controller.pickers)) Object.assign(picker, {
+    setLabel() {}, setOptions() {}, setValue() {},
+  });
+  AdvancedFilters.prototype.render.call(controller);
+  assert.equal(controller.draft.through, today, "the visible normalized end and request draft agree");
+  const scopes = [];
+  controller.getContext = () => ({});
+  controller.countLoader.load = (scope) => { scopes.push(scope); };
+  AdvancedFilters.prototype.refreshCounts.call(controller);
+  const expected = { date_field: "last_seen_at", ...exportRange("custom", from, today) };
+  assert.deepEqual(scopes, [expected]);
+  await controller.submit();
+  assert.deepEqual(f.applied, [expected]);
 });
