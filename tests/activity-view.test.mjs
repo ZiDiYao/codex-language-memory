@@ -52,7 +52,7 @@ test("calendar uses 182 real local dates across DST and pads only partial weeks"
   assert.equal(view.cells.length % 7, 0);
   assert.equal(view.cells.filter(Boolean).length, 182);
   assert.equal(view.columns, 27);
-  assert.deepEqual(view.totals, { learning: 5, interaction: 10, active: 1 });
+  assert.deepEqual(view.totals, { learning: 5, quiz: 0, interaction: 10, active: 1 });
   assert.equal(view.days[0].date, data.start_date);
   assert.equal(view.days.at(-1).date, data.end_date);
 });
@@ -70,7 +70,7 @@ test("calendar colors use prior-year context and preceding learning counts while
   assert.equal(model.days[1].baseline, 6, "the next day includes the previous in-year learning day");
   assert.equal(model.days[1].level, 2);
   assert.equal(model.days[2].level, 0, "interactions alone do not color a learning-count heatmap");
-  assert.deepEqual(model.totals, { learning: 12, interaction: 15, active: 3 }, "context is excluded from visible-period totals");
+  assert.deepEqual(model.totals, { learning: 12, quiz: 0, interaction: 15, active: 3 }, "context is excluded from visible-period totals");
   for (let index = 0; index < data.days.length; index++) {
     for (const field of ["learning_count", "interaction_count", "score"])
       assert.equal(model.days[index][field], data.days[index][field]);
@@ -154,8 +154,10 @@ function dom() {
     createDocumentFragment: () => Object.assign(new Element(document), { fragment: true }) };
   globalThis.document = document;
   const root = new Element(document);
-  for (const name of ["grid", "calendar", "range", "status", "detail", "months", "year", "legend"])
-    root.append(Object.assign(new Element(document), { dataset: { [`activity${name[0].toUpperCase()}${name.slice(1)}`]: "" } }));
+  for (const name of ["grid", "calendar", "range", "status", "detail", "months", "year", "legend", "summary", "total-records", "current-streak", "completed-quizzes"]) {
+    const key = ("activity-" + name).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    root.append(Object.assign(new Element(document), { dataset: { [key]: "" } }));
+  }
   root.append(Object.assign(new Element(document), { dataset: { activityAction: "retry" } }));
   const node = (name) => root.querySelector(`[data-activity-${name}]`);
   const yearButton = () => node("year").children[0];
@@ -349,5 +351,76 @@ test("profile fits its content and settings retains a bounded shell with an inte
     assert.match(detail, /1/);
     assert.match(detail, /2/);
     assert.doesNotMatch(detail, /activityDayDetail|\/100|\{\w+\}/);
+  }
+});
+
+test("profile lifetime statistics survive year changes but clear on account changes and missing summaries stay unavailable", () => {
+  const { root, node } = dom();
+  let language = "en";
+  const view = createActivityView(root, { getLanguage: () => language });
+  view.loading();
+  assert.equal(node("total-records").textContent, "…");
+  view.error(new Error("unavailable"));
+  assert.equal(node("total-records").textContent, "—");
+  const summary = { total_records: 1234, current_streak: 7, active_learning_days: 20, completed_quizzes: 4 };
+  view.render({ ...annual(), summary });
+  assert.equal(node("total-records").textContent, "1,234");
+  assert.equal(node("current-streak").textContent, "7");
+  assert.equal(node("current-streak").title, "7 days");
+  assert.equal(node("completed-quizzes").textContent, "4");
+  view.clear({ preserveYears: true, year: 2024 });
+  view.loading();
+  assert.equal(node("total-records").textContent, "1,234", "choosing a heatmap year does not replace lifetime numbers with a loading row");
+  view.render({ ...annual(2024), summary });
+  assert.equal(node("completed-quizzes").textContent, "4");
+  view.error(new Error("unavailable"));
+  assert.equal(node("current-streak").textContent, "7");
+  language = "zh";
+  view.render({ ...annual(2024), summary });
+  assert.equal(node("current-streak").title, "7 天");
+  view.clear();
+  for (const name of ["total-records", "current-streak", "completed-quizzes"]) assert.equal(node(name).textContent, "—");
+  assert.equal(node("current-streak").title, "");
+  view.render(annual());
+  assert.equal(node("total-records").textContent, "—", "legacy servers never invent zero lifetime statistics");
+  view.render({ ...annual(), summary: { total_records: 0, current_streak: 0, active_learning_days: 0, completed_quizzes: 0 } });
+  assert.equal(node("total-records").textContent, "0", "reported zero is different from unavailable");
+});
+
+test("malformed lifetime statistics cannot replace the last valid profile snapshot", () => {
+  const { root, node } = dom(), view = createActivityView(root);
+  const summary = { total_records: 4, current_streak: 1, active_learning_days: 2, completed_quizzes: 1 };
+  view.render({ ...annual(), summary });
+  for (const invalid of [null, {}, { ...summary, total_records: -1 }, { ...summary, completed_quizzes: "1" }, { ...summary, current_streak: NaN }]) {
+    assert.throws(() => activityCalendar({ ...annual(), summary: invalid }), /summary/);
+    view.render({ ...annual(), summary: invalid });
+    assert.equal(node("total-records").textContent, "4");
+    assert.equal(node("status").textContent, activityText("en", "activityError"));
+  }
+});
+
+test("actual quiz answers color activity while encounter and quiz counts remain separately reported", () => {
+  const data = annual(2026, "2026-01-02");
+  data.baseline_days = [{ date: "2025-12-31", learning_count: 0, quiz_count: 5 }];
+  Object.assign(data.days[0], { learning_count: 0, quiz_count: 7, score: 70, level: 4 });
+  Object.assign(data.days[1], { learning_count: 2, quiz_count: 3, score: 70, level: 3 });
+  const original = structuredClone(data), model = activityCalendar(data);
+  assert.equal(model.days[0].level, 4);
+  assert.equal(model.days[0].learning_count, 0);
+  assert.equal(model.days[0].quiz_count, 7);
+  assert.deepEqual(model.totals, { learning: 2, quiz: 10, interaction: 0, active: 2 });
+  assert.deepEqual(data, original);
+  const { root, node } = dom();
+  createActivityView(root).render(data);
+  const label = node("grid").querySelector('[data-activity-date="2026-01-01"]').attributes.get("aria-label");
+  assert.match(label, /0 word\/phrase encounters.*7 quiz answers.*0 interactions/);
+  const future = structuredClone(data); future.days[2].quiz_count = 1;
+  assert.throws(() => activityCalendar(future), /future/);
+  for (const quiz_count of [-1, 1.5, NaN, null, "1"])
+    assert.throws(() => activityCalendar({ ...data, baseline_days: [{ date: "2025-12-31", learning_count: 0, quiz_count }] }), TypeError);
+  for (const language of ["en", "zh", "ja", "ko", "fr", "es"]) {
+    const detail = activityText(language, "activityDayQuizDetail", { date: "date", learning: 0, quizzes: 7, interactions: 3 });
+    assert.match(detail, /date/); assert.match(detail, /0/); assert.match(detail, /7/); assert.match(detail, /3/);
+    assert.doesNotMatch(detail, /\{\w+\}/);
   }
 });

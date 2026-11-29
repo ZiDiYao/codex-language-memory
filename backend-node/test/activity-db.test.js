@@ -68,14 +68,14 @@ dbtest('activity buckets use tenant-local calendar dates across DST and count on
   const local = await read(alice, 'America/Toronto', now);
   assert.equal(local.days.length, 182); assert.equal(local.end_date, '2026-11-02');
   assert.deepEqual(local.days.find(day => day.date === '2026-10-31'),
-    { date: '2026-10-31', learning_count: 1, interaction_count: 1, score: 17, level: 1 });
+    { date: '2026-10-31', learning_count: 1, interaction_count: 1, score: 17, level: 1, quiz_count: 0 });
   assert.deepEqual(local.days.find(day => day.date === '2026-11-01'),
-    { date: '2026-11-01', learning_count: 2, interaction_count: 0, score: 28, level: 2 });
-  assert.deepEqual(local.totals, { learning_count: 3, interaction_count: 1, active_days: 2, score: 45 });
+    { date: '2026-11-01', learning_count: 2, interaction_count: 0, score: 28, level: 2, quiz_count: 0 });
+  assert.deepEqual(local.totals, { learning_count: 3, interaction_count: 1, active_days: 2, score: 45, quiz_count: 0 });
   assert.equal(local.days.filter(day => day.score === 0).length, 180);
   const utc = await read(alice, 'UTC', now);
   assert.deepEqual(utc.days.find(day => day.date === '2026-11-01'),
-    { date: '2026-11-01', learning_count: 3, interaction_count: 1, score: 45, level: 2 });
+    { date: '2026-11-01', learning_count: 3, interaction_count: 1, score: 45, level: 2, quiz_count: 0 });
   const other = await read(bob, 'UTC', now);
   assert.equal(other.totals.learning_count, 1); assert.equal(other.totals.interaction_count, 0);
   assert.equal((await pool.query('SELECT count(*)::integer n FROM lm_encounters WHERE tenant_id=$1', [alice.tenantId])).rows[0].n, 6,
@@ -106,7 +106,7 @@ dbtest('calendar-year ranges, earliest evidence years and empty/future days rema
   assert.equal(local.days.at(-1).learning_count, 1, 'earliest-year metadata uses local rather than UTC year');
   const current = await read(alice, 'UTC', now, 2026);
   assert.equal(current.days.find(day => day.date === '2026-11-24').learning_count, 1);
-  assert.deepEqual(current.days.at(-1), { date: '2026-12-31', learning_count: 0, interaction_count: 0, score: 0, level: 0 });
+  assert.deepEqual(current.days.at(-1), { date: '2026-12-31', learning_count: 0, interaction_count: 0, score: 0, level: 0, quiz_count: 0 });
   assert.equal(current.totals.learning_count, 1);
   const emptyPast = await read(alice, 'UTC', now, 2021);
   assert.equal(emptyPast.totals.active_days, 0); assert.equal(emptyPast.days.length, 365);

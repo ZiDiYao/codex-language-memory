@@ -202,27 +202,51 @@ test("removing unavailable audio from Combined refreshes the usable word count",
   assert.equal(dialog.previewLoading, false);
 });
 
-test("a known resumable round stays in place during preview loading and errors until a confirmed response clears it", async () => {
-  const { dialog, pick } = fixture(), pending = [];
-  dialog.view = "setup";
-  dialog.api = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
-  const ready = { eligible_count: 2, ready_count: 2, preparing_count: 0, audio_available: true };
-  const first = dialog.refreshPreview();
-  pending[0].resolve({ ...ready, resume_session: { id: "round-to-resume" } });
-  await first;
-  assert.equal(pick("resume-region").hidden, false);
-  const changed = dialog.refreshPreview();
-  assert.equal(dialog.preview, null);
-  assert.equal(pick("resume-region").hidden, false, "loading counts must not remove the region above the controls");
-  assert.equal(dialog.resumeSessionId, "round-to-resume");
-  pending[1].reject(new Error("network"));
-  await changed;
-  assert.equal(pick("resume-region").hidden, false);
-  const confirmed = dialog.refreshPreview();
-  pending[2].resolve(ready);
-  await confirmed;
-  assert.equal(pick("resume-region").hidden, true);
-  assert.equal(dialog.resumeSessionId, undefined);
+test("each opening starts at setup and a queued old close cannot discard the new round", async () => {
+  const { dialog, pick } = fixture();
+  let abandons = 0, stopped = 0;
+  dialog.run = { session: session(), busy: false, error: null,
+    abandon() { abandons++; this.session = null; return Promise.resolve(true); } };
+  dialog.root.open = false;
+  dialog.root.showModal = function () { this.open = true; };
+  dialog.flushEditors = async () => true;
+  dialog.stopAudio = () => { stopped++; };
+  dialog.getFilters = () => ({ language: "en" });
+  dialog.relabel = () => {};
+  dialog.loadScenes = async () => {};
+  pick("answer").value = "old unfinished answer";
+  await dialog.open();
+  assert.equal(dialog.view, "setup");
+  assert.equal(dialog.run.session, null);
+  assert.equal(pick("answer").value, "");
+  assert.equal(abandons, 1);
+  dialog.run.session = session({ id: "new-round" });
+  dialog.closed();
+  assert.equal(abandons, 1, "the old close event is ignored while the new opening is active");
+  assert.equal(dialog.run.session.id, "new-round");
+  dialog.root.open = false;
+  dialog.dates.close = () => {};
+  for (const picker of Object.values(dialog.pickers)) picker.close = () => {};
+  dialog.closed();
+  assert.equal(abandons, 2);
+  assert.equal(dialog.run.session, null);
+  assert.equal(stopped, 2);
+});
+
+test("backing out discards the unfinished round and returns to a fresh setup without resuming it", () => {
+  const { dialog, pick } = fixture();
+  let abandoned = 0, previews = 0;
+  dialog.stopAudio = () => {};
+  dialog.run.session = session();
+  dialog.run.abandon = () => { abandoned++; dialog.run.session = null; return Promise.resolve(true); };
+  dialog.refreshPreview = () => { previews++; };
+  pick("answer").value = "unfinished";
+  dialog.configure();
+  assert.equal(dialog.view, "setup");
+  assert.equal(dialog.run.session, null);
+  assert.equal(pick("answer").value, "");
+  assert.equal(abandoned, 1);
+  assert.equal(previews, 1);
 });
 
 test("mode and cue controls retain their DOM nodes, focus and single event handlers through refreshes", () => {

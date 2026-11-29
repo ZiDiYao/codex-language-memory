@@ -17,7 +17,6 @@ export class QuizDialog {
     this.cues = new Set(QUIZ_CUES);
     this.generation = this.previewVersion = this.sceneVersion = 0;
     this.sceneCatalog = [];
-    this.resumeSession = null;
     this.pickers = {};
     for (const name of ["language", "saved", "scene", "count"]) {
       this.pickers[name] = new Picker(this.pick(name), {
@@ -42,7 +41,6 @@ export class QuizDialog {
     this.pick("answer").addEventListener("input", () => this.updateControls());
     this.pick("next").addEventListener("click", () => void this.next());
     this.pick("retry").addEventListener("click", () => void (this.sceneError ? this.loadScenes() : this.refreshPreview()));
-    this.pick("resume").addEventListener("click", () => void this.resume());
     this.pick("new").addEventListener("click", () => this.configure());
     this.pick("finish").addEventListener("click", () => void closeDialog(this.root));
     this.pick("back").addEventListener("click", () => this.configure());
@@ -53,13 +51,7 @@ export class QuizDialog {
       this.renderFeedback();
       Promise.resolve(this.playAudio?.(recordId, this.pick("play-audio"))).catch(() => this.audioError());
     });
-    root.addEventListener("close", () => {
-      ++this.generation; ++this.previewVersion; ++this.sceneVersion;
-      this.run.suspend();
-      this.dates.close();
-      Object.values(this.pickers).forEach((picker) => picker.close());
-      this.stopAudio();
-    });
+    root.addEventListener("close", () => this.closed());
     this.relabel();
   }
 
@@ -67,10 +59,22 @@ export class QuizDialog {
     return version === this[type] && source === this.getSource() && this.root.open && !this.root.dataset.closing;
   }
 
+  closed() {
+    if (this.root.open) return; // Ignore a queued close event from an older opening.
+    ++this.generation; ++this.previewVersion; ++this.sceneVersion;
+    void this.run.abandon();
+    this.dates.close();
+    Object.values(this.pickers).forEach((picker) => picker.close());
+    this.stopAudio();
+  }
+
   async open() {
     const source = this.getSource();
     if (!(await this.flushEditors()) || source !== this.getSource()) return;
     this.stopAudio();
+    void this.run.abandon();
+    this.questionId = null;
+    this.pick("answer").value = "";
     if (!this.initialized) {
       const current = this.getFilters();
       this.pickers.language.setValue(current.language || "");
@@ -213,7 +217,6 @@ export class QuizDialog {
           || preview.ready_count > preview.eligible_count || preview.preparing_count > preview.eligible_count)
         throw new Error();
       this.preview = preview;
-      this.resumeSession = preview.resume_session || null;
       this.audioAvailable = preview.audio_available;
       if (preview.audio_available === false && this.cues.delete("audio")) {
         this.renderModes();
@@ -241,10 +244,6 @@ export class QuizDialog {
       : this.preview.preparing_count ? "quizReadyPreparing" : "quizReady";
     this.pick("preview").textContent = this.t(key, { count: this.preview?.ready_count ?? 0, preparing: this.preview?.preparing_count ?? 0 });
     this.pick("retry").hidden = !(this.sceneError || this.previewError || (this.preview && !this.preview.ready_count && this.preview.preparing_count));
-    const resumed = this.run.session?.status === "active" ? this.run.session : this.resumeSession;
-    this.pick("resume-region").hidden = !resumed;
-    this.pick("resume").disabled = this.run.busy;
-    this.resumeSessionId = resumed?.id;
     this.updateControls();
   }
 
@@ -268,7 +267,6 @@ export class QuizDialog {
     this.pick("check").disabled = busy || answered || this.run.pendingAnswerKind === "unknown" || !this.pick("answer").value.trim();
     this.pick("unknown").disabled = busy || answered || this.run.pendingAnswerKind === "typed";
     this.pick("next").disabled = busy;
-    // A resumed question can belong to another language than the setup preview.
     this.pick("play-audio").disabled = busy;
     this.pick("back").disabled = busy;
     this.pick("finish").disabled = busy;
@@ -286,15 +284,10 @@ export class QuizDialog {
     if (await this.run.start(selection) && this.isCurrent(generation, "generation", source)) this.showSession();
   }
 
-  async resume() {
-    const generation = this.generation, source = this.getSource();
-    if (this.resumeSessionId && await this.run.read(this.resumeSessionId) && this.isCurrent(generation, "generation", source)) this.showSession();
-  }
-
   showSession() {
     const session = this.run.session;
-    if (["empty", "preparing"].includes(session?.status)) {
-      this.statusKey = session.status === "empty" ? "quizEmpty" : "quizPreparing";
+    if (["empty", "preparing", "abandoned"].includes(session?.status)) {
+      this.statusKey = session.status === "abandoned" ? "quizEnded" : session.status === "empty" ? "quizEmpty" : "quizPreparing";
       this.renderPreview();
       return;
     }
@@ -329,8 +322,10 @@ export class QuizDialog {
 
   configure() {
     this.stopAudio();
-    if (this.run.session?.status === "complete") this.run.clear();
     this.view = "setup";
+    void this.run.abandon();
+    this.questionId = null;
+    this.pick("answer").value = "";
     this.statusKey = null;
     this.renderRun();
     void this.refreshPreview();
@@ -362,6 +357,7 @@ export class QuizDialog {
 
   renderRun() {
     const session = this.run.session;
+    if (session?.status === "abandoned") { this.view = "setup"; this.statusKey = "quizEnded"; }
     const round = this.view === "round" && !!session;
     const complete = round && session.status === "complete";
     this.pick("setup").hidden = round;
@@ -374,7 +370,6 @@ export class QuizDialog {
       this.pick("progress").value = session.answered;
     }
     if (complete) {
-      this.resumeSession = null;
       this.pick("score").textContent = this.t("quizScore", { correct: session.correct, total: session.answered });
       const countsKnown = [session.incorrect, session.unknown].every((value) => Number.isSafeInteger(value) && value >= 0);
       this.pick("outcomes").hidden = !countsKnown;
@@ -406,6 +401,7 @@ export class QuizDialog {
       this.pick("next").textContent = this.t(session.answered >= session.total ? "quizShowResults" : "quizNext");
     }
     this.renderFeedback();
+    if (session?.status === "abandoned") this.renderPreview();
     this.updateControls();
   }
 
@@ -447,10 +443,9 @@ export class QuizDialog {
     this.preview = null;
     this.previewLoading = this.previewError = this.sceneLoading = this.sceneError = false;
     this.sceneCatalog = [];
-    this.resumeSession = null;
     this.audioAvailable = undefined;
-    this.questionId = this.resumeSessionId = null;
-    this.run.invalidate();
+    this.questionId = null;
+    void this.run.abandon();
     this.dates.close();
     this.dates.reset();
     this.pickers.saved.setValue("saved");

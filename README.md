@@ -32,6 +32,12 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 91 adds total records, current learning streak and completed quizzes to
+Profile. These account-wide figures stay the same when changing the calendar
+year. Quiz no longer offers Resume: leaving an unfinished round abandons it,
+while its submitted responses remain recorded. Answering the final question
+counts the quiz as completed, even before opening the results screen.
+
 Beta 90 adds an explicit “I don't know” Quiz response. Independent Quiz attempts
 link to the source word and distinguish correct, incorrect and unknown outcomes,
 with unknown ranked below an incorrect attempt and counted separately. Quiz

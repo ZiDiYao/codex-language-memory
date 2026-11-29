@@ -83,7 +83,7 @@ dbtest('unknown replay, restart, resume and next remain idempotent and cannot ch
   const resumed = new Repository(pool, principal);
   assert.deepEqual((await resumed.quiz_read(session.id)).session, first);
   const preview = await resumed.quiz_preview({});
-  assert.equal(preview.resume_session.unknown, 1); assert.equal(preview.resume_session.incorrect, 0);
+  assert.equal('resume_session' in preview, false);
   assert.equal((await resumed.quiz_answer(session.id, { ...answer, answer_kind: 'typed', answer: 'celery' })).error, 'request_id_conflict');
   assert.equal((await resumed.quiz_answer(session.id, { ...answer, request_id: randomUUID() })).error, 'question_answered');
   const completed = (await resumed.quiz_next(session.id, { question_id: answer.question_id, request_id: randomUUID() })).session;
@@ -131,7 +131,7 @@ dbtest('Quiz results enforce tenant, source-word and question links independentl
   const session = await round(), answer = { question_id: session.question.id, request_id: randomUUID(), answer_kind: 'unknown' };
   assert.equal((await other.quiz_answer(session.id, answer)).status, 'not_found');
   assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_quiz_attempts')).rows[0].n, 0);
-  await repo.quiz_answer(session.id, answer);
+  const accepted = (await repo.quiz_answer(session.id, answer)).session;
   const foreignId = (await other.save(randomUUID(), [{ ...word, title: 'another-word' }])).results[0].id;
   const unattempted = await round();
   const row = (await pool.query('SELECT * FROM lm_quiz_attempts')).rows[0];
@@ -141,9 +141,9 @@ dbtest('Quiz results enforce tenant, source-word and question links independentl
   await assert.rejects(pool.query(`INSERT INTO lm_quiz_attempts(tenant_id,point_id,session_id,question_id,request_id,fingerprint,answer_kind,outcome,source)
     VALUES($1,$2,$3,$4,$5,$6,'unknown','unknown',$7::jsonb)`,
   [repo.tenantId, foreignId, unattempted.id, unattempted.question.id, randomUUID(), row.fingerprint, JSON.stringify(row.source)]), { code: '23503' });
-  const observed = (await repo.quiz_read(session.id)).session.feedback.word_stats;
+  const observed = accepted.feedback.word_stats;
   assert.equal(observed.attempts, 1); assert.equal(observed.unknown_count, 1);
-  assert.equal((await other.quiz_preview({})).resume_session, null);
+  assert.equal('resume_session' in await other.quiz_preview({}), false);
   assert.equal((await pool.query('SELECT point_id FROM lm_quiz_attempts')).rows[0].point_id, id);
 });
 

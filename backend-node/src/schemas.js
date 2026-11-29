@@ -146,7 +146,8 @@ z.discriminatedUnion('answer_kind', [
   z.object({ question_id: quizSessionId, answer_kind: z.literal('unknown'), request_id: requestId }).strict(),
 ]));
 const quizNext = z.object({ question_id: quizSessionId, request_id: requestId }).strict();
-export const schemas = { quizPreview, quizStart, quizAnswer, quizNext, quizSessionId, activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
+const quizAbandon = z.object({}).strict();
+export const schemas = { quizPreview, quizStart, quizAnswer, quizNext, quizAbandon, quizSessionId, activityQuery, activityEvents, observation, observations, point, patch, review, settings, settingsPatch, query, saveCountScope, sceneQuery, reviewQuery, capture, pointUpdate, reviewAttempt,
   KnowledgePoint: point, Patch: patch, Review: review, LearningSettings: settings, SettingsPatch: settingsPatch,
   Query: query, SceneQuery: sceneQuery, ReviewQuery: reviewQuery, Capture: capture, PointUpdate: pointUpdate, ReviewAttempt: reviewAttempt,
 };

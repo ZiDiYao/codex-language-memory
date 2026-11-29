@@ -2,13 +2,15 @@
 
 Quiz uses authenticated, tenant-scoped PostgreSQL material and rounds. The browser
 sends choices and actual answers; the server chooses words, prepares prompts,
-checks spelling, records the attempt, advances the round and restores progress.
+checks spelling, records the attempt and advances the current round.
 No quiz action creates a learning encounter or an inferred FSRS/mastery rating.
 
-The Node extension head is `0008_quiz_attempts`. `0007_quiz` adds materials,
+The Node extension head is `0009_quiz_lifecycle`. `0007_quiz` adds materials,
 sessions and questions; `0008_quiz_attempts` adds the independent word-linked
 result ledger `lm_quiz_attempts`, while retaining the shared Python Alembic
 revision. Quiz rows cascade when their tenant or word is deleted.
+`0009_quiz_lifecycle` adds abandoned rounds and an independent completed-round
+timestamp, so deleting a word does not erase a Quiz the learner already finished.
 
 ## Preparation
 
@@ -33,16 +35,19 @@ records qualify; selection covers the complete matching library rather than the
 currently loaded page.
 
 - `POST /v1/quiz/preview`: `{scope,mode,modes?,count,request_id?}`. Returns
-  `eligible_count`, `ready_count`, `preparing_count`, `audio_available` and a minimal
-  `resume_session` summary for the account's latest active round. This read does
+  `eligible_count`, `ready_count`, `preparing_count` and `audio_available`. It does
+  not discover or offer an old round. This read does
   not prepare content, mutate a round, or write learning evidence.
 - `POST /v1/quiz/sessions`: the same choices with a required `request_id`.
-- `GET /v1/quiz/sessions/:session_id`: restore the server round.
+- `GET /v1/quiz/sessions/:session_id`: read the current in-flight round for request recovery.
 - `POST /v1/quiz/sessions/:session_id/answers`:
   typed answers use `{question_id,answer,request_id,answer_kind?:"typed"}`;
   at most 500 Unicode code points. Explicit **I don't know** uses
   `{question_id,request_id,answer_kind:"unknown"}` without an `answer` property.
 - `POST /v1/quiz/sessions/:session_id/next`: `{question_id,request_id}`.
+- `POST /v1/quiz/sessions/:session_id/abandon`: strict `{}`. This is idempotent,
+  preserves actual responses and returns `{status:"abandoned",session_id}`;
+  an already proven completed round returns `status:"complete"`.
 - `GET /v1/quiz/sessions/:session_id/questions/:question_id/audio`: binary audio
   for the owned, current question, only if that question includes the audio cue.
 
@@ -65,7 +70,22 @@ invented text or an empty typed answer. Session and resume summaries count
 incorrect and unknown separately.
 Matching uses the existing Unicode NFKC/case/whitespace normalization without
 fuzzy spelling correction or punctuation removal. Feedback remains current until
-an explicit Next request; a recreated repository/process can restore it.
+an explicit Next request within the current round.
+
+Closing the Quiz or returning to setup abandons an unfinished round without a
+confirmation flow. A new start also retires older active/preparing rounds if a
+best-effort close never reached the server. Old request retries cannot revive an
+abandoned round; actual attempts remain available in the independent ledger.
+
+The last actual accepted response establishes completion once every currently
+available source-valid question has an actual response and at least one exists.
+Wrong and unknown responses count as studying. Seeing Results or pressing Next
+is not required. Reads, source invalidation, deleting all remaining questions,
+empty/preparing rounds and abandonment alone cannot establish completion. A
+completed timestamp and positive question-count snapshot survive later source
+edits/deletions. Legacy backfill requires a full requested contiguous set of
+actually answered, advanced, non-skipped questions; underfilled or partly
+deleted old rounds are left uncounted rather than reconstructed speculatively.
 
 Each accepted response inserts one ledger row in the same transaction as the
 question state. It links the tenant, source word, session and question, and stores

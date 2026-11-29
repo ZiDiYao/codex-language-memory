@@ -48,6 +48,10 @@ function target(action, arguments_) {
       if (Object.keys(arguments_).some((key) => key !== "session_id")) throw new Error("invalid");
       return get("/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id));
     }
+    case "quiz/abandon": {
+      if (Object.keys(arguments_).some((key) => key !== "session_id")) throw new Error("invalid");
+      return { method: "POST", path: "/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id) + "/abandon", body: {} };
+    }
     case "quiz/answer":
     case "quiz/next": {
       const { session_id, ...body } = arguments_;

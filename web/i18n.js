@@ -1376,7 +1376,7 @@ const quizMessages = {
     quiz: "Quiz", quizHelp: "Practice words from your library. Choose how and what to review.",
     quizFormat: "Quiz format", quizRandom: "Random", quizImage: "Image", quizAudio: "Audio", quizMeaning: "Meaning", quizCombined: "Combined",
     quizCombine: "Choose at least two clues", quizLength: "Round length", quizWordCount: "{count} words", quizStart: "Start quiz",
-    quizResumeHelp: "You have an unfinished quiz.", quizResume: "Resume quiz", quizLoading: "Checking your words…",
+    quizLoading: "Checking your words…",
     quizEmpty: "No words match this selection. Try All entries or a wider range.", quizPreparing: "Your words are being prepared. Check again shortly.",
     quizReady: "{count} words ready", quizReadyPreparing: "{count} words ready · {preparing} preparing",
     quizPreviewFailed: "Could not check this selection. Please try again.", quizInvalidSelection: "Choose a valid quiz format and round length.",
@@ -1392,7 +1392,7 @@ const quizMessages = {
     quiz: "测验", quizHelp: "用词库中的单词练习，选择测验方式和范围。",
     quizFormat: "测验方式", quizRandom: "随机", quizImage: "看图写词", quizAudio: "听音写词", quizMeaning: "看意思写词", quizCombined: "组合",
     quizCombine: "选择至少两种提示", quizLength: "本轮题数", quizWordCount: "{count} 个单词", quizStart: "开始测验",
-    quizResumeHelp: "你有一轮尚未完成的测验。", quizResume: "继续测验", quizLoading: "正在检查单词…",
+    quizLoading: "正在检查单词…",
     quizEmpty: "此范围内没有单词，请尝试“全部词条”或扩大范围。", quizPreparing: "单词题目正在准备中，请稍后再检查。",
     quizReady: "{count} 个单词已就绪", quizReadyPreparing: "{count} 个已就绪 · {preparing} 个准备中",
     quizPreviewFailed: "暂时无法检查此范围，请重试。", quizInvalidSelection: "请选择有效的测验方式和题数。",
@@ -1408,7 +1408,7 @@ const quizMessages = {
     quiz: "クイズ", quizHelp: "ライブラリの単語を練習します。出題方法と範囲を選んでください。",
     quizFormat: "出題方法", quizRandom: "ランダム", quizImage: "画像", quizAudio: "音声", quizMeaning: "意味", quizCombined: "組み合わせ",
     quizCombine: "ヒントを2種類以上選択", quizLength: "問題数", quizWordCount: "{count} 語", quizStart: "クイズを開始",
-    quizResumeHelp: "未完了のクイズがあります。", quizResume: "クイズを再開", quizLoading: "単語を確認中…",
+    quizLoading: "単語を確認中…",
     quizEmpty: "この条件に合う単語はありません。全項目を選ぶか範囲を広げてください。", quizPreparing: "問題を準備中です。しばらくしてから再確認してください。",
     quizReady: "{count} 語の準備完了", quizReadyPreparing: "{count} 語が準備完了 · {preparing} 語を準備中",
     quizPreviewFailed: "この条件を確認できませんでした。再度お試しください。", quizInvalidSelection: "有効な出題方法と問題数を選んでください。",
@@ -1424,7 +1424,7 @@ const quizMessages = {
     quiz: "퀴즈", quizHelp: "보관함의 단어로 연습하세요. 출제 방식과 범위를 선택하세요.",
     quizFormat: "출제 방식", quizRandom: "무작위", quizImage: "그림", quizAudio: "듣기", quizMeaning: "뜻", quizCombined: "조합",
     quizCombine: "힌트를 두 가지 이상 선택", quizLength: "문제 수", quizWordCount: "단어 {count}개", quizStart: "퀴즈 시작",
-    quizResumeHelp: "끝내지 않은 퀴즈가 있습니다.", quizResume: "퀴즈 이어하기", quizLoading: "단어 확인 중…",
+    quizLoading: "단어 확인 중…",
     quizEmpty: "조건에 맞는 단어가 없습니다. 모든 항목을 선택하거나 범위를 넓혀 보세요.", quizPreparing: "문제를 준비하고 있습니다. 잠시 후 다시 확인하세요.",
     quizReady: "단어 {count}개 준비 완료", quizReadyPreparing: "{count}개 준비 완료 · {preparing}개 준비 중",
     quizPreviewFailed: "선택한 범위를 확인하지 못했습니다. 다시 시도하세요.", quizInvalidSelection: "올바른 출제 방식과 문제 수를 선택하세요.",
@@ -1440,7 +1440,7 @@ const quizMessages = {
     quiz: "Quiz", quizHelp: "Entraînez-vous avec les mots de votre bibliothèque. Choisissez le format et la sélection.",
     quizFormat: "Format du quiz", quizRandom: "Aléatoire", quizImage: "Image", quizAudio: "Audio", quizMeaning: "Sens", quizCombined: "Combiné",
     quizCombine: "Choisissez au moins deux indices", quizLength: "Nombre de questions", quizWordCount: "{count} mots", quizStart: "Commencer le quiz",
-    quizResumeHelp: "Un quiz est en cours.", quizResume: "Reprendre le quiz", quizLoading: "Vérification des mots…",
+    quizLoading: "Vérification des mots…",
     quizEmpty: "Aucun mot ne correspond. Essayez toutes les entrées ou une période plus large.", quizPreparing: "Les questions sont en préparation. Vérifiez à nouveau dans un instant.",
     quizReady: "{count} mots prêts", quizReadyPreparing: "{count} mots prêts · {preparing} en préparation",
     quizPreviewFailed: "Impossible de vérifier cette sélection. Réessayez.", quizInvalidSelection: "Choisissez un format et un nombre de questions valides.",
@@ -1456,7 +1456,7 @@ const quizMessages = {
     quiz: "Cuestionario", quizHelp: "Practica con las palabras de tu biblioteca. Elige el formato y la selección.",
     quizFormat: "Formato", quizRandom: "Aleatorio", quizImage: "Imagen", quizAudio: "Audio", quizMeaning: "Significado", quizCombined: "Combinado",
     quizCombine: "Elige al menos dos pistas", quizLength: "Número de preguntas", quizWordCount: "{count} palabras", quizStart: "Empezar",
-    quizResumeHelp: "Tienes un cuestionario sin terminar.", quizResume: "Continuar", quizLoading: "Comprobando palabras…",
+    quizLoading: "Comprobando palabras…",
     quizEmpty: "No hay palabras que coincidan. Prueba todas las entradas o amplía el intervalo.", quizPreparing: "Las preguntas se están preparando. Vuelve a comprobarlo en un momento.",
     quizReady: "{count} palabras listas", quizReadyPreparing: "{count} listas · {preparing} en preparación",
     quizPreviewFailed: "No se pudo comprobar la selección. Inténtalo de nuevo.", quizInvalidSelection: "Elige un formato y un número de preguntas válidos.",
@@ -1486,3 +1486,29 @@ const quizAnswerMessages = {
     quizOutcomeCounts: "{incorrect} incorrectas · {unknown} «No lo sé»" },
 };
 for (const [locale, values] of Object.entries(quizAnswerMessages)) Object.assign(messages[locale], values);
+
+const profileSummaryMessages = {
+  en: { profileTotalRecords: "Total records", profileCurrentStreak: "Current streak", profileCompletedQuizzes: "Completed quizzes",
+    profileStreakDay: "{count} day", profileStreakDays: "{count} days", quizEnded: "This quiz has ended. Start a new quiz." },
+  zh: { profileTotalRecords: "词条总数", profileCurrentStreak: "连续学习", profileCompletedQuizzes: "完成测验",
+    profileStreakDay: "{count} 天", profileStreakDays: "{count} 天", quizEnded: "本轮测验已结束，请开始新的测验。" },
+  ja: { profileTotalRecords: "記録した項目", profileCurrentStreak: "連続学習日数", profileCompletedQuizzes: "完了したクイズ",
+    profileStreakDay: "{count} 日", profileStreakDays: "{count} 日", quizEnded: "このクイズは終了しました。新しいクイズを始めてください。" },
+  ko: { profileTotalRecords: "전체 기록", profileCurrentStreak: "연속 학습일", profileCompletedQuizzes: "완료한 퀴즈",
+    profileStreakDay: "{count}일", profileStreakDays: "{count}일", quizEnded: "이 퀴즈는 종료되었습니다. 새 퀴즈를 시작하세요." },
+  fr: { profileTotalRecords: "Total des entrées", profileCurrentStreak: "Série actuelle", profileCompletedQuizzes: "Quiz terminés",
+    profileStreakDay: "{count} jour", profileStreakDays: "{count} jours", quizEnded: "Ce quiz est terminé. Commencez un nouveau quiz." },
+  es: { profileTotalRecords: "Total de registros", profileCurrentStreak: "Racha actual", profileCompletedQuizzes: "Cuestionarios completados",
+    profileStreakDay: "{count} día", profileStreakDays: "{count} días", quizEnded: "Este cuestionario terminó. Empieza uno nuevo." },
+};
+for (const [locale, values] of Object.entries(profileSummaryMessages)) Object.assign(messages[locale], values);
+
+const activityQuizDetails = {
+  en: "{date}: {learning} word/phrase encounters · {quizzes} quiz answers · {interactions} interactions",
+  zh: "{date}：单词／短语遇见 {learning} 次 · 测验作答 {quizzes} 次 · 互动 {interactions} 次",
+  ja: "{date}：単語・表現との出会い {learning} 回 · クイズ回答 {quizzes} 回 · 操作 {interactions} 回",
+  ko: "{date}: 단어·표현 학습 {learning}회 · 퀴즈 응답 {quizzes}회 · 상호작용 {interactions}회",
+  fr: "{date} : {learning} rencontres de mots/expressions · {quizzes} réponses au quiz · {interactions} interactions",
+  es: "{date}: {learning} encuentros de palabras/expresiones · {quizzes} respuestas al cuestionario · {interactions} interacciones",
+};
+for (const [locale, value] of Object.entries(activityQuizDetails)) messages[locale].activityDayQuizDetail = value;

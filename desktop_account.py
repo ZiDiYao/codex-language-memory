@@ -1166,7 +1166,7 @@ class AccountManager:
 
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
         import re
-        from quiz_models import QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
+        from quiz_models import QuizAbandonBody, QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
         quiz = quiz_route(method, path)
         if quiz is not None:
             if params is not None:
@@ -1177,7 +1177,8 @@ class AccountManager:
                 if json is not None:
                     raise AccountError("unsupported_cloud_operation")
                 return self._call(path=path, method=method, expected_epoch=expected_epoch)
-            model = {"preview": QuizPreview, "start": QuizStart, "answer": QuizAnswerBody, "next": QuizNextBody}[quiz]
+            model = {"preview": QuizPreview, "start": QuizStart, "answer": QuizAnswerBody,
+                     "next": QuizNextBody, "abandon": QuizAbandonBody}[quiz]
             body = model.model_validate(json).model_dump(mode="json", exclude_none=True)
             return self._call(path=path, method=method, body=body, expected_epoch=expected_epoch)
         if method == "GET" and path == "/v1/points/save-counts" and json is None:

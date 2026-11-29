@@ -57,7 +57,7 @@ dbtest('rich saves prepare persistent clues without another encounter and previe
   const before = await repo.versions();
   assert.equal((await pool.query('SELECT state FROM lm_quiz_materials WHERE point_id=$1', [id])).rows[0].state, 'ready');
   const preview = await repo.quiz_preview({ scope: {}, mode: 'image', count: 10 });
-  assert.deepEqual(preview, { eligible_count: 1, ready_count: 1, preparing_count: 0, audio_available: true, resume_session: null });
+  assert.deepEqual(preview, { eligible_count: 1, ready_count: 1, preparing_count: 0, audio_available: true });
   assert.deepEqual(await repo.versions(), before);
   assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_encounters')).rows[0].n, 1);
   assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_review_events')).rows[0].n, 0);
@@ -118,7 +118,7 @@ dbtest('server answers and progression are durable and idempotent without reveal
   const resumed = new Repository(pool, principal);
   assert.deepEqual((await resumed.quiz_read(initial.id)).session, feedback);
   const preview = await resumed.quiz_preview({ scope: { favorite: true } });
-  assert.equal(preview.resume_session.id, initial.id); assert.equal(preview.resume_session.answered, 1);
+  assert.equal('resume_session' in preview, false);
   assert.equal(JSON.stringify(preview).includes('celery'), false);
   const next = { question_id: initial.question.id, request_id: randomUUID() };
   const finished = (await repo.quiz_next(initial.id, next)).session;
@@ -133,7 +133,7 @@ dbtest('server answers and progression are durable and idempotent without reveal
 dbtest('tenant ownership applies to sessions, replay keys, answers and resume discovery', async t => {
   const { repo, other, save } = await fixture(t); await save();
   const args = request(), session = (await repo.quiz_start(args)).session;
-  assert.equal((await other.quiz_preview({})).resume_session, null);
+  assert.equal('resume_session' in await other.quiz_preview({}), false);
   assert.equal((await other.quiz_read(session.id)).status, 'not_found');
   assert.equal((await other.quiz_answer(session.id, { question_id: session.question.id, answer: 'celery', request_id: randomUUID() })).status, 'not_found');
   assert.equal((await other.quiz_next(session.id, { question_id: session.question.id, request_id: randomUUID() })).status, 'not_found');

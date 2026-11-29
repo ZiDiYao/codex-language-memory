@@ -14,15 +14,19 @@ function indexDays(days) {
   const indexed = new Map();
   for (const day of days) {
     dateValue(day?.date);
-    if (!Number.isSafeInteger(day.learning_count) || day.learning_count < 0 || indexed.has(day.date))
+    const quizzes = day.quiz_count === undefined ? 0 : day.quiz_count;
+    if (!Number.isSafeInteger(day.learning_count) || day.learning_count < 0
+        || !Number.isSafeInteger(quizzes) || quizzes < 0 || !Number.isSafeInteger(day.learning_count + quizzes) || indexed.has(day.date))
       throw new TypeError("Invalid activity day");
     indexed.set(day.date, day);
   }
   return indexed;
 }
 
+const learningActivity = (day) => day.learning_count + (day.quiz_count === undefined ? 0 : day.quiz_count);
+
 /**
- * Color compares word/phrase encounters with the user's preceding 30 calendar
+ * Color compares encounters plus actual quiz answers with the preceding 30 calendar
  * days that had learning. Idle days and future dates do not dilute the baseline.
  * The current day never contributes to its own baseline. API scores and counts
  * remain untouched; an initial active day has a neutral level until history exists.
@@ -33,7 +37,7 @@ export function relativeActivityDays(days, today, { history = [] } = {}) {
   const displayed = indexDays(days);
   // Displayed evidence is authoritative if the lookback overlaps the calendar.
   for (const [date, day] of displayed) indexed.set(date, day);
-  const candidates = [...indexed.values()].filter((day) => day.learning_count > 0 && dateValue(day.date) < todayAt);
+  const candidates = [...indexed.values()].filter((day) => learningActivity(day) > 0 && dateValue(day.date) < todayAt);
 
   return days.map((day) => {
     const at = dateValue(day.date), future = at > todayAt;
@@ -42,9 +46,10 @@ export function relativeActivityDays(days, today, { history = [] } = {}) {
       const previous = dateValue(candidate.date);
       return previous >= at - ACTIVITY_BASELINE_DAYS * DAY && previous < at;
     });
-    const baseline = preceding.length ? preceding.reduce((sum, item) => sum + item.learning_count, 0) / preceding.length : null;
-    const relative = baseline === null ? null : day.learning_count / baseline;
-    const level = day.learning_count === 0 ? 0 : relative === null ? 2 :
+    const activity = learningActivity(day);
+    const baseline = preceding.length ? preceding.reduce((sum, item) => sum + learningActivity(item), 0) / preceding.length : null;
+    const relative = baseline === null ? null : activity / baseline;
+    const level = activity === 0 ? 0 : relative === null ? 2 :
       relative < .5 ? 1 : relative < 1 ? 2 : relative < 1.25 ? 3 : 4;
     return { ...day, future: false, level, baseline, relative };
   });

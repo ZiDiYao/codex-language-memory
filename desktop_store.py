@@ -317,7 +317,7 @@ class RoutingStore:
         method = "GET" if operation == "read" else "POST"
         path = {"preview": "/v1/quiz/preview", "start": "/v1/quiz/sessions"}.get(operation)
         if path is None:
-            path = f"/v1/quiz/sessions/{session}" + ({"answer": "/answers", "next": "/next"}.get(operation, ""))
+            path = f"/v1/quiz/sessions/{session}" + ({"answer": "/answers", "next": "/next", "abandon": "/abandon"}.get(operation, ""))
         # Bind both dispatch snapshots as well as the HTTP request. Quiz never
         # imports old SQLite records or falls back to a local study implementation.
         with self.expect_epoch(snapshot["epoch"], require_cloud=True):
@@ -339,6 +339,9 @@ class RoutingStore:
 
     def quiz_next(self, arguments):
         return self.quiz("next", arguments)
+
+    def quiz_abandon(self, arguments):
+        return self.quiz("abandon", arguments)
 
     def update(self, record_id, patch: Patch, expected_revision=None):
         return self._dispatch("update", arguments=(record_id, patch, expected_revision), cloud=lambda epoch: self._tool(

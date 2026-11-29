@@ -142,7 +142,7 @@ test("closing a round or switching accounts suppresses late private questions an
   }
 });
 
-test("start and Next retries reuse their intent while preparation can resume the same server round", async () => {
+test("start and Next retries reuse their intent while preparation can retry the same open round", async () => {
   let attempts = 0;
   const f = fixture(async (action) => {
     if (action === "quiz/start") {
@@ -160,6 +160,39 @@ test("start and Next retries reuse their intent while preparation can resume the
   assert.equal(await f.run.next(), false);
   assert.equal(await f.run.next(), true);
   assert.deepEqual(f.calls[2].args, f.calls[3].args);
+});
+
+test("abandon clears the local round immediately and its late response cannot replace a newer quiz", async () => {
+  const closing = deferred();
+  let starts = 0;
+  const f = fixture(async (action) => action === "quiz/abandon" ? closing.promise
+    : { session: active({ id: `session-${++starts}` }) });
+  await f.run.start(quizSelection());
+  const firstId = f.run.session.id;
+  const abandoned = f.run.abandon();
+  assert.equal(f.run.session, null);
+  assert.equal(f.run.pendingStart, null);
+  assert.deepEqual(f.calls.at(-1), { action: "quiz/abandon", args: { session_id: firstId } });
+  await f.run.start(quizSelection());
+  assert.notEqual(f.run.session.id, firstId);
+  assert.notEqual(f.calls[0].args.request_id, f.calls[2].args.request_id);
+  const latest = f.run.session;
+  closing.resolve({ status: "abandoned", session_id: firstId });
+  assert.equal(await abandoned, true);
+  assert.equal(f.run.session, latest);
+});
+
+test("completed rounds and old-account sessions are cleared without an abandonment request", async () => {
+  const f = fixture(async () => ({ session: active() }));
+  await f.run.start(quizSelection());
+  f.source(2);
+  assert.equal(await f.run.abandon(), false);
+  assert.equal(f.calls.length, 1, "no old session ID is sent under another account");
+  assert.equal(f.run.session, null);
+  f.run.session = active({ status: "complete", phase: "complete", question: null });
+  f.run.sessionSource = 2;
+  assert.equal(await f.run.abandon(), false);
+  assert.equal(f.calls.length, 1, "a completed quiz keeps its backend completion");
 });
 
 test("malformed or empty success envelopes never pretend that an answer was saved", async () => {

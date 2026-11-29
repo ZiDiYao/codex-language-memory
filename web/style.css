@@ -752,6 +752,11 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .profile-auth-actions:not(:has(button:not([hidden]))) { display: none; }
 .profile-feedback { margin-top: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .profile-activity { min-height: 228px; border-top: 1px solid var(--line); }
+.profile-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
+.profile-stat { display: flex; flex-direction: column; min-width: 0; }
+.profile-stat + .profile-stat { border-inline-start: 1px solid var(--line); padding-inline-start: 12px; }
+.profile-stat dt { order: 2; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.profile-stat dd { margin: 0 0 3px; font-size: 20px; line-height: 1.3; font-weight: 550; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .profile-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .activity-controls { display: flex; align-items: center; margin-inline-start: auto; }
 .activity-year { width: 68px; }
@@ -912,9 +917,6 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 #quiz-retry { min-height: 0; padding: 0; border: 0; font-size: 11px; }
 .quiz-primary { background: var(--text); border-color: var(--text); color: var(--bg); }
 .quiz-primary:hover:not(:disabled) { background: var(--text); color: var(--bg); opacity: .88; }
-.quiz-resume-region { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 10px 0; }
-.quiz-resume-region > p { flex: 1; margin: 0; }
-#quiz-resume { padding: 4px 8px; min-height: 30px; font-size: 11px; }
 .quiz-round-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #quiz-back { min-height: 30px; padding: 4px 0; border: 0; font-size: 11px; color: var(--muted); }
 #quiz-progress-text { margin: 0; font-variant-numeric: tabular-nums; }

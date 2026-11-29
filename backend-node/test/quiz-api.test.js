@@ -29,6 +29,7 @@ async function fixture(t, { speech = { enabled: true } } = {}) {
       async quiz_read(id) { calls.push({ principal, method: 'read', id }); return { session }; },
       async quiz_answer(id, input) { calls.push({ principal, method: 'answer', id, input }); return { session }; },
       async quiz_next(id, input) { calls.push({ principal, method: 'next', id, input }); return { session }; },
+      async quiz_abandon(id) { calls.push({ principal, method: 'abandon', id }); return { status: 'abandoned', session_id: id }; },
       async quiz_audio_point(id, questionId) { calls.push({ principal, method: 'audio', id, questionId }); return structuredClone(audioState); },
     }) });
   async function token(subject = 'alice', scope = 'memory:read memory:write') {
@@ -73,6 +74,18 @@ test('unknown submissions preserve explicit intent and cannot carry fabricated a
     assert.equal((await f.call(path, { method: 'POST', body: { ...unknown, ...patch } })).status, 422);
   assert.equal((await f.call(path, { method: 'POST', body: { question_id: unknown.question_id, request_id: randomUUID(), answer_kind: 'typed' } })).status, 422);
   assert.equal(f.calls.length, 1);
+});
+
+test('abandon is an authenticated strict empty-body mutation without a resume or deletion operation', async t => {
+  const f = await fixture(t), path = '/v1/quiz/sessions/' + f.session.id + '/abandon';
+  assert.equal((await f.call(path)).status, 405);
+  assert.equal((await f.call(path, { method: 'POST', body: {}, authorization: '' })).status, 401);
+  assert.equal((await f.call(path, { method: 'POST', body: {}, scope: 'memory:read' })).status, 403);
+  for (const body of [{ request_id: randomUUID() }, { tenant_id: 'other' }, { question_id: randomUUID() }, { answer: 'word' }])
+    assert.equal((await f.call(path, { method: 'POST', body })).status, 422);
+  const reply = await f.call(path, { method: 'POST', subject: 'bob', body: {}, headers: { Origin: 'https://learn.example' } });
+  assert.equal(reply.status, 200); assert.deepEqual(await reply.json(), { status: 'abandoned', session_id: f.session.id });
+  assert.equal(f.calls.length, 1); assert.equal(f.calls[0].principal.subject, 'bob'); assert.equal(f.calls[0].method, 'abandon');
 });
 
 test('quiz routes reject forged scopes, wrong methods, query parameters and invalid payloads before repository access', async t => {

@@ -28,13 +28,17 @@ test("desktop and web share a real lazy activity view while web keeps only its S
   const shared = source.match(/<!-- profile-shared:start -->([\s\S]*?)<!-- profile-shared:end -->/)[1];
   const web = cloudProfileMarkup(source);
   for (const markup of [shared, web]) {
-    for (const key of ["profileAccount", "profileActivity", "activityLoading"])
+    for (const key of ["profileAccount", "profileActivity", "activityLoading", "profileTotalRecords", "profileCurrentStreak", "profileCompletedQuizzes"])
       assert.ok(markup.includes(`data-i18n="${key}"`));
     assert.equal((markup.match(/data-activity-view/g) || []).length, 1);
     const heatmap = markup.match(/<div class="profile-heatmap"[^>]*>([\s\S]*?)<\/div>/)[1];
     assert.equal(heatmap.trim(), "", "no activity cells or counts are invented before the server responds");
     assert.doesNotMatch(markup, /profileComingSoon|profileActivityHelp/);
-    assert.doesNotMatch(markup, /data-activity-action="refresh"|data-activity-summary|data-activity-help|data-activity-weekdays|activityWeights/);
+    assert.doesNotMatch(markup, /data-activity-action="refresh"|data-activity-help|data-activity-weekdays|activityWeights/);
+    assert.equal((markup.match(/data-activity-summary/g) || []).length, 1);
+    for (const name of ["total-records", "current-streak", "completed-quizzes"])
+      assert.match(markup, new RegExp(`<dd data-activity-${name}>—<\\/dd>`), "lifetime values are unavailable until the server responds");
+    assert.ok(markup.indexOf("data-activity-summary") < markup.indexOf("data-activity-grid"));
     assert.match(markup, /data-activity-action="retry"/);
     assert.match(markup, /class="dialog-body"/);
     assert.doesNotMatch(markup, /accountCloud|<input\b/);

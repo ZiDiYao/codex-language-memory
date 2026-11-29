@@ -47,6 +47,8 @@ test('activity REST reads and batches use the verified tenant without adding for
   assert.equal(data.year, null); assert.match(data.today, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(data.available_years, [Number(data.today.slice(0, 4))]);
   assert.equal(data.totals.learning_count, 0); assert.equal(data.totals.interaction_count, 0);
+  assert.equal(data.totals.quiz_count, 0);
+  assert.deepEqual(data.summary, { total_records: 0, current_streak: 0, active_learning_days: 0, completed_quizzes: 0 });
   const events = [event()];
   const saved = await f.call('/v1/activity/events', { method: 'POST', subject: 'bob', body: { events } });
   assert.equal(saved.status, 200); assert.deepEqual(await saved.json(), { status: 'ok', accepted: 1, duplicate: 0, throttled: 0 });

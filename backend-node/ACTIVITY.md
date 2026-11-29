@@ -1,11 +1,13 @@
 # Activity heatmap
 
-The heatmap combines real word/expression encounters (70%) with real page
-interactions (30%). Neither reading the heatmap nor clicking the app creates a
+The heatmap combines real word/expression encounters plus actual Quiz responses
+(70%) with real page interactions (30%). Neither reading the heatmap nor clicking the app creates a
 learning encounter. No additional model/tool call is added to conversation
 capture. Historical learning counts come directly from retained `lm_encounters`
 joined to their `word`/`expression` points. Grammar/corrections are excluded;
-missing or deleted history and old UI activity are never invented.
+missing or deleted history and old UI activity are never invented. Quiz responses
+have a separate `quiz_count`; they never increase `learning_count` or write an
+encounter. Correct, incorrect and explicit unknown responses all qualify.
 
 `GET /v1/activity?timezone=America%2FToronto` uses the existing verified REST
 principal and required scopes. `timezone` defaults to `UTC`, is validated as a
@@ -22,7 +24,7 @@ current year in the requested timezone; future years are rejected. Omitting
 - `today`: the current date in the requested timezone. Dates after `today` have
   zero counts/score/level and should be displayed as future, disabled cells.
 - `available_years`: descending years from the timezone's current year through
-  this tenant's earliest retained word/expression encounter or accepted UI
+  this tenant's earliest retained word/expression encounter, actual Quiz response or accepted UI
   interaction, with a lower bound of 1970. No data yields only the current year.
   Empty intervening years are selectable without inventing history. This list
   is a display hint, not an authorization range: earlier legal empty years can
@@ -30,8 +32,8 @@ current year in the requested timezone; future years are rejected. Omitting
 
 Only the earliest qualifying timestamp from each existing date index is read
 for year choices; aggregation remains bounded to the selected calendar year or
-the legacy 182-day range, and never reads days after `today`. No migration,
-backfill or additional conversational/MCP tool is required.
+the legacy 182-day range. All evidence is capped at the actual server `now`, so
+a future timestamp later today is also excluded. No additional conversational/MCP tool is required.
 
 ```json
 {
@@ -41,20 +43,33 @@ backfill or additional conversational/MCP tool is required.
   "weights": {"learning": 0.7, "interaction": 0.3},
   "targets": {"learning": 5, "interaction": 10},
   "days": [{"date": "2026-05-27", "learning_count": 0,
-    "interaction_count": 0, "score": 0, "level": 0}],
+    "interaction_count": 0, "quiz_count": 0, "score": 0, "level": 0}],
   "totals": {"learning_count": 0, "interaction_count": 0,
-    "active_days": 0, "score": 0}
+    "quiz_count": 0, "active_days": 0, "score": 0},
+  "summary": {"total_records": 0, "current_streak": 0,
+    "active_learning_days": 0, "completed_quizzes": 0}
 }
 ```
 
 The abbreviated `days` example above represents a full 182-element array,
 including zero days. For each day:
 
-`score = round(70 × min(learning_count/5, 1) + 30 × min(interaction_count/10, 1))`
+`score = round(70 × min((learning_count + quiz_count)/5, 1) + 30 × min(interaction_count/10, 1))`
 
 `level` is zero for score zero, otherwise `ceil(score/25)` (1–4). Counts remain
 the actual counts even after the score saturates. `totals.score` sums daily
 scores; it is not a percentage. `active_days` counts nonzero-score dates.
+
+Profile `summary` is lifetime data, independent of the displayed year. It counts
+all currently owned library records (all kinds/variants, not bookmarks only).
+Learning dates are the distinct timezone-local dates of actual encounters,
+accepted study interactions, Quiz responses and independently recorded Quiz
+completions. The current streak ends today if today is active, otherwise it may
+end yesterday; an earlier gap resets it. Date arithmetic respects DST and year
+boundaries. Completion markers retain legitimate study-day evidence after word
+deletion, while raw heatmap encounter/Quiz counts reflect retained source rows.
+Completed Quiz counts come from the independent completion timestamp, never a
+`state="complete"` label produced by reading or skipping an empty round.
 
 `POST /v1/activity/events` accepts only the following shape (1–20 events,
 8-KiB body limit):

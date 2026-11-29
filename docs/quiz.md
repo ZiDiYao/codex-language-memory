@@ -16,8 +16,11 @@ The server returns one question without its answer. The learner types an answer
 or explicitly chooses **I don't know**, sees feedback and advances explicitly. Case and Unicode whitespace
 are normalized; spelling is not graded by a fuzzy browser comparison. An
 ambiguous network failure retains the same idempotency key for a retry. Closing
-the modal or reloading does not erase a round: the preview discovers an unfinished
-session for explicit resume. Account changes invalidate all private UI state.
+the modal or returning to setup abandons an unfinished round without a
+confirmation. Every fresh opening starts at setup; no Resume flow is offered.
+Actual responses remain in Quiz history. A new server round also retires older
+active/preparing rounds if the close request was not delivered. Account changes
+invalidate all private UI state.
 
 ## Preparation and persistence
 
@@ -37,6 +40,18 @@ once; retries cannot add another result or change the original response kind.
 Historical attempts retain their content source when a word is edited, while
 word deletion removes its retained Quiz data. Only definite actual legacy typed
 submissions are backfilled; missing history is never treated as unknown.
+
+Migration `0009_quiz_lifecycle` adds independent completion timestamps and
+abandoned-round state. The last actual response completes a round when all
+available valid questions have responses; correct, wrong and unknown all qualify.
+Opening Results is not required. Partial, empty and skip-only rounds never add a
+completed Quiz. Completed facts survive later word edits/deletions; legacy
+backfill accepts only provable full requested rounds.
+
+Profile receives lifetime library totals, consecutive learning days and completed
+Quiz count through `GET /v1/activity`'s `summary`. These figures do not change with
+the selected calendar year. Actual Quiz responses have a separate `quiz_count`
+in heatmap days/baselines/totals and never masquerade as vocabulary encounters.
 
 Audio uses the authenticated saved-record speech service. Audio-only starts are
 unavailable when that service is disabled, and Random excludes audio in that
@@ -89,3 +104,5 @@ answers are request bodies, never URL query strings. Every operation is
 authenticated and tenant scoped; mutations require the write scope.
 Question audio uses `GET /v1/quiz/sessions/:id/questions/:question_id/audio`,
 with source checks before synthesis and again before delivering playable bytes.
+`POST /v1/quiz/sessions/:id/abandon` accepts a strict empty object and preserves
+actual Quiz results.

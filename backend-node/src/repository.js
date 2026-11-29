@@ -7,7 +7,7 @@ import { ALGORITHM, advance, memorySnapshot, recallRating } from './learning.js'
 import { importDesktopSnapshot } from './desktop-import.js';
 import { readActivity, recordActivityEvents } from './activity.js';
 import { deletedCaptureResults, scrubImportArchive } from './point-deletion.js';
-import { prepareQuizMaterial, quizPreview, quizStart, quizRead, quizAnswer, quizNext, quizAudioPoint } from './quiz.js';
+import { prepareQuizMaterial, quizPreview, quizStart, quizRead, quizAnswer, quizNext, quizAudioPoint, quizAbandon } from './quiz.js';
 
 const json = (value) => JSON.stringify(value);
 const now = () => timestamp(new Date());
@@ -677,4 +677,5 @@ export class Repository {
   quiz_audio_point(id, questionId) { return quizAudioPoint(this, id, questionId); }
   quiz_answer(id, input) { return quizAnswer(this, id, input); }
   quiz_next(id, input) { return quizNext(this, id, input); }
+  quiz_abandon(id) { return quizAbandon(this, id); }
 }

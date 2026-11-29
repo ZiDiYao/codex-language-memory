@@ -16,7 +16,7 @@ from dashboard_actions import dispatch
 from desktop_account import AccountError, AccountManager, API_ORIGIN
 from desktop_store import CloudAccountUnavailable, CloudFeatureUnavailable, RoutingStore
 from mcp_app import AppTransport
-from quiz_models import QuizAnswer, QuizNext, QuizPreview, QuizRead, QuizStart
+from quiz_models import QuizAbandon, QuizAnswer, QuizNext, QuizPreview, QuizRead, QuizStart
 
 
 SESSION = "e711b9b8-9226-4c58-9443-80642cdf95ad"
@@ -29,11 +29,12 @@ ANSWER = {"session_id": SESSION, "question_id": QUESTION, "answer": "  actual le
 UNKNOWN = {"session_id": SESSION, "question_id": QUESTION, "answer_kind": "unknown", "request_id": REQUEST}
 NEXT = {"session_id": SESSION, "question_id": QUESTION, "request_id": REQUEST}
 REQUESTS = {"preview": SETUP, "start": {**SETUP, "request_id": REQUEST}, "read": {"session_id": SESSION},
-            "answer": ANSWER, "next": NEXT}
+            "answer": ANSWER, "next": NEXT, "abandon": {"session_id": SESSION}}
 REST = {"preview": ("POST", "/v1/quiz/preview"), "start": ("POST", "/v1/quiz/sessions"),
         "read": ("GET", f"/v1/quiz/sessions/{SESSION}"),
         "answer": ("POST", f"/v1/quiz/sessions/{SESSION}/answers"),
-        "next": ("POST", f"/v1/quiz/sessions/{SESSION}/next")}
+        "next": ("POST", f"/v1/quiz/sessions/{SESSION}/next"),
+        "abandon": ("POST", f"/v1/quiz/sessions/{SESSION}/abandon")}
 
 
 class ForbiddenLocal:
@@ -99,6 +100,12 @@ class QuizModelTests(unittest.TestCase):
             with self.subTest(value=patch_value), self.assertRaises(ValidationError):
                 QuizAnswer.model_validate({**UNKNOWN, **patch_value})
 
+    def test_abandon_is_bound_only_to_a_session_and_cannot_carry_answer_or_account_fields(self):
+        self.assertEqual(QuizAbandon(session_id=SESSION).model_dump(), {"session_id": SESSION})
+        for extra in ({"answer": "guess"}, {"question_id": QUESTION}, {"tenant_id": "other"}, {"request_id": REQUEST}):
+            with self.subTest(extra=extra), self.assertRaises(ValidationError):
+                QuizAbandon.model_validate({"session_id": SESSION, **extra})
+
 
 class QuizRoutingTests(unittest.TestCase):
     def fixture(self, *, mode="cloud", state="connected"):
@@ -153,7 +160,7 @@ class QuizRoutingTests(unittest.TestCase):
 
     def test_retries_preserve_idempotency_keys_and_do_not_invent_review_writes(self):
         account, store, _ = self.fixture()
-        for operation in ("start", "answer", "next"):
+        for operation in ("start", "answer", "next", "abandon"):
             with store.expect_epoch(7, require_cloud=True):
                 store.quiz(operation, REQUESTS[operation])
                 store.quiz(operation, REQUESTS[operation])
@@ -215,6 +222,9 @@ class QuizRestBoundaryTests(unittest.TestCase):
             ("POST", "/v1/quiz/sessions", {**SETUP, "request_id": REQUEST, "tenant_id": "other"}, None),
             ("POST", REST["answer"][1], ANSWER, None),
             ("POST", REST["answer"][1], {"question_id": QUESTION, "request_id": REQUEST, "answer": "x" * 501}, None),
+            ("POST", REST["abandon"][1], {"session_id": SESSION}, None),
+            ("POST", REST["abandon"][1], {"question_id": QUESTION}, None),
+            ("GET", REST["abandon"][1], None, None),
             ("GET", REST["read"][1], {}, None),
             ("GET", REST["read"][1], None, {"tenant": "other"}),
             ("GET", REST["read"][1] + "?tenant=other", None, None),

@@ -146,15 +146,18 @@ test("Quiz configuration, answers and advancement stay on authenticated backend 
   const answer = { session_id, question_id, answer: "réserver", request_id };
   for (let retry = 0; retry < 2; retry++) await transport.request("api", { action: "quiz/answer", arguments: answer });
   await transport.request("api", { action: "quiz/next", arguments: { session_id, question_id, request_id } });
+  await transport.request("api", { action: "quiz/abandon", arguments: { session_id } });
   assert.deepEqual(calls.map(({ url, options }) => [new URL(url).pathname, options.method]), [
     ["/v1/quiz/preview", "POST"], ["/v1/quiz/sessions", "POST"], [`/v1/quiz/sessions/${session_id}`, "GET"],
     [`/v1/quiz/sessions/${session_id}/answers`, "POST"], [`/v1/quiz/sessions/${session_id}/answers`, "POST"],
     [`/v1/quiz/sessions/${session_id}/next`, "POST"],
+    [`/v1/quiz/sessions/${session_id}/abandon`, "POST"],
   ]);
   assert.deepEqual(JSON.parse(calls[0].options.body), selection);
   assert.equal(calls[2].options.body, undefined);
   assert.deepEqual(JSON.parse(calls[3].options.body), { question_id, answer: "réserver", request_id });
   assert.equal(calls[3].options.body, calls[4].options.body, "a retry cannot become a second attempt");
+  assert.deepEqual(JSON.parse(calls[6].options.body), {}, "abandon targets the captured session with an empty body");
   for (const { url, options } of calls) {
     assert.equal(new URL(url).search, "");
     assert.equal(options.credentials, "omit");
@@ -166,7 +169,9 @@ test("Quiz configuration, answers and advancement stay on authenticated backend 
   await assert.rejects(transport.request("api", { action: "quiz/next", arguments: {
     session_id, question_id: "../questions", request_id,
   } }), /invalid/);
-  assert.equal(calls.length, 6);
+  for (const args of [{ session_id, request_id }, { session_id, user_id: "another-tenant" }, { session_id: "../settings" }])
+    await assert.rejects(transport.request("api", { action: "quiz/abandon", arguments: args }), /invalid/);
+  assert.equal(calls.length, 7);
 });
 
 test("Quiz pronunciation is bound to the current server question and rejects incomplete or unsafe IDs", async () => {

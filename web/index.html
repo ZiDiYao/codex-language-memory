@@ -64,6 +64,11 @@
                 <!-- desktop-auth:end -->
               </section>
               <section class="profile-activity profile-section" data-activity-view aria-labelledby="local-profile-activity-title">
+                <dl class="profile-stats" data-activity-summary>
+                  <div class="profile-stat"><dt data-i18n="profileTotalRecords">Total records</dt><dd data-activity-total-records>—</dd></div>
+                  <div class="profile-stat"><dt data-i18n="profileCurrentStreak">Current streak</dt><dd data-activity-current-streak>—</dd></div>
+                  <div class="profile-stat"><dt data-i18n="profileCompletedQuizzes">Completed quizzes</dt><dd data-activity-completed-quizzes>—</dd></div>
+                </dl>
                 <div class="profile-section-heading">
                   <h3 id="local-profile-activity-title" data-i18n="profileActivity">Learning activity</h3>
                   <div class="activity-controls">
@@ -316,10 +321,6 @@
       <div class="dialog-body">
         <form id="quiz-setup">
           <p class="help quiz-intro" data-i18n="quizHelp"></p>
-          <div id="quiz-resume-region" class="quiz-resume-region" hidden>
-            <p class="help" data-i18n="quizResumeHelp"></p>
-            <button id="quiz-resume" type="button" class="subtle" data-i18n="quizResume"></button>
-          </div>
           <section class="quiz-section">
             <h3 class="field-label" data-i18n="quizFormat"></h3>
             <div id="quiz-modes" class="quiz-modes" role="group"></div>

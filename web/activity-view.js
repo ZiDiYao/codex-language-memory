@@ -11,12 +11,22 @@ function calendarDate(value) {
 }
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 
+function activitySummary(value) {
+  if (value === undefined) return null; // Earlier servers do not report lifetime statistics.
+  if (!value || typeof value !== "object" || Array.isArray(value)
+      || !["total_records", "current_streak", "active_learning_days", "completed_quizzes"].every((key) => count(value[key])))
+    throw new TypeError("Invalid activity summary");
+  return { total_records: value.total_records, current_streak: value.current_streak,
+    active_learning_days: value.active_learning_days, completed_quizzes: value.completed_quizzes };
+}
+
 /** Calendar dates are already in the requested timezone. Never offset them again. */
 export function activityCalendar(value) {
   if (!value || !Array.isArray(value.days)) throw new TypeError("Invalid activity period");
   const start = calendarDate(value.start_date), end = calendarDate(value.end_date);
   const annual = Number.isInteger(value.year);
   const today = calendarDate(value.today || (annual ? "" : value.end_date));
+  const summary = activitySummary(value.summary);
   const year = annual ? value.year : end.getUTCFullYear();
   if (annual ? year < 1970 || year > today.getUTCFullYear() || value.start_date !== `${year}-01-01` || value.end_date !== `${year}-12-31`
     : value.year != null || end - start !== 181 * DAY) throw new TypeError("Invalid activity period");
@@ -30,12 +40,14 @@ export function activityCalendar(value) {
   const days = new Map();
   for (const day of value.days) {
     const date = calendarDate(day?.date);
+    const quizzes = day.quiz_count === undefined ? 0 : day.quiz_count;
     if (date < start || date > end || days.has(day.date) || !count(day.learning_count) || !count(day.interaction_count) ||
+        !count(quizzes) || !Number.isSafeInteger(day.learning_count + quizzes) ||
         !Number.isInteger(day.score) || day.score < 0 || day.score > 100 || !Number.isInteger(day.level) || day.level < 0 || day.level > 4)
       throw new TypeError("Invalid activity day");
     const future = date > today;
-    if (future && (day.learning_count || day.interaction_count || day.score || day.level)) throw new TypeError("Invalid future activity");
-    days.set(day.date, { ...day, future });
+    if (future && (day.learning_count || quizzes || day.interaction_count || day.score || day.level)) throw new TypeError("Invalid future activity");
+    days.set(day.date, { ...day, quiz_count: quizzes, future });
   }
   const ordered = [];
   for (let at = start.getTime(); at <= end.getTime(); at += DAY) {
@@ -55,10 +67,10 @@ export function activityCalendar(value) {
   for (const [index, day] of ordered.entries()) {
     if (index === 0 || day.date.endsWith("-01")) months.push({ date: day.date, column: Math.floor((start.getUTCDay() + index) / 7) });
   }
-  return { start, end, today, year, annual, availableYears, months, timezone: value.timezone, days: relativeDays, cells, columns: cells.length / 7,
-    totals: ordered.filter((day) => !day.future).reduce((total, day) => ({ learning: total.learning + day.learning_count,
-      interaction: total.interaction + day.interaction_count, active: total.active + Number(day.learning_count > 0 || day.interaction_count > 0) }),
-    { learning: 0, interaction: 0, active: 0 }) };
+  return { start, end, today, year, annual, availableYears, months, timezone: value.timezone, days: relativeDays, cells, columns: cells.length / 7, summary,
+    totals: ordered.filter((day) => !day.future).reduce((total, day) => ({ learning: total.learning + day.learning_count, quiz: total.quiz + day.quiz_count,
+      interaction: total.interaction + day.interaction_count, active: total.active + Number(day.learning_count > 0 || day.quiz_count > 0 || day.interaction_count > 0) }),
+    { learning: 0, quiz: 0, interaction: 0, active: 0 }) };
 }
 
 function localeFor(value) { return Object.hasOwn(messages, value) ? value : "en"; }
@@ -73,11 +85,23 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
   const $ = (name) => root.querySelector(`[data-activity-${name}]`);
   const grid = $("grid"), calendar = $("calendar"), range = $("range"), status = $("status"), detail = $("detail");
   const months = $("months"), yearHost = $("year"), legend = $("legend");
+  const summaryRoot = $("summary");
+  const stats = { total_records: $("total-records"), current_streak: $("current-streak"), completed_quizzes: $("completed-quizzes") };
   const retry = root.querySelector('[data-activity-action="retry"]');
-  let model = null, labels = new Map(), yearChoices = [], annualNavigation = false;
+  let model = null, summary = null, labels = new Map(), yearChoices = [], annualNavigation = false;
   const text = (key, values) => activityText(getLanguage(), key, values);
   const number = (value) => new Intl.NumberFormat(localeFor(getLanguage())).format(value);
   const dateLabel = (value) => new Intl.DateTimeFormat(localeFor(getLanguage()), { dateStyle: "medium", timeZone: "UTC" }).format(calendarDate(value));
+  function renderSummary(loading = false) {
+    summaryRoot?.setAttribute("aria-busy", String(loading));
+    for (const [key, node] of Object.entries(stats)) {
+      if (!node) continue;
+      node.textContent = summary ? number(summary[key]) : loading ? "…" : "—";
+      node.title = key === "current_streak" && summary
+        ? text(summary.current_streak === 1 ? "profileStreakDay" : "profileStreakDays", { count: number(summary.current_streak) }) : "";
+      if (key === "current_streak") node.setAttribute("aria-label", node.title || node.textContent);
+    }
+  }
   const yearPicker = yearHost ? new Picker(yearHost, {
     label: text("activityYear"),
     onChange: (value) => { if (Number(value) !== model?.year) onYearChange(Number(value)); },
@@ -140,6 +164,7 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     months?.replaceChildren();
     yearPicker?.close();
     if (!preserveYears) {
+      summary = null;
       yearPicker?.setOptions([]);
       yearPicker?.setValue("");
       yearChoices = []; annualNavigation = false;
@@ -149,18 +174,22 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     showDetail(text("activitySelectDay"));
     showStatus("activityUnavailable");
     retry.hidden = true;
+    renderSummary();
     busy(false);
   }
   function error(error) {
     busy(false);
+    renderSummary();
     showStatus(error?.message === "activityYearUnavailable" ? "activityYearUnavailable" : "activityError", true);
     retry.hidden = false;
   }
   busy(false);
+  renderSummary();
   return {
     clear,
     loading(value = true) {
       busy(value);
+      renderSummary(value);
       if (!value) return;
       showStatus(model ? "activityRefreshing" : "activityLoading");
       retry.hidden = true;
@@ -179,8 +208,8 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
         const cell = root.ownerDocument.createElement(day ? "button" : "span");
         if (!day) { cell.className = "activity-pad"; cell.setAttribute("aria-hidden", "true"); fragment.append(cell); continue; }
         const label = day.future ? text("activityFutureDay", { date: dateLabel(day.date) }) :
-          text("activityDayDetail", { date: dateLabel(day.date), learning: number(day.learning_count),
-            interactions: number(day.interaction_count) });
+          text(day.quiz_count ? "activityDayQuizDetail" : "activityDayDetail", { date: dateLabel(day.date), learning: number(day.learning_count),
+            quizzes: number(day.quiz_count), interactions: number(day.interaction_count) });
         labels.set(day.date, label);
         cell.type = "button";
         cell.className = "activity-cell";
@@ -198,6 +227,8 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
       calendar.style.setProperty("--activity-columns", String(next.columns));
       grid.replaceChildren(fragment);
       model = next;
+      summary = next.summary;
+      renderSummary();
       if (months) {
         const formatter = new Intl.DateTimeFormat(localeFor(getLanguage()), { month: "short", timeZone: "UTC" });
         const narrow = new Intl.DateTimeFormat(localeFor(getLanguage()), { month: "narrow", timeZone: "UTC" });

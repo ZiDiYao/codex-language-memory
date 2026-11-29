@@ -28,7 +28,7 @@ function checkedSession(response) {
   const session = response?.session;
   const feedback = session?.feedback;
   const unknown = feedback?.answer_kind === "unknown";
-  if (!session || typeof session.id !== "string" || !["active", "complete", "empty", "preparing"].includes(session.status)
+  if (!session || typeof session.id !== "string" || !["active", "complete", "empty", "preparing", "abandoned"].includes(session.status)
       || ![session.total, session.answered, session.correct].every((value) => Number.isSafeInteger(value) && value >= 0)
       || session.answered > session.total || session.correct > session.answered
       || [session.incorrect, session.unknown].some((value) => value !== undefined && (!Number.isSafeInteger(value) || value < 0))
@@ -58,6 +58,7 @@ export class QuizRun {
   invalidate() {
     this.suspend();
     this.session = this.pendingStart = this.pendingAnswer = this.pendingNext = null;
+    this.sessionSource = null;
     this.error = null;
     this.onChange();
   }
@@ -85,6 +86,7 @@ export class QuizRun {
       if (!current()) return false;
       const session = checkedSession(response);
       this.session = session;
+      this.sessionSource = source;
       if (action === "quiz/start" && session.status !== "preparing") this.pendingStart = null;
       if (session.phase === "feedback" || session.question?.id !== this.pendingAnswer?.question_id) this.pendingAnswer = null;
       if (session.phase === "question" || session.status !== "active") this.pendingNext = null;
@@ -118,6 +120,16 @@ export class QuizRun {
 
   read(sessionId = this.session?.id) {
     return sessionId ? this.request("quiz/read", { session_id: sessionId }) : Promise.resolve(false);
+  }
+
+  abandon() {
+    const session = this.session, source = this.sessionSource;
+    // Clear immediately; a best-effort request must never hold the dialog open
+    // or later replace a new round with the old round's response.
+    this.invalidate();
+    if (!session || !["active", "preparing"].includes(session.status) || source !== this.getSource()) return Promise.resolve(false);
+    try { return Promise.resolve(this.api("quiz/abandon", { session_id: session.id })).then(() => true, () => false); }
+    catch { return Promise.resolve(false); }
   }
 
   answer(answer) {

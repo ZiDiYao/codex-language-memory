@@ -16,11 +16,11 @@ const REST_METHODS = Object.freeze({
   "/v1/activity": ["GET"], "/v1/activity/events": ["POST"],
   "/v1/quiz/preview": ["POST"], "/v1/quiz/sessions": ["POST"],
 });
-const QUIZ_SESSION_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})(?:\/(answers|next))?$/;
+const QUIZ_SESSION_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})(?:\/(answers|next|abandon))?$/;
 const QUIZ_AUDIO_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})\/questions\/([a-fA-F0-9-]{36})\/audio$/;
 const restMethods = (path) => REST_METHODS[path] ?? (/^\/v1\/points\/\d+$/.test(path) ? ["GET", "PATCH", "DELETE"]
   : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"]
-    : QUIZ_SESSION_PATH.test(path) ? [path.endsWith('/answers') || path.endsWith('/next') ? 'POST' : 'GET']
+    : QUIZ_SESSION_PATH.test(path) ? [path.endsWith('/answers') || path.endsWith('/next') || path.endsWith('/abandon') ? 'POST' : 'GET']
       : QUIZ_AUDIO_PATH.test(path) ? ['GET'] : null);
 
 export class APIError extends Error {
@@ -216,8 +216,8 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
             throw new APIError(422, 'invalid_request');
           result = await call('quiz_read', id);
         } else if (operation && request.method === 'POST') {
-          result = await call(operation === 'answers' ? 'quiz_answer' : 'quiz_next', id,
-            parse(operation === 'answers' ? 'quizAnswer' : 'quizNext', await readJson(request, 8192)));
+          const args = parse(operation === 'answers' ? 'quizAnswer' : operation === 'next' ? 'quizNext' : 'quizAbandon', await readJson(request, 8192));
+          result = operation === 'abandon' ? await call('quiz_abandon', id) : await call(operation === 'answers' ? 'quiz_answer' : 'quiz_next', id, args);
         } else throw new APIError(405, 'method_not_allowed');
       }
       else if (["/v1/languages", "/v1/changes"].includes(path) && request.method === "GET") {

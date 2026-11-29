@@ -197,12 +197,8 @@ async function sessionResponse(repository, client, session) {
 export async function quizPreview(repository, input = {}, { audioAvailable = true, audioLanguages = null } = {}) {
   const options = parse('quizPreview', input);
   return repository.transaction(false, async (client, tenant) => {
-    if (!tenant) return { eligible_count: 0, ready_count: 0, preparing_count: 0, audio_available: false, resume_session: null };
-    const result = await counts(repository, client, options, { audioAvailable, audioLanguages });
-    const resume = (await client.query(`SELECT id,options FROM lm_quiz_sessions WHERE tenant_id=$1 AND state='active'
-      ORDER BY updated_at DESC,id DESC LIMIT 1`, [repository.tenantId])).rows[0];
-    return { ...result, resume_session: resume
-      ? { id: resume.id, mode: resume.options.mode, ...await totals(repository, client, resume.id) } : null };
+    if (!tenant) return { eligible_count: 0, ready_count: 0, preparing_count: 0, audio_available: false };
+    return counts(repository, client, options, { audioAvailable, audioLanguages });
   }, { ensureTenant: false });
 }
 
@@ -224,6 +220,11 @@ export async function quizStart(repository, input, { audioAvailable = true, audi
       AND ${readySql} ORDER BY random() LIMIT ${add(options.count)}`, values)).rows;
     const matched = rows.length ? null : await counts(repository, client, options, { audioAvailable, audioLanguages });
     const state = rows.length ? 'active' : matched.preparing_count ? 'preparing' : 'empty';
+    // A fresh round replaces the previous one even when a close request never
+    // reached the server. Keep actual responses and independently proven wins.
+    await client.query(`UPDATE lm_quiz_sessions SET state=CASE WHEN completed_at IS NOT NULL THEN 'complete' ELSE 'abandoned' END,
+      updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND state IN ('active','preparing')${existing ? ' AND id<>$2' : ''}`,
+    [repository.tenantId, ...(existing ? [existing.id] : [])]);
     const session = existing ?? (await client.query(`INSERT INTO lm_quiz_sessions(id,tenant_id,request_id,fingerprint,options,state)
       VALUES($1,$2,$3,$4,$5::jsonb,$6) RETURNING *`,
     [randomUUID(), repository.tenantId, requestId, digest, json(options), state])).rows[0];
@@ -250,6 +251,18 @@ export async function quizRead(repository, sessionId) {
   return repository.transaction(true, async client => {
     const session = await findSession(repository, client, sessionId);
     return session ? sessionResponse(repository, client, session) : { status: 'not_found' };
+  }, { ensureTenant: false });
+}
+
+export async function quizAbandon(repository, sessionId) {
+  sessionId = parse('quizSessionId', sessionId);
+  return repository.transaction(true, async client => {
+    const session = await findSession(repository, client, sessionId);
+    if (!session) return { status: 'not_found' };
+    const state = session.completed_at != null ? 'complete' : 'abandoned';
+    if (session.state !== state) await client.query('UPDATE lm_quiz_sessions SET state=$3,updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2',
+      [repository.tenantId, sessionId, state]);
+    return { status: state, session_id: sessionId };
   }, { ensureTenant: false });
 }
 

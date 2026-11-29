@@ -34,6 +34,29 @@ export function activityScore(learning, interaction) {
   return Math.round(70 * Math.min(learning / 5, 1) + 30 * Math.min(interaction / 10, 1));
 }
 
+/** Lifetime figures stay independent of the displayed heatmap year. */
+async function readSummary(client, tenantId, window, now) {
+  const row = (await client.query(`WITH evidence AS (
+    SELECT e.occurred_at FROM lm_encounters e JOIN lm_points p ON p.tenant_id=e.tenant_id AND p.id=e.point_id
+      WHERE e.tenant_id=$1 AND p.kind IN ('word','expression') AND e.occurred_at<=$3::timestamptz
+    UNION ALL SELECT occurred_at FROM lm_activity_events WHERE tenant_id=$1 AND occurred_at<=$3::timestamptz
+    UNION ALL SELECT attempted_at FROM lm_quiz_attempts WHERE tenant_id=$1 AND attempted_at<=$3::timestamptz
+    UNION ALL SELECT completed_at FROM lm_quiz_sessions WHERE tenant_id=$1 AND completed_at<=$3::timestamptz
+  ), active_days AS (
+    SELECT DISTINCT (occurred_at AT TIME ZONE $2)::date AS day FROM evidence
+  ), anchor AS (
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM active_days WHERE day=$4::date) THEN $4::date ELSE $4::date-1 END AS day
+  ), numbered AS (
+    SELECT d.day,row_number() OVER (ORDER BY d.day DESC)::integer AS number FROM active_days d,anchor a WHERE d.day<=a.day
+  ) SELECT (SELECT COUNT(*)::integer FROM lm_points WHERE tenant_id=$1) AS total_records,
+    (SELECT COUNT(*)::integer FROM active_days) AS active_learning_days,
+    (SELECT COUNT(*)::integer FROM numbered d,anchor a WHERE d.day=a.day-(d.number-1)) AS current_streak,
+    (SELECT COUNT(*)::integer FROM lm_quiz_sessions WHERE tenant_id=$1 AND completed_at<=$3::timestamptz) AS completed_quizzes`,
+  [tenantId, window.timezone, now.toISOString(), window.today])).rows[0];
+  return Object.fromEntries(['total_records', 'current_streak', 'active_learning_days', 'completed_quizzes']
+    .map(key => [key, Number(row?.[key] ?? 0)]));
+}
+
 export async function readActivity(client, tenantId, query = {}, now = new Date()) {
   const window = activityWindow(query, now);
   // Keep the public calendar unchanged while supplying the preceding days for
@@ -49,52 +72,68 @@ export async function readActivity(client, tenantId, query = {}, now = new Date(
         FROM lm_encounters e JOIN lm_points p ON p.tenant_id=e.tenant_id AND p.id=e.point_id
         WHERE e.tenant_id=$1 AND p.kind IN ('word','expression')
           AND e.occurred_at < (($3::date + 1)::timestamp AT TIME ZONE $2)
+          AND e.occurred_at<=$4::timestamptz
         ORDER BY e.occurred_at LIMIT 1)
       UNION ALL
       (SELECT occurred_at AS first_at FROM lm_activity_events
         WHERE tenant_id=$1 AND occurred_at < (($3::date + 1)::timestamp AT TIME ZONE $2)
+          AND occurred_at<=$4::timestamptz
         ORDER BY occurred_at LIMIT 1)
-    ) first_events`, [tenantId, window.timezone, window.today]);
+      UNION ALL
+      (SELECT attempted_at AS first_at FROM lm_quiz_attempts WHERE tenant_id=$1
+        AND attempted_at<=$4::timestamptz ORDER BY attempted_at LIMIT 1)
+    ) first_events`, [tenantId, window.timezone, window.today, now.toISOString()]);
   const currentYear = Number(window.today.slice(0, 4));
   const firstYear = Math.max(1970, Math.min(currentYear, first.rows[0]?.first_year ?? currentYear));
   const available_years = Array.from({ length: currentYear - firstYear + 1 }, (_, index) => currentYear - index);
   const through = window.end_date < window.today ? window.end_date : window.today;
   const { rows } = await client.query(`
     SELECT date, sum(learning_count)::integer AS learning_count,
-      sum(interaction_count)::integer AS interaction_count
+      sum(interaction_count)::integer AS interaction_count,sum(quiz_count)::integer AS quiz_count
     FROM (
       SELECT (e.occurred_at AT TIME ZONE $2)::date::text AS date,
-        count(*)::integer AS learning_count, 0 AS interaction_count
+        count(*)::integer AS learning_count, 0 AS interaction_count,0 AS quiz_count
       FROM lm_encounters e JOIN lm_points p ON p.tenant_id=e.tenant_id AND p.id=e.point_id
       WHERE e.tenant_id=$1 AND p.kind IN ('word','expression')
         AND e.occurred_at >= ($3::date::timestamp AT TIME ZONE $2)
         AND e.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE $2)
+        AND e.occurred_at<=$5::timestamptz
       GROUP BY 1
       UNION ALL
       SELECT (occurred_at AT TIME ZONE $2)::date::text AS date,
-        0 AS learning_count, count(*)::integer AS interaction_count
+        0 AS learning_count, count(*)::integer AS interaction_count,0 AS quiz_count
       FROM lm_activity_events
       WHERE tenant_id=$1 AND occurred_at >= ($3::date::timestamp AT TIME ZONE $2)
         AND occurred_at < (($4::date + 1)::timestamp AT TIME ZONE $2)
+        AND occurred_at<=$5::timestamptz
       GROUP BY 1
-    ) activity GROUP BY date`, [tenantId, window.timezone, baselineDates[0], through]);
+      UNION ALL
+      SELECT (attempted_at AT TIME ZONE $2)::date::text AS date,0 AS learning_count,0 AS interaction_count,
+        count(*)::integer AS quiz_count FROM lm_quiz_attempts WHERE tenant_id=$1
+        AND attempted_at >= ($3::date::timestamp AT TIME ZONE $2)
+        AND attempted_at < (($4::date + 1)::timestamp AT TIME ZONE $2) AND attempted_at<=$5::timestamptz
+      GROUP BY 1
+    ) activity GROUP BY date`, [tenantId, window.timezone, baselineDates[0], through, now.toISOString()]);
   const byDate = new Map(rows.map(row => [row.date, row]));
   const dayForDate = date => {
     const row = date <= window.today ? byDate.get(date) : undefined;
-    const learning_count = Number(row?.learning_count ?? 0), interaction_count = Number(row?.interaction_count ?? 0);
-    const score = activityScore(learning_count, interaction_count);
-    return { date, learning_count, interaction_count, score, level: score === 0 ? 0 : Math.ceil(score / 25) };
+    const learning_count = Number(row?.learning_count ?? 0), interaction_count = Number(row?.interaction_count ?? 0),
+      quiz_count = Number(row?.quiz_count ?? 0);
+    const score = activityScore(learning_count + quiz_count, interaction_count);
+    return { date, learning_count, interaction_count, quiz_count, score, level: score === 0 ? 0 : Math.ceil(score / 25) };
   };
   const days = window.dates.map(dayForDate);
   const baseline_days = baselineDates.map(dayForDate);
   const totals = days.reduce((sum, day) => ({
     learning_count: sum.learning_count + day.learning_count,
     interaction_count: sum.interaction_count + day.interaction_count,
+    quiz_count: sum.quiz_count + day.quiz_count,
     active_days: sum.active_days + Number(day.score > 0), score: sum.score + day.score,
-  }), { learning_count: 0, interaction_count: 0, active_days: 0, score: 0 });
+  }), { learning_count: 0, interaction_count: 0, quiz_count: 0, active_days: 0, score: 0 });
   return { timezone: window.timezone, year: window.year, today: window.today, available_years,
     start_date: window.start_date, end_date: window.end_date,
-    weights: { learning: 0.7, interaction: 0.3 }, targets: { learning: 5, interaction: 10 }, days, baseline_days, totals };
+    weights: { learning: 0.7, interaction: 0.3 }, targets: { learning: 5, interaction: 10 }, days, baseline_days, totals,
+    summary: await readSummary(client, tenantId, window, now) };
 }
 
 /** Caller holds the tenant row lock. UI activity never changes learning history. */

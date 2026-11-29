@@ -97,6 +97,14 @@ class QuizNext(QuizNextBody):
     session_id: QuizId
 
 
+class QuizAbandonBody(StrictModel):
+    pass
+
+
+class QuizAbandon(QuizAbandonBody):
+    session_id: QuizId
+
+
 class QuizAudioContext(StrictModel):
     quiz_session_id: QuizId | None = None
     quiz_question_id: QuizId | None = None
@@ -109,7 +117,7 @@ class QuizAudioContext(StrictModel):
 
 
 QUIZ_MODELS = {"preview": QuizPreview, "start": QuizStart, "read": QuizRead,
-               "answer": QuizAnswer, "next": QuizNext}
+               "answer": QuizAnswer, "next": QuizNext, "abandon": QuizAbandon}
 
 
 def quiz_route(method, path):
@@ -120,11 +128,11 @@ def quiz_route(method, path):
         return "preview"
     if method == "POST" and path == "/v1/quiz/sessions":
         return "start"
-    match = re.fullmatch(r"/v1/quiz/sessions/(" + QUIZ_UUID_PATTERN + r")(?:/(answers|next))?", path)
+    match = re.fullmatch(r"/v1/quiz/sessions/(" + QUIZ_UUID_PATTERN + r")(?:/(answers|next|abandon))?", path)
     if match is None:
         return None
     if method == "GET" and match[2] is None:
         return "read"
-    if method == "POST" and match[2] in ("answers", "next"):
-        return "answer" if match[2] == "answers" else "next"
+    if method == "POST" and match[2] in ("answers", "next", "abandon"):
+        return "answer" if match[2] == "answers" else match[2]
     return None

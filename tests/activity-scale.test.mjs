@@ -118,3 +118,18 @@ test("invalid dates, duplicate evidence and invalid counts do not turn into acti
     () => relativeActivityDays([], "invalid"),
   ]) assert.throws(run, TypeError);
 });
+
+test("quiz answers contribute to the activity baseline without becoming new encounters", () => {
+  const input = Object.freeze([Object.freeze(day("2026-11-28", 0, { quiz_count: 7 }))]);
+  const history = Object.freeze([Object.freeze(day("2026-11-27", 2, { quiz_count: 3 }))]);
+  const result = relativeActivityDays(input, "2026-11-28", { history })[0];
+  assert.equal(result.baseline, 5);
+  assert.equal(result.relative, 1.4);
+  assert.equal(result.level, 4);
+  assert.equal(result.learning_count, 0);
+  assert.equal(result.quiz_count, 7);
+  assert.equal(history[0].learning_count, 2);
+  assert.equal(history[0].quiz_count, 3);
+  for (const quiz_count of [null, -1, NaN, 1.5, "2"])
+    assert.throws(() => relativeActivityDays([day("2026-11-28", 0, { quiz_count })], "2026-11-28"), TypeError);
+});
