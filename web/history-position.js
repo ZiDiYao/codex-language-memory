@@ -89,9 +89,10 @@ export function createBrowserHistoryStorage({ apiBaseUrl, issuer, subject, stora
       lastKey = state.filter_key;
       while (entries.size > 12) entries.delete(entries.keys().next().value);
       try {
-        const key = await scope;
-        if (key) getStorage()?.setItem(key, JSON.stringify({ last_key: lastKey, entries: [...entries.values()] }));
-      } catch { /* The memory copy remains useful when browser storage is full. */ }
+        const key = await scope, target = getStorage();
+        if (!key || !target) return false;
+        target.setItem(key, JSON.stringify({ last_key: lastKey, entries: [...entries.values()] }));
+      } catch { return false; /* Keep the memory copy without claiming a durable save. */ }
       return copy(state);
     },
   };
@@ -133,7 +134,7 @@ export class HistoryPosition {
     this.writeVersions.set(state.filter_key, version);
     this.writes = this.writes.then(async () => {
       if (generation !== this.generation || !this.canUse() || this.writeVersions.get(state.filter_key) !== version) return false;
-      try { await this.storage.write(state); return generation === this.generation; } catch { return false; }
+      try { const saved = await this.storage.write(state); return saved !== false && generation === this.generation; } catch { return false; }
     });
     return this.writes;
   }

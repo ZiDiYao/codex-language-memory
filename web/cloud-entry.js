@@ -39,7 +39,7 @@ let session;
 let runtime;
 let navigating = false;
 const profile = createCloudProfile({
-  trigger: $("#cloud-profile-open"), panel: $("#cloud-profile"), closeButton: $("#cloud-profile-close"),
+  trigger: $("#cloud-profile-open"), panel: $("#cloud-profile"),
   primary: $("#cloud-profile-name"), secondary: $("#cloud-profile-email"),
   statusNode: $("#cloud-profile-status"), t, openDialog, closeDialog,
 });

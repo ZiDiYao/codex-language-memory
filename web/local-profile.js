@@ -112,7 +112,7 @@ export class LocalAccountSession {
 }
 
 /** app.js owns common dialog Escape/backdrop behavior. */
-export function createLocalProfile({ root, t, openDialog, closeDialog, activity, ...options }) {
+export function createLocalProfile({ root, t, openDialog, activity, ...options }) {
   const $ = (id) => root.querySelector(`#local-profile-${id}`);
   const trigger = $("open");
   const panel = $("dialog");
@@ -146,7 +146,6 @@ export function createLocalProfile({ root, t, openDialog, closeDialog, activity,
     if (accountCanRead(session.status)) activity?.open(); else activity?.invalidate();
     session.refresh();
   });
-  $("close").addEventListener("click", () => closeDialog(panel));
   panel.addEventListener("close", () => { activity?.close(); trigger.setAttribute("aria-expanded", "false"); trigger.focus({ preventScroll: true }); });
   panel.addEventListener("click", (event) => {
     if (event.target.closest?.("[data-activity-action]") && accountCanRead(session.status)) activity?.refresh();

@@ -14,7 +14,7 @@ export function loginRedirectOptions(mode = "login") {
 }
 
 /** Use the same modal motion as Settings; app.js owns Escape/backdrop dismissal. */
-export function createCloudProfile({ trigger, panel, closeButton, primary, secondary, statusNode, t, openDialog, closeDialog,
+export function createCloudProfile({ trigger, panel, primary, secondary, statusNode, t, openDialog, closeDialog,
   activity = () => globalThis.languageMemoryRuntime?.activity }) {
   const currentActivity = () => typeof activity === "function" ? activity() : activity;
   const close = () => closeDialog(panel);
@@ -28,7 +28,6 @@ export function createCloudProfile({ trigger, panel, closeButton, primary, secon
     trigger.setAttribute("aria-expanded", "false");
     trigger.focus({ preventScroll: true });
   });
-  closeButton.addEventListener("click", () => close());
   panel.addEventListener("click", (event) => {
     if (event.target.closest?.("[data-activity-action]")) currentActivity()?.refresh();
   });

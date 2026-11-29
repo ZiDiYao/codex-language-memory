@@ -55,9 +55,9 @@ test("desktop and web share a real lazy activity view while web keeps only its S
 test("cloud profile resolves the current activity controller lazily and closes reads with the dialog", () => {
   const node = () => ({ handlers: new Map(), addEventListener(type, callback) { this.handlers.set(type, callback); },
     setAttribute() {}, focus() {}, fire(type, event = {}) { this.handlers.get(type)?.(event); } });
-  const trigger = node(), panel = node(), closeButton = node();
+  const trigger = node(), panel = node();
   let activity, opens = 0, closes = 0, refreshes = 0;
-  createCloudProfile({ trigger, panel, closeButton, primary: node(), secondary: node(), statusNode: node(),
+  createCloudProfile({ trigger, panel, primary: node(), secondary: node(), statusNode: node(),
     t: (key) => key, openDialog() {}, closeDialog() {}, activity: () => activity });
   trigger.fire("click");
   activity = { open() { ++opens; }, close() { ++closes; }, refresh() { ++refreshes; } };

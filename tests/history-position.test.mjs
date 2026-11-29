@@ -170,3 +170,19 @@ test("blocked browser storage, unavailable native storage and malformed snapshot
   assert.equal(validHistoryState({ ...state(), view: { ...view(), scroll_y: Infinity } }), false);
   assert.equal(validHistoryState({ ...state(), view: { ...view(), loaded_count: 2001 } }), false);
 });
+
+test("Reset detects a failed durable browser save and can retry without restoring the old selection", async () => {
+  const values = new Map();
+  let blocked = false;
+  const options = { apiBaseUrl: "https://api.example", issuer: "https://issuer.example", subject: "alice", crypto: webcrypto,
+    storage: { getItem: (key) => values.get(key) ?? null, setItem(key, value) { if (blocked) throw new Error("quota"); values.set(key, value); } } };
+  const browser = createBrowserHistoryStorage(options), f = fixture({ storage: browser });
+  const selected = { ...filters, viewed: true, min_encounters: 2 };
+  f.select(selected); assert.equal(await f.position.save(), true);
+  blocked = true;
+  f.select(filters); assert.equal(await f.position.save(), false);
+  assert.deepEqual((await browser.read()).filters, filters, "the current page retains the explicit Reset");
+  assert.deepEqual((await createBrowserHistoryStorage(options).read()).filters, selected, "a failed save is not reported as persistent");
+  blocked = false; assert.equal(await f.position.save(), true);
+  assert.deepEqual((await createBrowserHistoryStorage(options).read()).filters, filters, "retry persists the cleared scope");
+});

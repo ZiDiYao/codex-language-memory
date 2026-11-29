@@ -213,8 +213,10 @@ const exportDialog = new ExportDialog($("#export-dialog"), {
 });
 const filterDialog = new AdvancedFilters($("#filters-dialog"), {
   t, api, getFilters: () => selectedAdvanced, getContext: filters, getLocale: () => locale, apply: applyAdvancedFilters,
+  clearFilters: resetAdvancedFilters,
   getSource: () => sourceRevision,
   onApplied: (filters) => notice(advancedFilterCount(filters) ? "filterAppliedNotice" : "filterClearedNotice"),
+  onResetFailed: () => notice("filterResetFailed", true),
 });
 const entryViews = new EntryViews({
   request: (record_id) => api("points/view", { record_id }),
@@ -281,7 +283,6 @@ function renderAdvancedFilters() {
   const active = advancedFilterCount(selectedAdvanced) > 0;
   $("#filters-open").dataset.active = String(active);
   $("#filters-open").setAttribute("aria-label", t(active ? "filterActive" : "filterButton"));
-  $("#filters-dialog .dialog-close").setAttribute("aria-label", t("close"));
 }
 async function applyAdvancedFilters(next, isCurrent) {
   if (switchingFilters || !ready || accountPaused || !isCurrent()) return false;
@@ -303,6 +304,25 @@ async function applyAdvancedFilters(next, isCurrent) {
       renderAdvancedFilters();
     }
     return false;
+  } finally { switchingFilters = false; }
+}
+async function resetAdvancedFilters(isCurrent) {
+  if (switchingFilters || !ready || accountPaused || !isCurrent()) return false;
+  cancelHistoryRestore();
+  clearTimeout(searchTimer);
+  const source = sourceRevision;
+  switchingFilters = true;
+  // Reset is a committed choice even when the dialog is dismissed or a reload fails.
+  selectedAdvanced = {};
+  renderAdvancedFilters();
+  historyPosition.committed(filters());
+  void historyPosition.save();
+  try {
+    const loaded = await loadRecords(true, false, { animateFilterChange: !runtime,
+      requestCurrent: () => source === sourceRevision && isCurrent() });
+    if (source !== sourceRevision || !isCurrent()) return false;
+    const saved = await historyPosition.save();
+    return loaded && saved;
   } finally { switchingFilters = false; }
 }
 async function loadScenes(preserve = false) {
@@ -984,12 +1004,9 @@ $("#settings-open").addEventListener("click", async () => {
   }
 });
 $("#export-open").addEventListener("click", () => { if (available.export) exportDialog?.open(); });
-$("#filters-open").addEventListener("click", () => { if (ready && !accountPaused && !switchingFilters) filterDialog.open(); });
-document
-  .querySelectorAll(".dialog-close")
-  .forEach((button) =>
-    button.addEventListener("click", () => closeDialog(button.closest("dialog"))),
-  );
+$("#filters-open").addEventListener("click", () => {
+  if (ready && !accountPaused && (!switchingFilters || filterDialog.resetting)) filterDialog.open();
+});
 document.querySelectorAll("dialog").forEach((dialog) =>
   dialog.addEventListener("click", (event) => {
     const rect = dialog.getBoundingClientRect();
