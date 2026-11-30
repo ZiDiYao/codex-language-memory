@@ -11,8 +11,8 @@ narrow windows retain internal scrolling. Dates remain the last scope control.
 
 Choose Random, Image, Audio, Meaning or Combined. Combined presents at least two
 selected cues on the same question; Random chooses a cue on the server for each
-item. Scope defaults to Saved words and expressions and supports all entries or
-Not saved, language, scene and inclusive local dates added. Separate Review and
+item. Scope defaults to All entries for words and expressions and supports
+Saved or Not saved, language, scene and inclusive local dates added. Separate Review and
 Type selectors support previously missed items and words, expressions or both.
 Rounds contain at most the selected 10, 20 or 50 eligible prepared items, sampled
 across the complete scope. Review scope composes with the other filters.
