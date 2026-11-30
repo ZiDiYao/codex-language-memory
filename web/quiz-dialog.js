@@ -69,6 +69,7 @@ export class QuizDialog {
     ++this.generation; ++this.previewVersion; ++this.sceneVersion;
     this.successSound?.reset();
     this.progress?.reset();
+    this.resetFeedbackReveal();
     void this.run.abandon();
     this.dates.close();
     Object.values(this.pickers).forEach((picker) => picker.close());
@@ -81,6 +82,7 @@ export class QuizDialog {
     this.stopAudio();
     this.successSound?.reset();
     this.progress?.reset();
+    this.resetFeedbackReveal();
     void this.run.abandon();
     this.questionId = null;
     this.pick("answer").value = "";
@@ -354,6 +356,7 @@ export class QuizDialog {
     this.stopAudio();
     this.successSound?.reset();
     this.progress?.reset();
+    this.resetFeedbackReveal();
     this.view = "setup";
     void this.run.abandon();
     this.questionId = null;
@@ -365,48 +368,90 @@ export class QuizDialog {
 
   audioError() { this.audioFailed = true; this.renderFeedback(); }
 
+  cancelFeedbackReveal() {
+    const current = this.feedbackReveal;
+    this.feedbackReveal = null;
+    current?.preference?.removeEventListener?.("change", current.onPreference);
+    try { current?.animation.cancel(); } catch { /* Content remains visible without motion. */ }
+  }
+
+  resetFeedbackReveal() {
+    this.cancelFeedbackReveal();
+    this.feedbackRevealed?.clear();
+    this.feedbackMarkup = null;
+  }
+
+  revealFeedback(identity) {
+    if (!identity || !this.root.open || this.root.dataset.closing) { this.cancelFeedbackReveal(); return; }
+    this.feedbackRevealed ||= new Set();
+    if (this.feedbackRevealed.has(identity)) return;
+    this.feedbackRevealed.add(identity);
+    this.cancelFeedbackReveal();
+    const box = this.pick("feedback");
+    const preference = this.feedbackMotionPreference ||= globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (preference?.matches || !box.animate) return;
+    try {
+      const animation = box.animate([
+        { opacity: 0, transform: "translateY(4px)" },
+        { opacity: 1, transform: "translateY(0)" },
+      ], { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)", fill: "none" });
+      const current = { animation, preference, onPreference: () => {
+        if (preference?.matches && this.feedbackReveal === current) this.cancelFeedbackReveal();
+      } };
+      this.feedbackReveal = current;
+      const finish = () => {
+        preference?.removeEventListener?.("change", current.onPreference);
+        if (this.feedbackReveal === current) this.feedbackReveal = null;
+      };
+      Promise.resolve(animation.finished).then(finish, finish);
+      preference?.addEventListener?.("change", current.onPreference);
+    } catch { this.cancelFeedbackReveal(); }
+  }
+
   renderFeedback() {
     const feedback = this.run.session?.feedback;
     const box = this.pick("feedback");
-    box.replaceChildren();
+    const rows = [];
+    let identity = null;
     box.classList.toggle("error", !!this.run.error || this.audioFailed);
     if (this.run.error || this.audioFailed) {
-      const text = document.createElement("p");
-      text.textContent = this.t(this.run.error || "quizAudioFailed");
-      box.append(text);
+      rows.push({ text: this.t(this.run.error || "quizAudioFailed") });
     }
     if (this.view === "round" && this.run.session?.phase === "feedback" && feedback) {
-      const result = document.createElement("p");
+      identity = JSON.stringify([this.getSource(), this.run.session.id, this.run.session.question?.id]);
       const unknown = feedback.outcome === "unknown";
-      result.className = unknown ? "quiz-unknown" : feedback.correct ? "quiz-correct" : "quiz-incorrect";
-      result.textContent = this.t(unknown ? "quizUnknown" : feedback.correct ? "quizCorrect" : "quizIncorrect");
-      const expected = document.createElement("p");
-      expected.className = "quiz-expected";
-      expected.textContent = this.t("quizExpected", { answer: feedback.expected_answer });
-      box.append(result, expected);
+      rows.push({ className: unknown ? "quiz-unknown" : feedback.correct ? "quiz-correct" : "quiz-incorrect",
+        text: this.t(unknown ? "quizUnknown" : feedback.correct ? "quizCorrect" : "quizIncorrect") },
+      { className: "quiz-expected", text: this.t("quizExpected", { answer: feedback.expected_answer }) });
       if (!feedback.correct) {
         if (typeof feedback.meaning === "string" && feedback.meaning.trim()) {
-          const meaning = document.createElement("p");
-          meaning.className = "quiz-feedback-meaning";
-          meaning.textContent = feedback.meaning;
-          box.append(meaning);
+          rows.push({ className: "quiz-feedback-meaning", text: feedback.meaning });
         }
         const examples = Array.isArray(feedback.examples) ? feedback.examples.slice(0, 2) : [];
         for (const example of examples) {
           if (typeof example?.text !== "string" || !example.text.trim()) continue;
-          const line = document.createElement("p");
-          line.className = "quiz-feedback-example";
-          line.textContent = example.text;
-          if (typeof example.translation === "string" && example.translation.trim()) {
-            const translation = document.createElement("span");
-            translation.className = "quiz-example-translation";
-            translation.textContent = example.translation;
-            line.append(translation);
-          }
-          box.append(line);
+          rows.push({ className: "quiz-feedback-example", text: example.text,
+            ...(typeof example.translation === "string" && example.translation.trim() ? { translation: example.translation } : {}) });
         }
       }
     }
+    const markup = JSON.stringify(rows);
+    if (markup !== this.feedbackMarkup) {
+      box.replaceChildren(...rows.map(({ className, text, translation }) => {
+        const line = document.createElement("p");
+        if (className) line.className = className;
+        line.textContent = text;
+        if (translation) {
+          const detail = document.createElement("span");
+          detail.className = "quiz-example-translation";
+          detail.textContent = translation;
+          line.append(detail);
+        }
+        return line;
+      }));
+      this.feedbackMarkup = markup;
+    }
+    this.revealFeedback(identity);
   }
 
   renderRun() {
@@ -505,6 +550,7 @@ export class QuizDialog {
     this.stopAudio();
     this.successSound?.reset();
     this.progress?.reset();
+    this.resetFeedbackReveal();
     this.view = "setup";
     this.initialized = false;
     this.preview = null;

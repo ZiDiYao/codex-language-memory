@@ -32,6 +32,12 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 93 gives revealed Quiz feedback a gentle, one-time entrance and enlarges
+the dialog so answers and examples usually fit without scrolling on desktop.
+The setup intro is removed to make more room for Start quiz. Profile keeps the
+learning activity explanation and Less–More legend on the same row. This is a
+client UI update; the hosted backend remains compatible without a migration.
+
 Beta 92 adds separate missed-review tracking for words and expressions. Wrong
 and “I don't know” answers show the saved meaning and up to two saved examples;
 a later correct answer clears the review item while preserving its history.

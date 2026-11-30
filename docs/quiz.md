@@ -2,7 +2,10 @@
 
 The Quiz entry sits immediately before Profile in the native and cloud headers.
 Its modal reuses the existing dialogs, pickers, local date calendar, compact type,
-outside-click dismissal and Escape behavior. Dates remain the last scope control.
+outside-click dismissal and Escape behavior. The wider 720px desktop surface
+uses up to 800px of available height, with compact cues and side-by-side examples
+on wider windows. The frame stays the same size when feedback appears; short or
+narrow windows retain internal scrolling. Dates remain the last scope control.
 
 ## Learner flow
 
@@ -32,6 +35,9 @@ use an immediate update while the accessible progress value stays current.
 Wrong and unknown responses reveal the saved meaning and at most two saved
 examples below the answer. Missing examples are not invented. Correct feedback
 is green; incorrect and unknown feedback is red, with distinct written labels.
+Confirmed feedback fades in with a small upward motion once per question.
+Repeated renders retain its content and do not replay the reveal. Reduced-motion
+preferences show feedback immediately and stop an in-progress reveal.
 **I don't know** remains in place, disabled and grey after submitting a response.
 The answer field stays editable after reveal for spelling practice. Practice
 edits survive feedback rerenders but do not resubmit, change the first result or
@@ -95,8 +101,8 @@ word. Abstract words can retain an image context plus a definition when verified
 images are added later.
 
 Meaning clues are plain text below the image. The image renderer preserves each
-image's intrinsic aspect ratio, with a 220px / 30vh maximum height and the dialog's
-available width. It supports square, landscape and portrait media without
+image's intrinsic aspect ratio, with a 180px / 24vh maximum height (150px / 22vh
+on short windows) and the dialog's available width. It supports square, landscape and portrait media without
 stretching or cropping. A future prepared image can use
 `{status: "ready", data_url: "data:image/png;base64,..."}` (PNG, JPEG, WebP or GIF,
 at most 8 MiB of encoded data), accompanied by an answer-safe meaning clue.
