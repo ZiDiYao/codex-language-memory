@@ -5,7 +5,7 @@ sends choices and actual answers; the server chooses words/expressions, prepares
 checks spelling, records the attempt and advances the current round.
 No quiz action creates a learning encounter or an inferred FSRS/mastery rating.
 
-The Node extension head is `0011_feedback_contact`. `0007_quiz` adds materials,
+The Node extension head is `0012_quiz_context`. `0007_quiz` adds materials,
 sessions and questions; `0008_quiz_attempts` adds the independent word-linked
 result ledger `lm_quiz_attempts`, while retaining the shared Python Alembic
 revision. Quiz rows cascade when their tenant or word is deleted.
@@ -15,6 +15,8 @@ timestamp, so deleting a word does not erase a Quiz the learner already finished
 `lm_quiz_review_items`, linked to the original point and latest actual attempt.
 `0011_feedback_contact` adds only independent application contact configuration;
 it preserves the Quiz schema and existing actual study history.
+`0012_quiz_context` separately versions actual saved-example context and binds
+contextual questions to their examples without changing the legacy core source.
 
 ## Preparation
 
@@ -42,7 +44,8 @@ null. These combine with Saved/favorite, language, scene and date filters, and
 selection covers the complete matching library rather than the loaded page.
 
 - `POST /v1/quiz/preview`: `{scope,mode,modes?,count,request_id?}`. Returns
-  `eligible_count`, `ready_count`, `preparing_count` and `audio_available`. It does
+  `eligible_count`, `ready_count`, `preparing_count` and `audio_available`. Explicit
+  `difficulty` requests also return `context_unavailable_count`. It does
   not discover or offer an old round. This read does
   not prepare content, mutate a round, or write learning evidence.
 - `POST /v1/quiz/sessions`: the same choices with a required `request_id`.
@@ -65,6 +68,36 @@ report `quiz_audio_unavailable` when speech is disabled; random excludes it.
 Voice-language support also applies to the selected scope: unsupported languages
 remain eligible for image/meaning questions, while explicit audio rounds select
 only supported words and random rounds omit the audio cue for unsupported words.
+
+Optional `difficulty` is a strict integer from 1 through 4. The current UI sends
+2 by default; omitting it preserves old definition prompts, response fields and
+request fingerprints. Explicit difficulty requires a genuine saved example with
+an exact target occurrence under Unicode NFKC/case/whitespace normalization.
+Substrings and inflected forms do not qualify. The shortest usable saved example
+is chosen, bounded to 320 Unicode code points; no generic sentence or definition
+substitutes for missing context. All exact target occurrences are masked, and
+example translations remain private before submission.
+
+New sessions return `session.difficulty` and `prompt.context`, already containing
+the selected spelling hint. Clients render it as plain text without substitution.
+`prompt.spelling_hint` is also available. For apple, levels are `AP_LE`, `A__LE`,
+`A___E` and `_____`. The third level retains only the first and last graphemes of
+the whole word/expression; spaces and punctuation preserve boundaries. Short
+targets always hide at least one grapheme and may share hints across levels.
+
+Background preparation records a separate context version and example snapshot.
+Stale or missing snapshots count as preparing; up-to-date examples with no usable
+context count as `context_unavailable_count`, with no promise of endless retry.
+They are excluded from new contextual rounds but remain available to old clients
+under the existing readiness rules. Preview never prepares or mutates content.
+An example edit invalidates a contextual question before answering, audio or
+completion, while legacy questions retain their original compatibility behavior.
+
+The explicit operator rollback is `migrations/rollback/0012_quiz_context.sql`.
+It is never run automatically. It retires in-flight contextual rounds before
+removing context guards and restores schema head 0011; actual attempts, review
+membership and proven completed-round facts remain intact. Re-upgrade safely
+rebuilds derived context through the bounded worker.
 
 Round responses are `{newly_accepted,session:{id,status,phase,mode,modes,count,total,answered,
 correct,incorrect,unknown,skipped,question,feedback}}`. `newly_accepted` is true only

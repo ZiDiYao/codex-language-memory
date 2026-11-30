@@ -2,7 +2,7 @@ import pg from 'pg';
 
 export const SCHEMA_REVISION = '0003_point_views';
 export const SUPPORTED_BASE_REVISIONS = Object.freeze(['0001_remote_storage', '0002_point_favorite', SCHEMA_REVISION]);
-export const NODE_SCHEMA_REVISION = '0011_feedback_contact';
+export const NODE_SCHEMA_REVISION = '0012_quiz_context';
 
 // Keep PostgreSQL microseconds in cursors. The driver's default Date parser
 // truncates them, which can skip points encountered in the same millisecond.
@@ -51,6 +51,11 @@ export async function checkSchema(pool) {
     && (await pool.query("SELECT to_regclass('lm_quiz_attempts') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_quiz_review_items') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_feedback_contacts') AS name")).rows[0].name != null
+    && (await pool.query(`SELECT COUNT(*)=4 AS present FROM information_schema.columns
+      WHERE table_schema=current_schema()
+        AND ((table_name='lm_quiz_materials' AND column_name='context_version' AND data_type='integer' AND is_nullable='NO')
+          OR (table_name='lm_quiz_materials' AND column_name='context' AND data_type='text')
+          OR (table_name IN ('lm_quiz_materials','lm_quiz_questions') AND column_name='context_source' AND data_type='jsonb'))`)).rows[0].present
     && (await pool.query(`SELECT COUNT(*)=2 AS present FROM information_schema.columns
       WHERE table_schema=current_schema() AND table_name='lm_feedback_contacts'
         AND ((column_name='key' AND data_type='character varying' AND character_maximum_length=32 AND is_nullable='NO')

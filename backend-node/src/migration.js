@@ -43,7 +43,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
         migrated = true;
       } else {
         const revisions = (await client.query('SELECT revision FROM lm_node_migrations')).rows;
-        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite', '0006_point_views', '0007_quiz', '0008_quiz_attempts', '0009_quiz_lifecycle', '0010_quiz_review', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
+        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite', '0006_point_views', '0007_quiz', '0008_quiz_attempts', '0009_quiz_lifecycle', '0010_quiz_review', '0011_feedback_contact', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
             || (await client.query("SELECT to_regclass('lm_desktop_imports') AS name")).rows[0].name == null)
           throw new Error('Unsupported Node extension revision');
       }
@@ -110,6 +110,15 @@ export async function migrate(pool, { baseOnly = false } = {}) {
         if ((await client.query("SELECT to_regclass('lm_feedback_contacts') AS name")).rows[0].name != null)
           throw new Error('Unversioned feedback contact table');
         await client.query(await readFile(new URL('../migrations/0011_feedback_contact.sql', import.meta.url), 'utf8'));
+        migrated = true;
+      }
+      const contextHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
+      if (contextHead === '0011_feedback_contact') {
+        const orphan = (await client.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+          WHERE table_schema=current_schema() AND table_name IN ('lm_quiz_materials','lm_quiz_questions')
+            AND column_name IN ('context_version','context_source','context')) AS present`)).rows[0].present;
+        if (orphan) throw new Error('Unversioned quiz context columns');
+        await client.query(await readFile(new URL('../migrations/0012_quiz_context.sql', import.meta.url), 'utf8'));
         migrated = true;
       }
       if (!await checkSchema(client)) throw new Error('Database schema is incomplete');

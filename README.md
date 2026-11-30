@@ -32,6 +32,12 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 96 adds four Quiz difficulty levels and sentence-based contextual prompts.
+The slider progressively hides letters, from a few missing letters to no letter
+hints. New rounds use a saved example containing the exact target; entries
+without a usable example are counted separately instead of showing a
+definition-only question. Existing clients and rounds remain compatible.
+
 Beta 95 defaults Quiz to All entries. Saved and Not saved remain explicit
 filters; switching accounts also resets Quiz to All entries.
 

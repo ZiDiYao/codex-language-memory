@@ -2,11 +2,13 @@ import { Picker } from "./picker.js";
 import { DateRange } from "./date-range.js";
 import { openDialog, closeDialog } from "./motion.js";
 import { sceneLabel, sceneSelection } from "./scene-model.js";
-import { QuizRun, QUIZ_MODES, QUIZ_CUES, QUIZ_KINDS, quizSelection } from "./quiz-model.js";
+import { QuizRun, QUIZ_MODES, QUIZ_CUES, QUIZ_KINDS, QUIZ_DIFFICULTIES, quizSelection } from "./quiz-model.js";
 import { QuizSuccessSound } from "./quiz-sound.js";
 import { QuizProgress } from "./quiz-progress.js";
 
 const modeKeys = { random: "quizRandom", image: "quizImage", audio: "quizAudio", meaning: "quizMeaning", combined: "quizCombined" };
+const difficultyKeys = ["quizDifficultyEasy", "quizDifficultyBalanced", "quizDifficultyChallenging", "quizDifficultyHardest"];
+const difficultyExamples = ["ap_le", "a__le", "a___e", "_____"];
 
 /** One shared modal configures and presents a server-owned vocabulary round. */
 export class QuizDialog {
@@ -16,6 +18,7 @@ export class QuizDialog {
     this.pick = (name) => root.querySelector(`#quiz-${name}`);
     this.view = "setup";
     this.mode = "random";
+    this.difficulty = 2;
     this.cues = new Set(QUIZ_CUES);
     this.generation = this.previewVersion = this.sceneVersion = 0;
     this.sceneCatalog = [];
@@ -44,6 +47,7 @@ export class QuizDialog {
     this.pick("answer-form").addEventListener("submit", (event) => { event.preventDefault(); void this.answer(); });
     this.pick("unknown").addEventListener("click", () => void this.answer("unknown"));
     this.pick("answer").addEventListener("input", () => this.updateControls());
+    this.pick("difficulty").addEventListener("input", () => this.changeDifficulty());
     this.pick("next").addEventListener("click", () => void this.next());
     this.pick("retry").addEventListener("click", () => void (this.sceneError ? this.loadScenes() : this.refreshPreview()));
     this.pick("new").addEventListener("click", () => this.configure());
@@ -105,6 +109,7 @@ export class QuizDialog {
     return quizSelection({ language: this.pickers.language.value, scene: this.pickers.scene.value,
       saved: this.pickers.saved.value, count: Number(this.pickers.count.value), mode: this.mode,
       review: this.pickers.review.value, kinds: this.pickers.type.value ? [this.pickers.type.value] : QUIZ_KINDS,
+      difficulty: this.difficulty,
       modes: [...this.cues], from: this.dates.from, through: this.dates.through });
   }
 
@@ -130,9 +135,34 @@ export class QuizDialog {
     this.pickers.count.setOptions([10, 20, 50].map((value) => ({ value: String(value), label: this.t("quizItemCount", { count: value }) })));
     this.renderScenes();
     this.renderModes();
+    this.renderDifficulty();
     this.dates.render();
     this.renderRun();
     this.renderPreview();
+  }
+
+  renderDifficulty() {
+    const difficulty = this.difficulty ?? 2;
+    const label = this.t(difficultyKeys[difficulty - 1]);
+    this.pick("difficulty").value = String(difficulty);
+    this.pick("difficulty").setAttribute("aria-valuetext", label);
+    this.pick("difficulty-value").textContent = label;
+    this.pick("difficulty-preview").textContent = `I like to eat an ${difficultyExamples[difficulty - 1]}.`;
+  }
+
+  changeDifficulty() {
+    const difficulty = Number(this.pick("difficulty").value);
+    if (this.run.busy || !QUIZ_DIFFICULTIES.includes(difficulty)) { this.renderDifficulty(); return; }
+    if (difficulty === this.difficulty) return;
+    this.difficulty = difficulty;
+    this.renderDifficulty();
+    void this.refreshPreview();
+  }
+
+  missingContext() {
+    const session = this.run.session;
+    return session?.status === "active" && session.phase === "question" && session.difficulty !== undefined
+      && !(typeof session.question?.prompt?.context === "string" && session.question.prompt.context.trim());
   }
 
   renderModes() {
@@ -239,7 +269,9 @@ export class QuizDialog {
       const preview = await this.api("quiz/preview", selection);
       if (!this.isCurrent(version, "previewVersion", source)) return;
       if (![preview.eligible_count, preview.ready_count, preview.preparing_count].every((count) => Number.isSafeInteger(count) && count >= 0)
-          || preview.ready_count > preview.eligible_count || preview.preparing_count > preview.eligible_count)
+          || preview.ready_count > preview.eligible_count || preview.preparing_count > preview.eligible_count
+          || (preview.context_unavailable_count !== undefined && (!Number.isSafeInteger(preview.context_unavailable_count)
+            || preview.context_unavailable_count < 0 || preview.context_unavailable_count > preview.eligible_count)))
         throw new Error();
       this.preview = preview;
       this.audioAvailable = preview.audio_available;
@@ -265,9 +297,12 @@ export class QuizDialog {
       : this.sceneLoading || this.previewLoading || !this.preview ? "quizLoading"
       : this.mode === "audio" && this.preview.audio_available === false ? "quizAudioUnavailable"
       : !this.preview.eligible_count ? "quizEmpty"
-      : !this.preview.ready_count ? "quizPreparing"
+      : !this.preview.ready_count ? this.preview.preparing_count ? "quizPreparing" : this.preview.context_unavailable_count ? "quizContextEmpty" : "quizEmpty"
       : this.preview.preparing_count ? "quizReadyPreparing" : "quizReady";
-    this.pick("preview").textContent = this.t(key, { count: this.preview?.ready_count ?? 0, preparing: this.preview?.preparing_count ?? 0 });
+    let text = this.t(key, { count: this.preview?.ready_count ?? 0, preparing: this.preview?.preparing_count ?? 0 });
+    if (["quizReady", "quizReadyPreparing", "quizPreparing"].includes(key) && this.preview?.context_unavailable_count)
+      text += ` · ${this.t("quizContextMissingCount", { count: this.preview.context_unavailable_count })}`;
+    this.pick("preview").textContent = text;
     this.pick("retry").hidden = !(this.sceneError || this.previewError || (this.preview && !this.preview.ready_count && this.preview.preparing_count));
     this.updateControls();
   }
@@ -281,6 +316,7 @@ export class QuizDialog {
       || this.dates.expanded || !valid || !this.preview?.ready_count || (this.mode === "audio" && audioAvailable === false);
     for (const [name, picker] of Object.entries(this.pickers)) picker.button.disabled = busy || (name === "scene" && this.sceneLoading);
     this.dates.trigger.disabled = busy;
+    this.pick("difficulty").disabled = busy;
     this.pick("modes").querySelectorAll("button").forEach((button) => {
       button.disabled = busy || (button.dataset.quizMode === "audio" && audioAvailable === false);
     });
@@ -288,9 +324,10 @@ export class QuizDialog {
       input.disabled = busy || (input.value === "audio" && audioAvailable === false);
     });
     const answered = this.run.session?.phase === "feedback";
-    this.pick("answer").readOnly = busy || !!this.run.answerUnconfirmed;
-    this.pick("check").disabled = busy || answered || this.run.pendingAnswerKind === "unknown" || !this.pick("answer").value.trim();
-    this.pick("unknown").disabled = busy || answered || this.run.pendingAnswerKind === "typed";
+    const missingContext = this.missingContext();
+    this.pick("answer").readOnly = busy || missingContext || !!this.run.answerUnconfirmed;
+    this.pick("check").disabled = busy || missingContext || answered || this.run.pendingAnswerKind === "unknown" || !this.pick("answer").value.trim();
+    this.pick("unknown").disabled = busy || missingContext || answered || this.run.pendingAnswerKind === "typed";
     this.pick("next").disabled = busy;
     this.pick("play-audio").disabled = busy;
     this.pick("back").disabled = busy;
@@ -312,7 +349,8 @@ export class QuizDialog {
   showSession() {
     const session = this.run.session;
     if (["empty", "preparing", "abandoned"].includes(session?.status)) {
-      this.statusKey = session.status === "abandoned" ? "quizEnded" : session.status === "empty" ? "quizEmpty" : "quizPreparing";
+      this.statusKey = session.status === "abandoned" ? "quizEnded" : session.status === "empty"
+        ? this.preview?.context_unavailable_count ? "quizContextEmpty" : "quizEmpty" : "quizPreparing";
       this.renderPreview();
       return;
     }
@@ -324,7 +362,7 @@ export class QuizDialog {
   }
 
   async answer(answerKind = "typed") {
-    if (this.run.busy || this.run.session?.phase !== "question"
+    if (this.run.busy || this.missingContext() || this.run.session?.phase !== "question"
         || (this.run.pendingAnswerKind && this.run.pendingAnswerKind !== answerKind)) return;
     const generation = this.generation, source = this.getSource();
     this.stopAudio();
@@ -466,6 +504,7 @@ export class QuizDialog {
       this.renderImage(null);
       this.questionId = this.feedbackKey = null;
       this.pick("answer").value = "";
+      this.pick("context").textContent = "";
     }
     if (round) {
       this.pick("progress-text").textContent = this.t("quizProgress", { answered: session.answered, total: session.total });
@@ -490,10 +529,16 @@ export class QuizDialog {
         this.pick("answer").value = "";
         this.audioFailed = false;
       }
-      this.pick("question-instruction").textContent = this.t("quizWriteWord");
+      const context = typeof prompt.context === "string" ? prompt.context.trim() : "";
+      const missingContext = this.missingContext();
+      this.pick("question-instruction").textContent = this.t(context ? "quizCompleteSentence" : "quizWriteWord");
       this.pick("question-mode").textContent = (question.modes || [question.mode]).map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
-      this.pick("meaning").hidden = !prompt.meaning;
-      this.pick("meaning").textContent = typeof prompt.meaning === "string" ? prompt.meaning : "";
+      this.pick("context").hidden = !context && !missingContext;
+      this.pick("context").classList.toggle("error", missingContext);
+      this.pick("context").textContent = missingContext ? this.t("quizContextUnavailable") : context;
+      this.pick("meaning").hidden = missingContext || !prompt.meaning;
+      this.pick("meaning").textContent = !missingContext && typeof prompt.meaning === "string" ? prompt.meaning : "";
+      this.pick("meaning").classList.toggle("quiz-meaning-secondary", !!context);
       this.renderImage(prompt.image);
       this.pick("play-audio").hidden = !question.record_id;
       const answered = session.phase === "feedback";
@@ -557,6 +602,8 @@ export class QuizDialog {
     this.previewLoading = this.previewError = this.sceneLoading = this.sceneError = false;
     this.sceneCatalog = [];
     this.audioAvailable = undefined;
+    this.difficulty = 2;
+    this.renderDifficulty();
     this.questionId = null;
     void this.run.abandon();
     this.dates.close();
@@ -570,6 +617,7 @@ export class QuizDialog {
     this.renderScenes();
     this.pick("answer").value = "";
     this.pick("meaning").textContent = "";
+    this.pick("context").textContent = "";
     this.renderImage(null);
     this.pick("score").textContent = "";
     this.pick("outcomes").textContent = "";

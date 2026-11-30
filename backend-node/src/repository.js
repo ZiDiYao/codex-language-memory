@@ -182,9 +182,12 @@ export class Repository {
     const persisted = (await client.query(statement, values)).rows[0];
     // An old-schema migration fixture can still create its baseline records.
     // Production readiness requires the quiz tables before traffic is accepted.
-    if (['word', 'expression'].includes(persisted.kind) && (persisted.meaning || persisted.explanation)
-        && (await client.query("SELECT to_regclass('lm_quiz_materials') AS name")).rows[0].name != null)
-      await prepareQuizMaterial(client, this.tenantId, persisted);
+    if (['word', 'expression'].includes(persisted.kind) && (persisted.meaning || persisted.explanation || persisted.examples?.length)) {
+      const preparation = (await client.query(`SELECT to_regclass('lm_quiz_materials') AS name,
+        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+          AND table_name='lm_quiz_materials' AND column_name='context_version') AS context_available`)).rows[0];
+      if (preparation.name != null) await prepareQuizMaterial(client, this.tenantId, persisted, { contextAvailable: preparation.context_available });
+    }
     return persisted;
   }
 

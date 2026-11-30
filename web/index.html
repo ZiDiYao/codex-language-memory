@@ -331,6 +331,11 @@
               <legend class="help" data-i18n="quizCombine"></legend>
               <div id="quiz-cues" class="quiz-cues"></div>
             </fieldset>
+            <div class="quiz-difficulty">
+              <div class="quiz-difficulty-heading"><label for="quiz-difficulty" class="field-label" data-i18n="quizDifficulty"></label><output id="quiz-difficulty-value" for="quiz-difficulty" class="help"></output></div>
+              <input id="quiz-difficulty" type="range" min="1" max="4" step="1" value="2" aria-describedby="quiz-difficulty-preview" />
+              <div class="quiz-difficulty-caption"><span data-i18n="quizDifficultyEasy"></span><code id="quiz-difficulty-preview"></code><span data-i18n="quizDifficultyHardest"></span></div>
+            </div>
           </section>
           <section class="quiz-section quiz-scope">
             <div class="quiz-grid quiz-review-row">
@@ -363,6 +368,7 @@
               <span data-i18n="quizImagePlaceholder"></span>
             </div>
           </div>
+          <p id="quiz-context" class="quiz-context" hidden></p>
           <p id="quiz-meaning" class="quiz-meaning" hidden></p>
           <button id="quiz-play-audio" type="button" class="quiz-audio" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></svg>

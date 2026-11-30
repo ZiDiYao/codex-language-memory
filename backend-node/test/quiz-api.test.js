@@ -65,6 +65,15 @@ test('quiz transport binds every request to verified principal and exposes the b
   assert.deepEqual(f.logs, []);
 });
 
+test('difficulty is additive strict request data forwarded only after validation', async t => {
+  const f = await fixture(t);
+  const result = await f.call('/v1/quiz/preview', { method: 'POST', body: { ...options(), difficulty: 2 } });
+  assert.equal(result.status, 200); assert.equal(f.calls[0].input.difficulty, 2);
+  for (const difficulty of [null, true, '2', 0, 5, 2.5])
+    assert.equal((await f.call('/v1/quiz/preview', { method: 'POST', body: { ...options(), difficulty } })).status, 422);
+  assert.equal(f.calls.length, 1);
+});
+
 test('unknown submissions preserve explicit intent and cannot carry fabricated answer or outcome data', async t => {
   const f = await fixture(t), path = '/v1/quiz/sessions/' + f.session.id + '/answers';
   const unknown = { question_id: f.session.question.id, request_id: randomUUID(), answer_kind: 'unknown' };

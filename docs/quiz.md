@@ -9,7 +9,22 @@ narrow windows retain internal scrolling. Dates remain the last scope control.
 
 ## Learner flow
 
-Choose Random, Image, Audio, Meaning or Combined. Combined presents at least two
+The difficulty slider has four steps: a few missing letters, more missing
+letters, only the first and last letters of the whole answer, and no letter hints. The initial selection
+is level 2. For `apple`, the hint progresses through `ap_le`, `a__le`, `a___e`
+and `_____`. Each new question places the hint inside an actual saved example
+sentence. The backend masks every occurrence and returns no answer or example
+translation before submission. The Meaning wire mode is labeled Context in the
+interface, with the saved meaning serving as an additional clue.
+
+Only examples containing the exact answer can supply contextual questions.
+Inflected or unrelated matches are excluded. Entries lacking a usable example
+are counted separately from materials awaiting preparation. This does not
+change the entry, create an encounter or infer a learning result. Difficulty is
+stored with the round; older clients and existing rounds retain their original
+behavior when the new field is omitted.
+
+Choose Random, Image, Audio, Context or Combined. Combined presents at least two
 selected cues on the same question; Random chooses a cue on the server for each
 item. Scope defaults to All entries for words and expressions and supports
 Saved or Not saved, language, scene and inclusive local dates added. Separate Review and

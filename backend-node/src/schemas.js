@@ -135,6 +135,7 @@ const quizScope = z.object({ language: defaultNull(language), scene: defaultNull
 }).strict().refine(value => value.start_at == null || value.end_at == null || value.start_at < value.end_at,
   { message: 'invalid_request' });
 const quizOptions = { scope: quizScope.default({}), mode: z.enum(['random', 'image', 'audio', 'meaning', 'combined']).default('random'),
+  difficulty: z.number().int().min(1).max(4).optional(),
   modes: z.array(quizCue).min(1).max(3).refine(value => new Set(value).size === value.length).optional(),
   count: z.number().int().min(1).max(50).default(10) };
 const quizValid = value => value.mode !== 'combined' || value.modes === undefined || value.modes.length >= 2;
