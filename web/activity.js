@@ -28,12 +28,12 @@ export function isStudyClick(event) {
 
 /** Memory-only, best-effort event batches. This never calls a model or stores note content. */
 export class ActivityController {
-  constructor({ request, canUse = () => true, timezone = browserTimezone, onData = () => {},
+  constructor({ request, canUse = () => true, getSource = () => 0, timezone = browserTimezone, onData = () => {},
     onLoading = () => {}, onError = () => {}, onClear = () => {},
     now = () => Date.now(), uuid = activityEventId,
     schedule = (callback, delay) => globalThis.setTimeout(callback, delay),
-    cancel = (timer) => globalThis.clearTimeout(timer), batchDelay = 10000, cacheLifetime = 0, writeWaitMs = 2000 }) {
-    Object.assign(this, { request, canUse, timezone, onData, onLoading, onError, onClear,
+    cancel = (timer) => globalThis.clearTimeout(timer), batchDelay = 10000, cacheLifetime = 60000, writeWaitMs = 2000 }) {
+    Object.assign(this, { request, canUse, getSource, timezone, onData, onLoading, onError, onClear,
       now, uuid, schedule, cancel, batchDelay, cacheLifetime, writeWaitMs });
     this.generation = 0;
     this.readVersion = 0;
@@ -48,6 +48,7 @@ export class ActivityController {
     this.writeSettled = null;
     this.writeWaiters = new Set();
     this.timer = null;
+    this.eventRevision = this.dataRevision = 0;
   }
 
   currentYear(timezone = this.timezone()) {
@@ -73,6 +74,7 @@ export class ActivityController {
     try { event = { event_id: this.uuid(), kind, occurred_at: new Date(this.now()).toISOString() }; }
     catch { return false; }
     this.queue.push(event);
+    ++this.eventRevision;
     this.scheduleBatch();
     return true;
   }
@@ -100,7 +102,7 @@ export class ActivityController {
     try {
       await this.request("activity/events", { events });
       if (generation !== this.generation || !this.canUse()) return false;
-      this.cachedAt = -Infinity;
+      this.markDirty();
       return true;
     } catch { return false; } // Interaction delivery must never interrupt learning or retry under another account.
     finally {
@@ -137,44 +139,99 @@ export class ActivityController {
     }
   }
 
+  scope() {
+    const timezone = this.timezone();
+    const currentYear = this.currentYear(timezone);
+    const year = this.selectedYear == null || this.selectedYear > currentYear ? currentYear : this.selectedYear;
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(this.now()));
+    return { timezone, year, day, source: this.getSource() };
+  }
+
+  cacheMatches(scope) {
+    return !!this.cache && this.cachedTimezone === scope.timezone && this.cachedYear === scope.year && this.cachedSource === scope.source;
+  }
+
+  fresh(scope) {
+    const age = this.now() - this.cachedAt;
+    return this.cacheMatches(scope) && this.cachedDay === scope.day && this.cacheLifetime > 0 && age >= 0 && age < this.cacheLifetime;
+  }
+
+  pendingMatches(scope) {
+    return !!this.pendingRead && this.pendingScope?.timezone === scope.timezone && this.pendingScope?.year === scope.year
+      && this.pendingScope?.source === scope.source && this.pendingScope?.day === scope.day && this.pendingScope?.dataRevision === this.dataRevision;
+  }
+
+  markDirty() { ++this.dataRevision; this.cachedAt = -Infinity; }
+
+  /** Observe confirmed changes only; opening controls and editing practice are not activity. */
+  observeResult(action, data) {
+    let changed = action === "quiz/answer" && data?.newly_accepted === true || action === "points/delete" && data?.status === "deleted";
+    if (action === "changes/read" && (typeof data?.content === "string" || Number.isSafeInteger(data?.content))) {
+      const source = this.getSource();
+      changed = this.observedSource === source && this.observedContent !== undefined && this.observedContent !== data.content;
+      this.observedSource = source;
+      this.observedContent = data.content;
+    }
+    if (changed) { this.markDirty(); void this.prefetch(); }
+    return changed;
+  }
+
+  clearMismatchedCache(scope) {
+    if (this.cache && !this.cacheMatches(scope)) {
+      this.cache = null;
+      this.cachedYear = null;
+      this.onClear();
+    }
+  }
+
+  /** Background preparation is read-only; genuine event delivery stays on open. */
+  prefetch() {
+    if (!this.canUse()) return Promise.resolve(false);
+    const scope = this.scope();
+    this.clearMismatchedCache(scope);
+    if (this.pendingMatches(scope)) return this.pendingRead;
+    if (this.fresh(scope)) return Promise.resolve(true);
+    return this.refresh({ background: true, flushEvents: false });
+  }
+
   open() {
     this.opened = true;
     if (!this.canUse()) { this.onClear(); return Promise.resolve(false); }
-    const timezone = this.timezone();
-    const currentYear = this.currentYear(timezone);
-    const year = this.selectedYear == null || this.selectedYear > currentYear ? currentYear : this.selectedYear;
-    if (this.pendingRead) return this.pendingScope?.timezone === timezone && this.pendingScope?.year === year
-      ? this.pendingRead : this.refresh();
-    if (!this.queue.length && !this.writeSettled && this.cacheLifetime > 0 && this.cache &&
-        this.cachedTimezone === timezone && this.cachedYear === year &&
-        this.now() - this.cachedAt < this.cacheLifetime) {
-      this.onData(this.cache);
-      return Promise.resolve(true);
+    const scope = this.scope();
+    this.clearMismatchedCache(scope);
+    const cached = this.cacheMatches(scope);
+    if (cached) this.onData(this.cache);
+    const needsDelivery = !!this.queue.length || !!this.writeSettled;
+    if (this.pendingMatches(scope) && (!needsDelivery || this.pendingScope.flushEvents && this.pendingScope.eventRevision === this.eventRevision)) {
+      const wasBackground = !this.pendingScope.foreground;
+      this.pendingScope.foreground = true;
+      if (!cached && wasBackground) this.onLoading(true);
+      return this.pendingRead;
     }
+    if (!needsDelivery && this.fresh(scope)) return Promise.resolve(true);
     return this.refresh();
   }
 
-  refresh() {
-    if (!this.canUse()) { this.onClear(); return Promise.resolve(false); }
+  refresh({ background = false, flushEvents = true } = {}) {
+    if (!this.canUse()) { if (!background) this.onClear(); return Promise.resolve(false); }
     const generation = this.generation;
     const version = ++this.readVersion;
-    const timezone = this.timezone();
-    const currentYear = this.currentYear(timezone);
-    const year = this.selectedYear == null || this.selectedYear > currentYear ? currentYear : this.selectedYear;
-    if (this.selectedYear != null && this.selectedYear !== year) {
-      this.cache = null; this.cachedYear = null; this.onClear();
-    }
+    const scope = { ...this.scope(), flushEvents, eventRevision: this.eventRevision, dataRevision: this.dataRevision, foreground: !background };
+    const { timezone, year, source, day } = scope;
+    const current = () => generation === this.generation && version === this.readVersion && source === this.getSource() && this.canUse();
+    this.clearMismatchedCache(scope);
     this.selectedYear = year;
-    if (this.opened) this.onLoading(true);
+    if (this.opened && !background && !this.cacheMatches(scope)) this.onLoading(true);
     const reading = (async () => {
       await Promise.resolve();
       try {
-        if (generation !== this.generation || version !== this.readVersion || !this.canUse()) return false;
-        if (!(await this.settleBeforeRead(generation, version))) return false;
-        if (generation !== this.generation || version !== this.readVersion || !this.canUse()) return false;
+        if (!current()) return false;
+        if (flushEvents && !(await this.settleBeforeRead(generation, version))) return false;
+        if (!current()) return false;
+        const dataRevision = scope.dataRevision = this.dataRevision;
         const data = await this.request("activity/read", { timezone, year });
-        if (generation !== this.generation || version !== this.readVersion || !this.canUse()) return false;
-        if (!data || typeof data.timezone !== "string" || !Array.isArray(data.days))
+        if (!current()) return false;
+        if (!data || data.timezone !== timezone || !Array.isArray(data.days))
           throw new Error("activityUnavailable");
         const legacy = data.year == null && data.days.length === 182;
         const length = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 86400000;
@@ -184,15 +241,17 @@ export class ActivityController {
         this.cache = data;
         this.cachedTimezone = timezone;
         this.cachedYear = year;
-        this.cachedAt = this.now();
-        if (this.opened) this.onData(data);
+        this.cachedSource = source;
+        this.cachedDay = day;
+        this.cachedAt = dataRevision === this.dataRevision ? this.now() : -Infinity;
+        if (this.opened || background) this.onData(data);
         return true;
       } catch (error) {
-        if (generation === this.generation && version === this.readVersion && this.opened && this.canUse())
+        if (current() && this.opened && scope.foreground)
           this.onError(new Error(error?.message === "activityYearUnavailable" ? "activityYearUnavailable" : "activityUnavailable"));
         return false;
       } finally {
-        if (generation === this.generation && version === this.readVersion) {
+        if (generation === this.generation && version === this.readVersion && source === this.getSource()) {
           this.pendingRead = null;
           this.pendingScope = null;
           if (this.opened) this.onLoading(false);
@@ -200,12 +259,12 @@ export class ActivityController {
       }
     })();
     this.pendingRead = reading;
-    this.pendingScope = { timezone, year };
+    this.pendingScope = scope;
     return reading;
   }
 
   close() { this.opened = false; this.onLoading(false); }
-  relabel() { if (this.opened && this.cache && this.cachedYear === this.selectedYear) this.onData(this.cache); }
+  relabel() { if (this.canUse() && this.cacheMatches(this.scope())) this.onData(this.cache); }
 
   invalidate() {
     ++this.generation;
@@ -220,6 +279,8 @@ export class ActivityController {
     this.pendingScope = null;
     this.writing = false;
     this.writeSettled = null;
+    this.eventRevision = this.dataRevision = 0;
+    this.observedContent = this.observedSource = undefined;
     for (const cancelWait of this.writeWaiters) cancelWait();
     this.writeWaiters.clear();
     this.opened = false;

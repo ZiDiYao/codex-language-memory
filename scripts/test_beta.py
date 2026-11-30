@@ -83,7 +83,9 @@ async def exercise(archive):
             assert len(tools) == 26 and {"list_scenes", "capture_points", "capture_and_context"} <= {tool.name for tool in tools}
             assert next(tool for tool in tools if tool.name == "memory_app_request").annotations.destructiveHint is True
             assert not {"record_view", "record_point_view", "mark_viewed", "save_counts"} & {tool.name for tool in tools}
-            sidebar = (await session.read_resource("ui://language-memory/sidebar-v1.html")).contents[0]
+            sidebar_uri = next(tool for tool in tools if tool.name == "open_memory_app").meta["ui"]["resourceUri"]
+            assert sidebar_uri.startswith("ui://language-memory/sidebar-") and sidebar_uri != "ui://language-memory/sidebar-v1.html"
+            sidebar = (await session.read_resource(sidebar_uri)).contents[0]
             assert sidebar.mimeType == "text/html;profile=mcp-app"
             assert '<div id="records"' in sidebar.text
             assert sidebar.meta["openai/ui"]["preferredDisplayMode"] == "fullscreen"

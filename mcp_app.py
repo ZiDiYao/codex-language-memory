@@ -1,6 +1,7 @@
 """Native sidebar entry and app-only transport for the existing dashboard."""
 
 import base64
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -17,6 +18,14 @@ from export_transport import ExportTransport
 
 APP_URI = "ui://language-memory/sidebar-v1.html"
 APP_FILE = Path(__file__).parent / "web" / "mcp-app.html"
+
+
+def app_resource_uri(content: str) -> str:
+    """Give each self-contained UI bundle its own host resource identity."""
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return f"ui://language-memory/sidebar-{digest}.html"
+
+
 ICON = "data:image/svg+xml;base64," + base64.b64encode(
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
     b'stroke="#808080" stroke-width="1.6"><path d="M4 4h5c3 0 3 1 3 3v14c0-2-1-3-3-3H4z'
@@ -74,20 +83,31 @@ class AppTransport:
 
 def register_app(server, store):
     transport = AppTransport(store)
+    # Keep the advertised identity and returned bytes together for this server.
+    # A host retaining a resource by URI must request a new one after a UI update.
+    app_content = APP_FILE.read_text(encoding="utf-8")
+    resource_uri = app_resource_uri(app_content)
 
-    @server.resource(APP_URI, name="Sayrove", mime_type="text/html;profile=mcp-app", meta={
+    @server.resource(resource_uri, name="Sayrove", mime_type="text/html;profile=mcp-app", meta={
         # The HTMLAudio fallback consumes authenticated bytes as data: media.
         # Declare this source explicitly rather than depending on host defaults.
         "ui": {"prefersBorder": False, "csp": {"connectDomains": [], "resourceDomains": ["data:"]}},
         "openai/ui": {"preferredDisplayMode": "fullscreen", "availableDisplayModes": ["fullscreen"]},
     })
     def app_resource() -> str:
-        return APP_FILE.read_text(encoding="utf-8")
+        return app_content
+
+    # Existing callers may still read the original URI directly. New global
+    # entries advertise only the content-specific URI above.
+    server.resource(APP_URI, name="Sayrove legacy entry", mime_type="text/html;profile=mcp-app", meta={
+        "ui": {"prefersBorder": False, "csp": {"connectDomains": [], "resourceDomains": ["data:"]}},
+        "openai/ui": {"preferredDisplayMode": "fullscreen", "availableDisplayModes": ["fullscreen"]},
+    })(app_resource)
 
     @server.tool(name="open_memory_app", title="Sayrove",
                  annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
                  icons=[Icon(src=ICON, mimeType="image/svg+xml", sizes=["any"])], meta={
-                     "ui": {"resourceUri": APP_URI},
+                     "ui": {"resourceUri": resource_uri},
                      "openai/ui": {"entrypoints": [{"type": "global"}]},
                  })
     def open_memory_app() -> dict[str, Any]:

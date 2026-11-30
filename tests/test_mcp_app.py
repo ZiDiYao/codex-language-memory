@@ -1,16 +1,19 @@
 import base64
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp import FastMCP
 
 from exports import ExportSelection, export_history
-from mcp_app import APP_FILE, APP_URI, AppTransport
+from mcp_app import APP_FILE, APP_URI, AppTransport, app_resource_uri, register_app
 from store import Store
 from test_memory import APPROACH, APP
 
@@ -98,6 +101,29 @@ class AppTransportTests(unittest.TestCase):
 
 
 class AppProtocolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_changed_bundle_gets_a_new_advertised_uri_and_existing_servers_keep_their_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "sidebar.html"
+            store = Store(Path(directory) / "app.sqlite3")
+            old_content = "<!doctype html><p>Old UI</p>"
+            new_content = "<!doctype html><p>Updated UI 界面</p>"
+            bundle.write_text(old_content, encoding="utf-8")
+            with patch("mcp_app.APP_FILE", bundle):
+                old_server = FastMCP("old")
+                register_app(old_server, store)
+                old_uri = next(tool for tool in await old_server.list_tools() if tool.name == "open_memory_app").meta["ui"]["resourceUri"]
+                self.assertEqual(old_uri, app_resource_uri(old_content))
+                bundle.write_text(new_content, encoding="utf-8")
+                new_server = FastMCP("new")
+                register_app(new_server, store)
+            new_uri = next(tool for tool in await new_server.list_tools() if tool.name == "open_memory_app").meta["ui"]["resourceUri"]
+            self.assertNotEqual(old_uri, new_uri)
+            self.assertEqual(new_uri, app_resource_uri(new_content))
+            self.assertEqual((await old_server.read_resource(old_uri))[0].content, old_content)
+            self.assertEqual((await new_server.read_resource(new_uri))[0].content, new_content)
+            self.assertEqual((await old_server.read_resource(APP_URI))[0].content, old_content)
+            self.assertEqual((await new_server.read_resource(APP_URI))[0].content, new_content)
+
     async def test_stdio_discovers_global_entry_resource_and_app_only_actions(self):
         with tempfile.TemporaryDirectory() as directory:
             params = StdioServerParameters(command=sys.executable, args=[str(APP / "release_runtime.py"), "serve", "--sandbox-root", directory],
@@ -108,7 +134,10 @@ class AppProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tools["open_memory_app"].meta["openai/ui"]["entrypoints"], [{"type": "global"}])
                 self.assertEqual(tools["memory_app_request"].meta["ui"]["visibility"], ["app"])
                 self.assertTrue(tools["memory_app_request"].annotations.destructiveHint)
-                resource = (await session.read_resource(APP_URI)).contents[0]
+                resource_uri = tools["open_memory_app"].meta["ui"]["resourceUri"]
+                self.assertNotEqual(resource_uri, APP_URI)
+                self.assertIn(hashlib.sha256(APP_FILE.read_bytes()).hexdigest(), resource_uri)
+                resource = (await session.read_resource(resource_uri)).contents[0]
                 self.assertEqual(resource.mimeType, "text/html;profile=mcp-app")
                 self.assertEqual(resource.meta["ui"]["csp"]["connectDomains"], [])
                 self.assertEqual(resource.meta["ui"]["csp"]["resourceDomains"], ["data:"])

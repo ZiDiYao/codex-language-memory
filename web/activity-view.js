@@ -89,6 +89,7 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
   const stats = { total_records: $("total-records"), current_streak: $("current-streak"), completed_quizzes: $("completed-quizzes") };
   const retry = root.querySelector('[data-activity-action="retry"]');
   let model = null, summary = null, labels = new Map(), yearChoices = [], annualNavigation = false;
+  let renderedValue = null, renderedLocale = null;
   const text = (key, values) => activityText(getLanguage(), key, values);
   const number = (value) => new Intl.NumberFormat(localeFor(getLanguage())).format(value);
   const dateLabel = (value) => new Intl.DateTimeFormat(localeFor(getLanguage()), { dateStyle: "medium", timeZone: "UTC" }).format(calendarDate(value));
@@ -158,6 +159,7 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     showDay(target);
   });
   function clear({ preserveYears = false, year } = {}) {
+    renderedValue = renderedLocale = null;
     model = null;
     labels = new Map();
     grid.replaceChildren();
@@ -196,6 +198,14 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
     },
     error,
     render(value) {
+      const locale = localeFor(getLanguage());
+      if (value === renderedValue && locale === renderedLocale && model) {
+        renderSummary();
+        showStatus(!model.annual ? "activityPartialYear" : model.totals.active ? null : "activityEmpty");
+        retry.hidden = true;
+        busy(false);
+        return;
+      }
       let next;
       try { next = activityCalendar(value); }
       catch { error(); return; }
@@ -227,6 +237,8 @@ export function createActivityView(root, { getLanguage = () => "en", onYearChang
       calendar.style.setProperty("--activity-columns", String(next.columns));
       grid.replaceChildren(fragment);
       model = next;
+      renderedValue = value;
+      renderedLocale = locale;
       summary = next.summary;
       renderSummary();
       if (months) {
