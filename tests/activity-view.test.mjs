@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { ActivityController } from "../web/activity.js";
 globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 globalThis.getComputedStyle ??= () => ({ opacity: "1", transform: "none" });
 const { activityCalendar, activityText, createActivityView } = await import("../web/activity-view.js");
@@ -164,6 +165,49 @@ function dom() {
   const yearList = () => node("year").children[1];
   return { root, node, document, yearButton, yearList };
 }
+
+test("hidden Profile preparation builds real statistics and calendar once, then first open reuses them without loading", async () => {
+  const { root, node } = dom();
+  let language = "en", reads = 0, replacements = 0;
+  const replace = node("grid").replaceChildren.bind(node("grid"));
+  node("grid").replaceChildren = (...children) => { replacements++; replace(...children); };
+  const snapshot = { ...annual(), summary: { total_records: 12, current_streak: 3, active_learning_days: 8, completed_quizzes: 2 } };
+  const view = createActivityView(root, { getLanguage: () => language });
+  const busy = [];
+  const controller = new ActivityController({ request: async (action) => { assert.equal(action, "activity/read"); reads++; return snapshot; },
+    timezone: () => "America/Toronto", now: () => Date.parse("2026-11-24T20:00:00Z"),
+    onData: (data) => view.render(data), onLoading: (value) => { busy.push(value); view.loading(value); }, onClear: (options) => view.clear(options) });
+  await controller.prefetch();
+  const cells = [...node("grid").children];
+  assert.equal(node("grid").querySelectorAll("[data-activity-date]").length, 365);
+  assert.equal(node("total-records").textContent, "12");
+  assert.equal(controller.opened, false);
+  const opening = controller.open();
+  assert.deepEqual(node("grid").children, cells);
+  assert.equal(replacements, 1, "a prepared profile click performs no 365-cell DOM reconstruction");
+  assert.equal(await opening, true);
+  assert.equal(reads, 1);
+  assert.deepEqual(busy, []);
+  assert.equal(root.attributes.get("aria-busy"), "false");
+  controller.close();
+  language = "zh";
+  controller.relabel();
+  assert.equal(replacements, 2, "a locale change prepares new accessible day labels while still hidden");
+  assert.notEqual(node("grid").children[0], cells[0]);
+  await controller.open();
+  assert.equal(replacements, 2);
+  view.loading();
+  assert.equal(node("summary").attributes.get("aria-busy"), "true");
+  view.render(snapshot);
+  assert.equal(node("summary").attributes.get("aria-busy"), "false");
+  assert.equal(replacements, 2, "settling a cached summary does not reconstruct its calendar");
+  controller.invalidate();
+  assert.equal(node("grid").children.length, 0);
+  assert.equal(node("total-records").textContent, "—");
+  await controller.prefetch();
+  assert.equal(node("grid").querySelectorAll("[data-activity-date]").length, 365,
+    "account clearing invalidates view memoization even if a fixture returns the same object");
+});
 
 test("real zero days, localized details, keyboard navigation and account clearing stay accessible", () => {
   const { root, node, document } = dom();

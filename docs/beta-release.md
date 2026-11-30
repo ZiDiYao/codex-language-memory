@@ -105,6 +105,13 @@ node --test tests/*.mjs
 .venv/bin/python scripts/test_beta.py dist/language-memory-0.2.0-beta.46-macos-arm64.zip
 ```
 
+Native sidebar entry metadata advertises a URI containing the served bundle's
+SHA256. Each process holds one immutable HTML snapshot and its matching URI;
+rebuilding assets takes effect in a newly connected process. The original
+`sidebar-v1.html` URI remains a compatibility alias for that same snapshot.
+Acceptance checks read the URI advertised by `open_memory_app` before validating
+the actual UI, rather than assuming that an existing open iframe was refreshed.
+
 Change `VERSION` for the next Beta. The builder copies that version into the packaged
 manifest, collects third-party license notices, bundles the runtime and assets, writes
 `release.json`, and creates the ZIP with `ditto` to preserve framework symlinks and modes.

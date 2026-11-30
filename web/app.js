@@ -54,6 +54,7 @@ const activityView = activityRoot ? createActivityView(activityRoot, {
 }) : null;
 const activity = new ActivityController({
   request: (action, args) => api(action, args),
+  getSource: () => sourceRevision,
   canUse: () => ready && settings?._capabilities?.activity === true && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(),
   onData: (data) => activityView?.render(data),
   onLoading: (loading) => activityView?.loading(loading),
@@ -568,6 +569,7 @@ async function api(action, arguments_ = {}) {
     savedCounts.invalidate();
     void refreshSavedCounts(true);
   }
+  activity.observeResult(action, data);
   return data;
 }
 function errorKey(error) {
@@ -1005,6 +1007,7 @@ function saveSettings(patch) {
 async function synchronize() {
   if (!ready || accountPaused || runtime?.isPaused?.() || syncing || resumingHistory || historyPosition.restoring || historyFeed.loading || document.visibilityState === "hidden")
     return;
+  void activity.prefetch();
   syncing = true;
   try {
     refreshEditorLocales();
@@ -1181,6 +1184,7 @@ async function initialize(promptSettings = true) {
     applyLocale();
     localePicker.button.disabled = false;
     ready = true;
+    void activity.prefetch();
     void refreshSavedCounts();
     historyPosition.observe(versions.latest_point_id);
     if (activityRoot?.closest("dialog")?.open) void activity.open();

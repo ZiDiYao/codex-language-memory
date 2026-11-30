@@ -32,6 +32,12 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 94 prepares Profile statistics and activity in the background so opening
+Profile can show a ready snapshot immediately. Account, timezone, date and
+content changes invalidate the relevant cache. Native sidebar resources now
+have an identity derived from their UI content, so updated bundles advertise a
+new resource URI while the original URI remains available for older callers.
+
 Beta 93 gives revealed Quiz feedback a gentle, one-time entrance and enlarges
 the dialog so answers and examples usually fit without scrolling on desktop.
 The setup intro is removed to make more room for Start quiz. Profile keeps the
