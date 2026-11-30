@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 97 gives the difficulty slider four visible, clickable stops. The selected
+stop is filled, and the setup preview uses “I love Sayrove.”
+
 Beta 96 adds four Quiz difficulty levels and sentence-based contextual prompts.
 The slider progressively hides letters, from a few missing letters to no letter
 hints. New rounds use a saved example containing the exact target; entries
