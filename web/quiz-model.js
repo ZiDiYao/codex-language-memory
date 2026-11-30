@@ -4,10 +4,12 @@ import { savedFilters } from "./history-model.js";
 export const QUIZ_MODES = ["random", "image", "audio", "meaning", "combined"];
 export const QUIZ_CUES = ["image", "audio", "meaning"];
 export const QUIZ_KINDS = ["word", "expression"];
+export const QUIZ_DIFFICULTIES = [1, 2, 3, 4];
 
 export function quizSelection({ language = "", scene = "", saved = "", mode = "random", modes = QUIZ_CUES,
-  count = 10, from = "", through = "", review = "", kinds = QUIZ_KINDS } = {}) {
-  if (!QUIZ_MODES.includes(mode) || ![10, 20, 50].includes(Number(count))) throw new Error("quizInvalidSelection");
+  count = 10, difficulty = 2, from = "", through = "", review = "", kinds = QUIZ_KINDS } = {}) {
+  if (!QUIZ_MODES.includes(mode) || ![10, 20, 50].includes(Number(count))
+      || !QUIZ_DIFFICULTIES.includes(difficulty)) throw new Error("quizInvalidSelection");
   if (!["", "missed"].includes(review) || !Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length
       || kinds.some((kind) => !QUIZ_KINDS.includes(kind))) throw new Error("quizInvalidSelection");
   if (Boolean(from) !== Boolean(through)) throw new Error("exportDateInvalid");
@@ -17,7 +19,7 @@ export function quizSelection({ language = "", scene = "", saved = "", mode = "r
     scope: { ...(language && { language }), ...(scene && { scene }), ...savedFilters(saved), date_field: "created_at",
       kinds: QUIZ_KINDS.filter((kind) => kinds.includes(kind)), ...(review && { review }),
       ...exportRange(from ? "custom" : "all", from, through) },
-    mode, count: Number(count), ...(mode === "combined" && { modes: cues }),
+    mode, difficulty, count: Number(count), ...(mode === "combined" && { modes: cues }),
   };
 }
 

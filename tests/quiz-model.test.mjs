@@ -17,10 +17,10 @@ function fixture(api) {
 }
 
 test("quiz selection defaults to All and scopes explicit Saved and Not saved without importing search, pagination or mastery", () => {
-  assert.deepEqual(quizSelection(), { scope: { date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 10 });
+  assert.deepEqual(quizSelection(), { scope: { date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", difficulty: 2, count: 10 });
   assert.equal(quizSelection({ saved: "saved" }).scope.favorite, true);
   assert.deepEqual(quizSelection({ saved: "", language: "en", scene: "At home", count: 20, keyword: "ignore", offset: 50, status: "mastered" }), {
-    scope: { language: "en", scene: "At home", date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 20,
+    scope: { language: "en", scene: "At home", date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", difficulty: 2, count: 20,
   });
   assert.equal(quizSelection({ saved: "not-saved" }).scope.favorite, false);
   assert.deepEqual(quizSelection({ mode: "combined", modes: ["audio", "meaning", "audio"] }).modes, ["audio", "meaning"]);
@@ -35,6 +35,14 @@ test("missed review is orthogonal to Saved and accepts words or expressions with
   assert.deepEqual(quizSelection({ kinds: ["expression", "word"] }).scope.kinds, ["word", "expression"]);
   for (const options of [{ review: null }, { review: "incorrect" }, { kinds: null }, { kinds: [] }, { kinds: ["grammar"] }, { kinds: ["word", "word"] }])
     assert.throws(() => quizSelection(options), /quizInvalidSelection/);
+});
+
+test("difficulty has four explicit server-owned levels and cannot silently coerce an invalid hint setting", () => {
+  for (const difficulty of [1, 2, 3, 4]) assert.equal(quizSelection({ difficulty }).difficulty, difficulty);
+  for (const difficulty of [0, 5, 1.5, "2", null, NaN, true])
+    assert.throws(() => quizSelection({ difficulty }), /quizInvalidSelection/);
+  assert.equal(quizSelection({ difficulty: 4, mode: "audio" }).difficulty, 4);
+  assert.equal(quizSelection({ difficulty: 1, kinds: ["expression"] }).difficulty, 1);
 });
 
 test("only a newly accepted correct answer exposes a one-use sound event, never reads or replayed feedback", async () => {

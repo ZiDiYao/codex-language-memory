@@ -4,6 +4,8 @@ import { encode, fingerprint, normalized } from './parity.js';
 import { parse } from './schemas.js';
 
 export const QUIZ_MATERIAL_VERSION = 1;
+export const QUIZ_CONTEXT_VERSION = 1;
+export const MAX_QUIZ_CONTEXT_LENGTH = 320;
 export const QUIZ_OUTCOME_RANKS = Object.freeze({ unknown: 0, incorrect: 1, correct: 2 });
 const CUES = ['image', 'audio', 'meaning'];
 const QUIZ_KINDS = ['word', 'expression'];
@@ -12,6 +14,73 @@ export const quizSource = point => Object.fromEntries(['kind', 'language', 'titl
   .map(key => [key, point[key] ?? null]));
 const sourceSql = `jsonb_build_object('kind',p.kind,'language',p.language,'title',p.title,
   'meaning',p.meaning,'explanation',p.explanation,'note',p.note)`;
+const graphemes = new Intl.Segmenter('und', { granularity: 'grapheme' });
+const escaped = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Map full Unicode casefold matches back to their original display spans. */
+function foldedSpans(source) {
+  let text = '', pending = null;
+  const spans = [];
+  for (let start = 0; start < source.length;) {
+    const char = String.fromCodePoint(source.codePointAt(start)), end = start + char.length, folded = normalized(char);
+    if (!folded) pending = pending ? { start: pending.start, end } : { start, end };
+    else {
+      if (pending && text) { text += ' '; spans.push(pending); }
+      pending = null;
+      text += folded;
+      for (let index = 0; index < folded.length; index++) spans.push({ start, end });
+    }
+    start = end;
+  }
+  return { text, spans };
+}
+
+/** Only actual saved sentences containing the exact target can become cloze cues. */
+export function prepareContext(point) {
+  if (!QUIZ_KINDS.includes(point.kind)) return null;
+  const target = normalized(String(point.title ?? ''));
+  if (!target || !/[\p{L}\p{N}]/u.test(target)) return null;
+  const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(target);
+  const literal = escaped(target), pattern = new RegExp(unspaced ? literal : `(?<![\\p{L}\\p{N}_])${literal}(?![\\p{L}\\p{N}_])`, 'gu');
+  const candidates = (Array.isArray(point.examples) ? point.examples : [])
+    .filter(example => typeof example?.text === 'string').map(example => example.text.normalize('NFKC').trim())
+    .filter(source => source && !source.includes('____') && [...source].length <= MAX_QUIZ_CONTEXT_LENGTH)
+    .sort((left, right) => [...left].length - [...right].length);
+  for (const source of candidates) {
+    pattern.lastIndex = 0;
+    const folded = foldedSpans(source), matches = [...folded.text.matchAll(pattern)];
+    if (!matches.length) continue;
+    let masked = source;
+    for (const match of matches.reverse()) {
+      const start = folded.spans[match.index].start, end = folded.spans[match.index + match[0].length - 1].end;
+      masked = masked.slice(0, start) + '____' + masked.slice(end);
+    }
+    // Do not turn a whole saved utterance into an unanswerable empty mask.
+    if (masked.replaceAll('____', '').replace(/[^\p{L}\p{N}]/gu, '').length < 2) continue;
+    if ([...masked.replaceAll('____', () => spellingHint(point.title, 1))].length > MAX_QUIZ_CONTEXT_LENGTH) continue;
+    pattern.lastIndex = 0;
+    if (pattern.test(normalized(masked))) continue;
+    return masked;
+  }
+  return null;
+}
+
+/** Nested masking preserves word boundaries; level 3 keeps the target's ends. */
+export function spellingHint(title, difficulty) {
+  const text = String(title).normalize('NFKC').trim().replace(/\s+/gu, ' ');
+  const chars = [...graphemes.segment(text)].map(part => part.segment);
+  let indices = chars.flatMap((char, index) => /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(char) ? [index] : []);
+  if (!indices.length) indices = chars.flatMap((char, index) => /\s/u.test(char) ? [] : [index]);
+  const interior = indices.length > 2 ? indices.slice(1, -1) : indices.slice(-1);
+  const center = Math.floor(interior.length / 2), order = [center];
+  for (let distance = 1; order.length < interior.length; distance++) {
+    if (center - distance >= 0) order.push(center - distance);
+    if (center + distance < interior.length) order.push(center + distance);
+  }
+  const count = difficulty === 3 ? interior.length : Math.max(1, Math.ceil(interior.length * (difficulty === 1 ? .25 : .6)));
+  const hidden = new Set(difficulty === 4 ? indices : order.slice(0, count).map(index => interior[index]));
+  return chars.map((char, index) => hidden.has(index) ? '_' : char.toUpperCase()).join('');
+}
 
 export function prepareClue(point) {
   if (!QUIZ_KINDS.includes(point.kind)) return null;
@@ -36,7 +105,7 @@ export function prepareClue(point) {
   return null;
 }
 
-export async function prepareQuizMaterial(client, tenantId, point) {
+export async function prepareQuizMaterial(client, tenantId, point, { contextAvailable = true } = {}) {
   if (!QUIZ_KINDS.includes(point.kind)) return;
   const clue = prepareClue(point);
   await client.query(`INSERT INTO lm_quiz_materials(tenant_id,point_id,version,source,state,meaning)
@@ -44,6 +113,8 @@ export async function prepareQuizMaterial(client, tenantId, point) {
     SET version=EXCLUDED.version,source=EXCLUDED.source,state=EXCLUDED.state,
       meaning=EXCLUDED.meaning,prepared_at=CURRENT_TIMESTAMP`,
   [tenantId, point.id, QUIZ_MATERIAL_VERSION, json(quizSource(point)), clue ? 'ready' : 'pending', clue ?? '']);
+  if (contextAvailable) await client.query(`UPDATE lm_quiz_materials SET context_version=$3,context_source=$4::jsonb,context=$5
+    WHERE tenant_id=$1 AND point_id=$2`, [tenantId, point.id, QUIZ_CONTEXT_VERSION, json(point.examples ?? []), prepareContext(point)]);
 }
 
 /** Bounded background backfill also repairs imports that bypassed persistPoint. */
@@ -54,13 +125,15 @@ export async function prepareQuizBatch(pool, { limit = 25 } = {}) {
     // Lock ordering matches every point edit/capture: tenant, then child rows.
     const tenant = (await client.query(`SELECT t.id FROM lm_tenants t WHERE EXISTS (
       SELECT 1 FROM lm_points p LEFT JOIN lm_quiz_materials m ON m.tenant_id=p.tenant_id AND m.point_id=p.id
-      WHERE p.tenant_id=t.id AND p.kind IN ('word','expression') AND (m.point_id IS NULL OR m.version<>$1 OR m.source<>${sourceSql}))
-      ORDER BY t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1`, [QUIZ_MATERIAL_VERSION])).rows[0];
+      WHERE p.tenant_id=t.id AND p.kind IN ('word','expression') AND (m.point_id IS NULL OR m.version<>$1 OR m.source<>${sourceSql}
+        OR m.context_version<>$2 OR m.context_source IS DISTINCT FROM p.examples))
+      ORDER BY t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1`, [QUIZ_MATERIAL_VERSION, QUIZ_CONTEXT_VERSION])).rows[0];
     if (!tenant) { await client.query('COMMIT'); return 0; }
     const points = (await client.query(`SELECT p.* FROM lm_points p LEFT JOIN lm_quiz_materials m
       ON m.tenant_id=p.tenant_id AND m.point_id=p.id WHERE p.tenant_id=$1 AND p.kind IN ('word','expression')
-      AND (m.point_id IS NULL OR m.version<>$2 OR m.source<>${sourceSql}) ORDER BY p.id LIMIT $3`,
-    [tenant.id, QUIZ_MATERIAL_VERSION, limit])).rows;
+      AND (m.point_id IS NULL OR m.version<>$2 OR m.source<>${sourceSql}
+        OR m.context_version<>$3 OR m.context_source IS DISTINCT FROM p.examples) ORDER BY p.id LIMIT $4`,
+    [tenant.id, QUIZ_MATERIAL_VERSION, QUIZ_CONTEXT_VERSION, limit])).rows;
     for (const point of points) await prepareQuizMaterial(client, tenant.id, point);
     await client.query('COMMIT');
     return points.length;
@@ -91,6 +164,10 @@ function scopeFilter(repository, options) {
   return filter;
 }
 const readySql = `m.state='ready' AND m.version=${QUIZ_MATERIAL_VERSION} AND m.source=${sourceSql}`;
+const currentContextSql = `m.version=${QUIZ_MATERIAL_VERSION} AND m.source=${sourceSql}
+  AND m.context_version=${QUIZ_CONTEXT_VERSION} AND m.context_source=p.examples`;
+const contextReadySql = `(${currentContextSql}) AND m.context IS NOT NULL`;
+const readinessSql = options => options.difficulty === undefined ? readySql : contextReadySql;
 function needsAudio(options) {
   const modes = options.modes ?? CUES;
   return options.mode === 'audio' || (options.mode === 'combined' && modes.includes('audio'))
@@ -103,9 +180,11 @@ function audioCondition(filter, { audioAvailable = true, audioLanguages = null }
 async function counts(repository, client, options, audioOptions = {}) {
   const filter = scopeFilter(repository, options), { clauses, values } = filter;
   const audio = audioCondition(filter, audioOptions), usable = needsAudio(options) ? audio : 'TRUE';
+  const ready = readinessSql(options), current = options.difficulty === undefined ? readySql : currentContextSql;
   const row = (await client.query(`SELECT COUNT(*)::integer AS eligible_count,
-    COUNT(*) FILTER (WHERE ${readySql} AND ${usable})::integer AS ready_count,
-    COUNT(*) FILTER (WHERE NOT COALESCE((${readySql}),false) AND ${usable})::integer AS preparing_count,
+    COUNT(*) FILTER (WHERE ${ready} AND ${usable})::integer AS ready_count,
+    COUNT(*) FILTER (WHERE NOT COALESCE((${current}),false) AND ${usable})::integer AS preparing_count,
+    ${options.difficulty === undefined ? '' : `COUNT(*) FILTER (WHERE (${currentContextSql}) AND m.context IS NULL AND ${usable})::integer AS context_unavailable_count,`}
     (COUNT(*) FILTER (WHERE ${audio})>0) AS audio_available
     FROM lm_points p LEFT JOIN lm_quiz_materials m ON m.tenant_id=p.tenant_id AND m.point_id=p.id
     WHERE ${clauses.join(' AND ')}`, values)).rows[0];
@@ -117,8 +196,12 @@ function availableModes(options, audioAvailable) {
   if (!audioAvailable && modes.includes('audio') && options.mode !== 'random') return null;
   return modes.filter(mode => audioAvailable || mode !== 'audio');
 }
-function promptFor(modes, material) {
+function promptFor(modes, material, difficulty) {
   const prompt = {};
+  if (difficulty !== undefined) {
+    prompt.spelling_hint = spellingHint(material.title, difficulty);
+    prompt.context = material.context.replaceAll('____', () => prompt.spelling_hint);
+  }
   if (modes.includes('meaning') || modes.includes('image')) prompt.meaning = material.meaning;
   if (modes.includes('image')) prompt.image = { status: 'placeholder', alt: 'Image unavailable' };
   return prompt;
@@ -142,7 +225,8 @@ async function currentQuestion(repository, client, session) {
       return null;
     }
     const point = await repository.point(client, question.point_id);
-    if (point && encode(quizSource(point)) === encode(question.source)) return question;
+    if (point && encode(quizSource(point)) === encode(question.source)
+        && (question.context_source == null || encode(point.examples) === encode(question.context_source))) return question;
     // Never play a changed title against an old answer, nor expose deleted content.
     await client.query(`UPDATE lm_quiz_questions SET skipped=true,prompt='{}',expected_answer='',answer_value=NULL,
       answer_correct=NULL,answer_kind=NULL,answer_request_id=NULL,answer_fingerprint=NULL,answered_at=NULL WHERE tenant_id=$1 AND id=$2`,
@@ -178,6 +262,7 @@ async function sessionResponse(repository, client, session, { newlyAccepted = fa
   const result = { id: session.id, status: session.state,
     phase: question ? question.answered_at ? 'feedback' : 'question' : 'complete',
     mode: session.options.mode, modes: session.options.modes ?? CUES, count: session.options.count,
+    ...(session.options.difficulty !== undefined ? { difficulty: session.options.difficulty } : {}),
     ...await totals(repository, client, session.id), question: null, feedback: null };
   if (question) {
     result.question = { id: question.id, mode: question.mode, modes: question.modes, prompt: question.prompt,
@@ -211,7 +296,8 @@ async function sessionResponse(repository, client, session, { newlyAccepted = fa
 export async function quizPreview(repository, input = {}, { audioAvailable = true, audioLanguages = null } = {}) {
   const options = parse('quizPreview', input);
   return repository.transaction(false, async (client, tenant) => {
-    if (!tenant) return { eligible_count: 0, ready_count: 0, preparing_count: 0, audio_available: false };
+    if (!tenant) return { eligible_count: 0, ready_count: 0, preparing_count: 0, audio_available: false,
+      ...(options.difficulty !== undefined ? { context_unavailable_count: 0 } : {}) };
     return counts(repository, client, options, { audioAvailable, audioLanguages });
   }, { ensureTenant: false });
 }
@@ -229,9 +315,10 @@ export async function quizStart(repository, input, { audioAvailable = true, audi
     const scope = scopeFilter(repository, options);
     const { clauses, values, add } = scope;
     if (needsAudio(options)) clauses.push(audioCondition(scope, { audioAvailable, audioLanguages }));
-    const rows = (await client.query(`SELECT p.*,m.meaning AS quiz_meaning,m.source AS quiz_source FROM lm_points p
+    const rows = (await client.query(`SELECT p.*,m.meaning AS quiz_meaning,m.source AS quiz_source,
+      m.context AS quiz_context,m.context_source AS quiz_context_source FROM lm_points p
       JOIN lm_quiz_materials m ON m.tenant_id=p.tenant_id AND m.point_id=p.id WHERE ${clauses.join(' AND ')}
-      AND ${readySql} ORDER BY random() LIMIT ${add(options.count)}`, values)).rows;
+      AND ${readinessSql(options)} ORDER BY random() LIMIT ${add(options.count)}`, values)).rows;
     const matched = rows.length ? null : await counts(repository, client, options, { audioAvailable, audioLanguages });
     const state = rows.length ? 'active' : matched.preparing_count ? 'preparing' : 'empty';
     // A fresh round replaces the previous one even when a close request never
@@ -251,10 +338,11 @@ export async function quizStart(repository, input, { audioAvailable = true, audi
       const possible = modes.filter(mode => mode !== 'audio' || audioLanguages === null || audioLanguages.includes(point.language.split('-')[0]));
       const selected = options.mode === 'random' ? [possible[randomInt(possible.length)]] : modes;
       const mode = options.mode === 'combined' ? 'combined' : selected[0];
-      const prompt = promptFor(selected, { meaning: point.quiz_meaning });
-      await client.query(`INSERT INTO lm_quiz_questions(id,tenant_id,session_id,point_id,ordinal,source,mode,modes,prompt,expected_answer)
-        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9::jsonb,$10)`,
-      [randomUUID(), repository.tenantId, session.id, point.id, ordinal, json(point.quiz_source), mode, json(selected), json(prompt), point.title]);
+      const prompt = promptFor(selected, { meaning: point.quiz_meaning, context: point.quiz_context, title: point.title }, options.difficulty);
+      await client.query(`INSERT INTO lm_quiz_questions(id,tenant_id,session_id,point_id,ordinal,source,mode,modes,prompt,expected_answer,context_source)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb,$9::jsonb,$10,$11::jsonb)`,
+      [randomUUID(), repository.tenantId, session.id, point.id, ordinal, json(point.quiz_source), mode, json(selected), json(prompt), point.title,
+        options.difficulty === undefined ? null : json(point.quiz_context_source)]);
     }
     return sessionResponse(repository, client, session);
   });

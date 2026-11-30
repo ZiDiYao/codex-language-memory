@@ -42,6 +42,78 @@ const session = (patch = {}) => ({ id: "round", status: "active", phase: "questi
   question: { id: "question", mode: "image", modes: ["image"], prompt: { image: { status: "placeholder" }, meaning: "A server-prepared clue." } },
   feedback: null, ...patch });
 
+test("difficulty slider updates the accessible level, contextual preview and request without losing explicit scope", () => {
+  const { dialog, pick } = fixture();
+  let previews = 0;
+  dialog.difficulty = 2;
+  dialog.pickers.saved.value = "not-saved";
+  dialog.refreshPreview = () => { previews++; };
+  dialog.renderDifficulty();
+  assert.equal(pick("difficulty").value, "2");
+  assert.equal(pick("difficulty").getAttribute("aria-valuetext"), "Medium");
+  assert.equal(pick("difficulty-preview").textContent, "I like to eat an a__le.");
+  for (const [level, hint] of [[1, "ap_le"], [3, "a___e"], [4, "_____"]]) {
+    pick("difficulty").value = String(level);
+    dialog.changeDifficulty();
+    assert.equal(dialog.selection().difficulty, level);
+    assert.equal(dialog.selection().scope.favorite, false);
+    assert.equal(pick("difficulty-preview").textContent, `I like to eat an ${hint}.`);
+  }
+  assert.equal(previews, 3);
+  pick("difficulty").value = "5";
+  dialog.changeDifficulty();
+  assert.equal(pick("difficulty").value, "4");
+  assert.equal(previews, 3);
+  dialog.run.busy = true;
+  pick("difficulty").value = "1";
+  dialog.changeDifficulty();
+  assert.equal(dialog.difficulty, 4);
+  assert.equal(pick("difficulty").value, "4");
+});
+
+test("context preserves the server's complete sentence as literal text and keeps the saved meaning secondary", () => {
+  const { dialog, pick } = fixture();
+  dialog.run.session = session({ difficulty: 2, question: { id: "context", mode: "meaning", modes: ["meaning"],
+    prompt: { context: "I like to eat an a__le. Another a__le? <img>", spelling_hint: "a__le", meaning: "Saved meaning" } } });
+  dialog.renderRun();
+  assert.equal(pick("context").textContent, "I like to eat an a__le. Another a__le? <img>");
+  assert.equal(pick("context").innerHTML, undefined);
+  assert.equal(pick("question-instruction").textContent, "Complete the sentence");
+  assert.equal(pick("question-mode").textContent, "Context");
+  assert.equal(pick("meaning").textContent, "Saved meaning");
+  assert.equal(pick("meaning").classes.has("quiz-meaning-secondary"), true);
+  assert.equal(pick("feedback").children.length, 0);
+  dialog.run.session.question.prompt.spelling_hint = "$&___";
+  dialog.run.session.question.prompt.context = "A server ____ already contains an a__le hint.";
+  dialog.renderRun();
+  assert.equal(pick("context").textContent, "A server ____ already contains an a__le hint.");
+});
+
+test("a new context round cannot quietly offer meaning-only answers when its context is absent", async () => {
+  const { dialog, pick } = fixture();
+  delete dialog.updateControls;
+  dialog.dates.trigger = {};
+  let submissions = 0;
+  dialog.run.answer = dialog.run.unknown = async () => { submissions++; };
+  dialog.run.session = session({ difficulty: 2 });
+  pick("answer").value = "my answer";
+  dialog.renderRun();
+  assert.equal(pick("context").textContent, messages.en.quizContextUnavailable);
+  assert.equal(pick("meaning").hidden, true);
+  assert.equal(pick("answer").readOnly, true);
+  assert.equal(pick("check").disabled, true);
+  assert.equal(pick("unknown").disabled, true);
+  assert.equal(pick("back").disabled, false);
+  await dialog.answer();
+  await dialog.answer("unknown");
+  assert.equal(submissions, 0);
+  delete dialog.run.session.difficulty;
+  dialog.renderRun();
+  assert.equal(pick("context").hidden, true, "legacy stored rounds remain usable without the new context contract");
+  assert.equal(pick("meaning").hidden, false);
+  assert.equal(pick("answer").readOnly, false);
+});
+
 function revealFixture() {
   const result = fixture(), listeners = new Set(), effects = [];
   const preference = { matches: false, addEventListener(_, handler) { listeners.add(handler); }, removeEventListener(_, handler) { listeners.delete(handler); } };
@@ -516,6 +588,17 @@ test("readiness copy handles a single eligible item without a plural label", () 
   assert.equal(pick("preview").textContent, "Ready: 1 · Preparing: 1");
 });
 
+test("missing contextual examples are explained separately from material preparation", () => {
+  const { dialog, pick } = fixture();
+  dialog.preview = { eligible_count: 5, ready_count: 3, preparing_count: 0, context_unavailable_count: 2 };
+  dialog.renderPreview();
+  assert.equal(pick("preview").textContent, "Ready: 3 · 2 need a usable example");
+  dialog.preview = { eligible_count: 2, ready_count: 0, preparing_count: 0, context_unavailable_count: 2 };
+  dialog.renderPreview();
+  assert.equal(pick("preview").textContent, messages.en.quizContextEmpty);
+  assert.equal(pick("retry").hidden, true, "an unfixable example is not shown as endlessly preparing");
+});
+
 test("removing unavailable audio from Combined refreshes the usable word count", async () => {
   const { dialog } = fixture(), calls = [];
   dialog.mode = "combined";
@@ -590,6 +673,7 @@ test("account invalidation clears private review choices, feedback and in-flight
   dialog.pickers.review.value = "missed";
   dialog.pickers.type.value = "expression";
   dialog.pickers.saved.value = "not-saved";
+  dialog.difficulty = 4;
   dialog.pickers.language.value = "en";
   dialog.pickers.scene.value = "Private scene";
   dialog.run.session = session();
@@ -601,6 +685,8 @@ test("account invalidation clears private review choices, feedback and in-flight
   assert.deepEqual(Object.fromEntries(["review", "type", "saved", "language", "scene"].map((name) => [name, dialog.pickers[name].value])),
     { review: "", type: "", saved: "", language: "", scene: "" });
   assert.equal(pick("answer").value, "");
+  assert.equal(dialog.difficulty, 2);
+  assert.equal(pick("difficulty").value, "2");
 });
 
 test("mode and cue controls retain their DOM nodes, focus and single event handlers through refreshes", () => {

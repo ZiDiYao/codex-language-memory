@@ -8,7 +8,8 @@ no query parameters or request body. Responses are never cached:
 - `{status:"ready",href:"mailto:<encoded-mailbox>?subject=Sayrove%20feedback"}`
   when an application owner has configured a valid recipient.
 
-The Node extension head is `0011_feedback_contact`. Its independent global
+The contact migration is `0011_feedback_contact` (current extension head is
+`0012_quiz_context`). Its independent global
 `lm_feedback_contacts` table has the single key `feedback`, a nullable `email`
 and a configuration timestamp. The migration seeds only a NULL recipient.
 It does not create learner records, tenants or preferences. Existing `0010`

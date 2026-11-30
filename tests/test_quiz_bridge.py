@@ -95,6 +95,16 @@ class QuizModelTests(unittest.TestCase):
             with self.subTest(scope=scope_patch), self.assertRaises(ValidationError):
                 QuizPreview.model_validate({**SETUP, "scope": {**SETUP["scope"], **scope_patch}})
 
+    def test_context_difficulty_is_bounded_and_does_not_change_legacy_setup(self):
+        self.assertNotIn("difficulty", QuizPreview.model_validate(SETUP).model_dump(exclude_none=True))
+        for difficulty in (1, 2, 3, 4):
+            body = {**SETUP, "difficulty": difficulty}
+            self.assertEqual(QuizPreview.model_validate(body).model_dump(mode="json", exclude_none=True), body)
+            self.assertEqual(QuizStart.model_validate({**body, "request_id": REQUEST}).difficulty, difficulty)
+        for difficulty in (None, True, False, 0, 5, 1.5, "2", [2]):
+            with self.subTest(difficulty=difficulty), self.assertRaises(ValidationError):
+                QuizPreview.model_validate({**SETUP, "difficulty": difficulty})
+
     def test_ids_and_answer_limits_cannot_accept_paths_or_non_text_values(self):
         for invalid in ("../settings", SESSION + "?tenant=another", "not-a-uuid",
                         "11111111-1111-0111-1111-111111111111", 9, None):
@@ -172,6 +182,18 @@ class QuizRoutingTests(unittest.TestCase):
                                        "arguments": arguments, "expected_epoch": 7})
             self.assertEqual(result["status"], 200)
             self.assertEqual(account.calls[-1], (REST[operation][0], REST[operation][1], arguments, 7))
+        migration.ensure.assert_not_called()
+
+    def test_context_difficulty_reaches_cloud_without_an_extra_review_or_record_write(self):
+        account, store, migration = self.fixture()
+        transport = AppTransport(store)
+        for operation in ("preview", "start"):
+            arguments = {**REQUESTS[operation], "difficulty": 3}
+            response = transport.request("api", {"action": "quiz/" + operation,
+                                         "arguments": arguments, "expected_epoch": 7})
+            self.assertEqual(response["status"], 200)
+            self.assertEqual(account.calls[-1], (*REST[operation], arguments, 7))
+        self.assertEqual(len(account.calls), 2)
         migration.ensure.assert_not_called()
 
     def test_local_and_disconnected_calls_have_no_fallback(self):

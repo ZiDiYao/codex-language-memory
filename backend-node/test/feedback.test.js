@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { feedbackContact, readFeedbackContact } from '../src/feedback.js';
-import { createPool, checkSchema } from '../src/database.js';
+import { createPool, checkSchema, NODE_SCHEMA_REVISION } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 
@@ -70,7 +70,7 @@ dbtest('0010 upgrade adds only nullable application contact config and is safe u
   const before = (await f.pool.query('SELECT * FROM lm_tenants')).rows;
   const migrated = await Promise.all([migrate(f.pool), migrate(f.pool)]);
   assert.deepEqual(migrated.map(item => item.status).sort(), ['current', 'migrated']);
-  assert.ok(migrated.every(item => item.node_revision === '0011_feedback_contact')); assert.equal(await checkSchema(f.pool), true);
+  assert.ok(migrated.every(item => item.node_revision === NODE_SCHEMA_REVISION)); assert.equal(await checkSchema(f.pool), true);
   assert.deepEqual((await f.pool.query('SELECT * FROM lm_tenants')).rows, before);
   assert.deepEqual((await f.pool.query('SELECT key,email FROM lm_feedback_contacts')).rows, [{ key: 'feedback', email: null }]);
   assert.deepEqual(await f.repo.feedback_contact(), { status: 'unavailable' });

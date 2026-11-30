@@ -51,6 +51,14 @@ class QuizSetup(StrictModel):
     mode: QuizMode = "random"
     modes: Annotated[list[QuizModality], Field(min_length=1, max_length=3)] | None = None
     count: Annotated[int, Field(ge=1, le=50)] = 10
+    difficulty: Annotated[int, Field(ge=1, le=4)] | None = None
+
+    @field_validator("difficulty", mode="before")
+    @classmethod
+    def explicit_difficulty_cannot_be_null(cls, value):
+        if value is None:
+            raise ValueError("Quiz difficulty must be omitted or selected")
+        return value
 
     @model_validator(mode="after")
     def unique_modes(self):
