@@ -32,6 +32,9 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 95 defaults Quiz to All entries. Saved and Not saved remain explicit
+filters; switching accounts also resets Quiz to All entries.
+
 Beta 94 prepares Profile statistics and activity in the background so opening
 Profile can show a ready snapshot immediately. Account, timezone, date and
 content changes invalidate the relevant cache. Native sidebar resources now

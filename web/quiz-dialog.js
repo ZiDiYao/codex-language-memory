@@ -22,7 +22,7 @@ export class QuizDialog {
     this.pickers = {};
     for (const name of ["review", "type", "language", "saved", "scene", "count"]) {
       this.pickers[name] = new Picker(this.pick(name), {
-        label: name, value: name === "saved" ? "saved" : name === "count" ? "10" : "", onChange: () => {
+        label: name, value: name === "count" ? "10" : "", onChange: () => {
           if (name === "language" || name === "type") void this.loadScenes();
           else void this.refreshPreview();
         },
@@ -118,7 +118,7 @@ export class QuizDialog {
       value, label: this.languageName(value),
     }))]);
     this.pickers.saved.setLabel(this.t("savedFilterLabel"));
-    this.pickers.saved.setOptions([["saved", "savedFilter"], ["", "allEntries"], ["not-saved", "notSavedFilter"]]
+    this.pickers.saved.setOptions([["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]
       .map(([value, key]) => ({ value, label: this.t(key) })));
     this.pickers.review.setLabel(this.t("quizReviewScope"));
     this.pickers.review.setOptions([["", "quizAllEligible"], ["missed", "quizPreviouslyMissed"]]
@@ -561,7 +561,7 @@ export class QuizDialog {
     void this.run.abandon();
     this.dates.close();
     this.dates.reset();
-    this.pickers.saved.setValue("saved");
+    this.pickers.saved.setValue("");
     this.pickers.review.setValue("");
     this.pickers.type.setValue("");
     this.pickers.language.setValue("");

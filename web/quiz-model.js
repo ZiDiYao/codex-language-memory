@@ -5,7 +5,7 @@ export const QUIZ_MODES = ["random", "image", "audio", "meaning", "combined"];
 export const QUIZ_CUES = ["image", "audio", "meaning"];
 export const QUIZ_KINDS = ["word", "expression"];
 
-export function quizSelection({ language = "", scene = "", saved = "saved", mode = "random", modes = QUIZ_CUES,
+export function quizSelection({ language = "", scene = "", saved = "", mode = "random", modes = QUIZ_CUES,
   count = 10, from = "", through = "", review = "", kinds = QUIZ_KINDS } = {}) {
   if (!QUIZ_MODES.includes(mode) || ![10, 20, 50].includes(Number(count))) throw new Error("quizInvalidSelection");
   if (!["", "missed"].includes(review) || !Array.isArray(kinds) || !kinds.length || new Set(kinds).size !== kinds.length

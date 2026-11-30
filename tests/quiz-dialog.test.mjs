@@ -599,7 +599,7 @@ test("account invalidation clears private review choices, feedback and in-flight
   assert.equal(dialog.root.open, false);
   assert.equal(dialog.run.session, null);
   assert.deepEqual(Object.fromEntries(["review", "type", "saved", "language", "scene"].map((name) => [name, dialog.pickers[name].value])),
-    { review: "", type: "", saved: "saved", language: "", scene: "" });
+    { review: "", type: "", saved: "", language: "", scene: "" });
   assert.equal(pick("answer").value, "");
 });
 

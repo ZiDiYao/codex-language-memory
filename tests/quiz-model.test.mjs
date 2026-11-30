@@ -16,8 +16,9 @@ function fixture(api) {
   return { run, calls, renders, source: (value) => { source = value; }, connected: (value) => { connected = value; } };
 }
 
-test("quiz selection scopes Saved, All and Not saved without importing search, pagination or mastery", () => {
-  assert.deepEqual(quizSelection(), { scope: { favorite: true, date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 10 });
+test("quiz selection defaults to All and scopes explicit Saved and Not saved without importing search, pagination or mastery", () => {
+  assert.deepEqual(quizSelection(), { scope: { date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 10 });
+  assert.equal(quizSelection({ saved: "saved" }).scope.favorite, true);
   assert.deepEqual(quizSelection({ saved: "", language: "en", scene: "At home", count: 20, keyword: "ignore", offset: 50, status: "mastered" }), {
     scope: { language: "en", scene: "At home", date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 20,
   });
