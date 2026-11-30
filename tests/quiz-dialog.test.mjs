@@ -51,13 +51,13 @@ test("difficulty slider updates the accessible level, contextual preview and req
   dialog.renderDifficulty();
   assert.equal(pick("difficulty").value, "2");
   assert.equal(pick("difficulty").getAttribute("aria-valuetext"), "Medium");
-  assert.equal(pick("difficulty-preview").textContent, "I like to eat an a__le.");
-  for (const [level, hint] of [[1, "ap_le"], [3, "a___e"], [4, "_____"]]) {
+  assert.equal(pick("difficulty-preview").textContent, "I love Sa___ve.");
+  for (const [level, hint] of [[1, "Sa__ove"], [3, "S_____e"], [4, "_______"]]) {
     pick("difficulty").value = String(level);
     dialog.changeDifficulty();
     assert.equal(dialog.selection().difficulty, level);
     assert.equal(dialog.selection().scope.favorite, false);
-    assert.equal(pick("difficulty-preview").textContent, `I like to eat an ${hint}.`);
+    assert.equal(pick("difficulty-preview").textContent, `I love ${hint}.`);
   }
   assert.equal(previews, 3);
   pick("difficulty").value = "5";
@@ -69,6 +69,44 @@ test("difficulty slider updates the accessible level, contextual preview and req
   dialog.changeDifficulty();
   assert.equal(dialog.difficulty, 4);
   assert.equal(pick("difficulty").value, "4");
+});
+
+test("four labeled circle stops select a single level, retain their nodes and disable during a request", () => {
+  const { dialog, pick } = fixture();
+  let previews = 0;
+  dialog.difficulty = 2;
+  dialog.refreshPreview = () => { previews++; };
+  dialog.renderDifficulty();
+  const stops = [...pick("difficulty-stops").children];
+  assert.equal(pick("difficulty-stops").getAttribute("aria-label"), "Difficulty");
+  assert.deepEqual(stops.map((button) => button.getAttribute("aria-label")), ["Easy", "Medium", "Hard", "No letters"]);
+  assert.deepEqual(stops.map((button) => button.getAttribute("aria-pressed")), ["false", "true", "false", "false"]);
+  assert.equal(stops.every((button) => button.type === "button"), true, "stops must never submit the Quiz form");
+  stops[3].fire("click");
+  assert.equal(dialog.selection().difficulty, 4);
+  assert.equal(pick("difficulty").value, "4");
+  assert.equal(pick("difficulty-preview").textContent, "I love _______.");
+  assert.deepEqual(stops.map((button) => button.getAttribute("aria-pressed")), ["false", "false", "false", "true"]);
+  stops[0].fire("click");
+  assert.equal(dialog.selection().difficulty, 1);
+  assert.deepEqual(stops.map((button) => button.getAttribute("aria-pressed")), ["true", "false", "false", "false"], "earlier stops must not retain a filled state");
+  dialog.renderDifficulty();
+  assert.deepEqual(pick("difficulty-stops").children, stops);
+  assert.equal(pick("difficulty-stops").replacements, 1);
+  assert.equal(stops.every((button) => button.events.size === 1), true);
+  assert.equal(previews, 2);
+  dialog.run.busy = true;
+  delete dialog.updateControls;
+  dialog.dates.trigger = {};
+  dialog.updateControls();
+  assert.equal(pick("difficulty").disabled, true);
+  assert.equal(stops.every((button) => button.disabled), true);
+  stops[2].fire("click");
+  assert.equal(dialog.difficulty, 1, "a late activation while busy must not change the active selection");
+  assert.equal(previews, 2);
+  dialog.run.busy = false;
+  dialog.updateControls();
+  assert.equal(stops.some((button) => button.disabled), false);
 });
 
 test("context preserves the server's complete sentence as literal text and keeps the saved meaning secondary", () => {

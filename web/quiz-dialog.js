@@ -8,7 +8,7 @@ import { QuizProgress } from "./quiz-progress.js";
 
 const modeKeys = { random: "quizRandom", image: "quizImage", audio: "quizAudio", meaning: "quizMeaning", combined: "quizCombined" };
 const difficultyKeys = ["quizDifficultyEasy", "quizDifficultyBalanced", "quizDifficultyChallenging", "quizDifficultyHardest"];
-const difficultyExamples = ["ap_le", "a__le", "a___e", "_____"];
+const difficultyExamples = ["Sa__ove", "Sa___ve", "S_____e", "_______"];
 
 /** One shared modal configures and presents a server-owned vocabulary round. */
 export class QuizDialog {
@@ -147,7 +147,29 @@ export class QuizDialog {
     this.pick("difficulty").value = String(difficulty);
     this.pick("difficulty").setAttribute("aria-valuetext", label);
     this.pick("difficulty-value").textContent = label;
-    this.pick("difficulty-preview").textContent = `I like to eat an ${difficultyExamples[difficulty - 1]}.`;
+    this.pick("difficulty-preview").textContent = `I love ${difficultyExamples[difficulty - 1]}.`;
+    const stops = this.pick("difficulty-stops");
+    stops.setAttribute("aria-label", this.t("quizDifficulty"));
+    if (!this.difficultyStops) {
+      this.difficultyStops = QUIZ_DIFFICULTIES.map((level) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "quiz-difficulty-stop";
+        button.addEventListener("click", () => {
+          this.pick("difficulty").value = String(level);
+          this.changeDifficulty();
+        });
+        return button;
+      });
+      stops.replaceChildren(...this.difficultyStops);
+    }
+    this.difficultyStops.forEach((button, index) => {
+      const label = this.t(difficultyKeys[index]);
+      button.setAttribute("aria-label", label);
+      button.setAttribute("aria-pressed", String(index + 1 === difficulty));
+      button.title = label;
+      button.disabled = !!this.run.busy;
+    });
   }
 
   changeDifficulty() {
@@ -317,6 +339,7 @@ export class QuizDialog {
     for (const [name, picker] of Object.entries(this.pickers)) picker.button.disabled = busy || (name === "scene" && this.sceneLoading);
     this.dates.trigger.disabled = busy;
     this.pick("difficulty").disabled = busy;
+    this.difficultyStops?.forEach((button) => { button.disabled = busy; });
     this.pick("modes").querySelectorAll("button").forEach((button) => {
       button.disabled = busy || (button.dataset.quizMode === "audio" && audioAvailable === false);
     });

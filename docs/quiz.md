@@ -11,8 +11,10 @@ narrow windows retain internal scrolling. Dates remain the last scope control.
 
 The difficulty slider has four steps: a few missing letters, more missing
 letters, only the first and last letters of the whole answer, and no letter hints. The initial selection
-is level 2. For `apple`, the hint progresses through `ap_le`, `a__le`, `a___e`
-and `_____`. Each new question places the hint inside an actual saved example
+is level 2. Four hollow circles mark the available stops; the selected stop is
+filled, and each stop can be clicked directly. The setup preview uses
+`I love Sayrove.` with `Sa__ove`, `Sa___ve`, `S_____e` and `_______`.
+Each new question places the hint inside an actual saved example
 sentence. The backend masks every occurrence and returns no answer or example
 translation before submission. The Meaning wire mode is labeled Context in the
 interface, with the saved meaning serving as an additional clue.
