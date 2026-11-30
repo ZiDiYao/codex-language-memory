@@ -29,7 +29,7 @@ function fixture() {
   Object.assign(dialog, {
     root: { open: true, dataset: {}, setAttribute() {} }, pick, generation: 0, previewVersion: 0, sceneVersion: 0,
     view: "round", mode: "random", cues: new Set(["image", "audio", "meaning"]),
-    pickers: { language: picker(), saved: picker(), scene: picker(), count: { ...picker(), value: "10" } },
+    pickers: { review: picker(), type: picker(), language: picker(), saved: picker(), scene: picker(), count: { ...picker(), value: "10" } },
     dates: { from: "", through: "" }, sceneCatalog: [],
     getSource: () => source, t: (key, params = {}) => (messages.en[key] || key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? ""),
     run: { session: null, busy: false, error: null },
@@ -41,6 +41,33 @@ function fixture() {
 const session = (patch = {}) => ({ id: "round", status: "active", phase: "question", total: 2, answered: 0, correct: 0,
   question: { id: "question", mode: "image", modes: ["image"], prompt: { image: { status: "placeholder" }, meaning: "A server-prepared clue." } },
   feedback: null, ...patch });
+
+test("accessible progress follows confirmed backend totals immediately while decorative progress is isolated and reset when hidden", () => {
+  const { dialog, pick } = fixture(), visual = [];
+  dialog.progress = { update(snapshot, source) {
+    assert.equal(pick("progress").value, snapshot.answered);
+    assert.equal(pick("progress").max, Math.max(1, snapshot.total));
+    visual.push({ answered: snapshot.answered, total: snapshot.total, source });
+  }, reset() { visual.push("reset"); } };
+  dialog.run.session = session();
+  dialog.renderRun();
+  dialog.run.busy = true;
+  pick("answer").value = "pending spelling";
+  dialog.renderRun();
+  assert.equal(pick("progress").value, 0, "pending submission and practice input never advance the semantic count");
+  dialog.run.session = session({ phase: "feedback", answered: 1,
+    feedback: { correct: false, answer_kind: "unknown", outcome: "unknown", answer: null, expected_answer: "answer" } });
+  dialog.renderRun();
+  assert.equal(pick("progress").value, 1, "unknown/wrong responses advance by actual accepted answers too");
+  assert.deepEqual(visual.at(-1), { answered: 1, total: 2, source: 1 });
+  dialog.run.session = session({ status: "complete", phase: "complete", question: null, answered: 2 });
+  dialog.renderRun();
+  assert.equal(pick("progress").value, 2);
+  assert.equal(visual.at(-1), "reset", "hidden results cannot retain a running old glow");
+  dialog.view = "setup";
+  dialog.renderRun();
+  assert.equal(visual.at(-1), "reset");
+});
 
 test("image placeholders show their meaning clue and no correct answer appears before a server-confirmed attempt", () => {
   const { dialog, pick } = fixture();
@@ -61,6 +88,11 @@ test("image placeholders show their meaning clue and no correct answer appears b
   assert.equal(pick("feedback").children[1].textContent, "Answer: <literal server answer>");
   assert.equal(pick("check").hidden, true);
   assert.equal(pick("next").hidden, false);
+  delete dialog.updateControls;
+  dialog.dates.trigger = {};
+  dialog.updateControls();
+  assert.equal(pick("unknown").hidden, false);
+  assert.equal(pick("unknown").disabled, true);
 });
 
 test("audio-only questions hide image and meaning while results use server scores", () => {
@@ -87,7 +119,11 @@ test("unknown feedback and results remain separate from wrong typed answers", ()
   assert.equal(pick("feedback").children[0].className, "quiz-unknown");
   assert.equal(pick("feedback").children[0].textContent, messages.en.quizUnknown);
   assert.equal(pick("feedback").children[1].textContent, "Answer: Server answer");
-  assert.equal(pick("unknown").hidden, true);
+  assert.equal(pick("unknown").hidden, false);
+  delete dialog.updateControls;
+  dialog.dates.trigger = {};
+  dialog.updateControls();
+  assert.equal(pick("unknown").disabled, true);
   dialog.run.session = session({ status: "complete", phase: "complete", question: null, total: 3,
     answered: 3, correct: 1, incorrect: 1, unknown: 1 });
   dialog.renderRun();
@@ -112,6 +148,163 @@ test("an unresolved answer keeps the opposite action disabled while allowing an 
   dialog.updateControls();
   assert.equal(pick("check").disabled, false);
   assert.equal(pick("unknown").disabled, true);
+});
+
+test("revealed answers remain editable for practice without another submission or reward", async () => {
+  for (const outcome of ["correct", "incorrect", "unknown"]) {
+    const { dialog, pick } = fixture();
+    delete dialog.updateControls;
+    dialog.dates.trigger = {};
+    dialog.run.session = session();
+    dialog.renderRun();
+    const feedback = { correct: outcome === "correct", outcome, answer_kind: outcome === "unknown" ? "unknown" : "typed",
+      answer: outcome === "unknown" ? null : "original attempt", expected_answer: "server answer" };
+    dialog.run.session = session({ phase: "feedback", answered: 1, correct: outcome === "correct" ? 1 : 0, feedback });
+    dialog.renderRun();
+    assert.equal(pick("answer").readOnly, false);
+    assert.equal(pick("answer").value, outcome === "unknown" ? "" : "original attempt");
+    assert.equal(pick("unknown").disabled, true);
+    assert.equal(pick("check").disabled, true);
+
+    pick("answer").value = feedback.expected_answer;
+    dialog.renderRun();
+    assert.equal(pick("answer").value, "server answer", "rerenders must not restore the original response");
+    let submissions = 0, sounds = 0;
+    dialog.run.answer = dialog.run.unknown = () => { submissions++; };
+    dialog.successSound = { arm() { sounds++; } };
+    await dialog.answer();
+    await dialog.answer("unknown");
+    assert.equal(submissions, 0, "practice cannot change a committed quiz result or review membership");
+    assert.equal(sounds, 0);
+    assert.equal(dialog.run.session.feedback, feedback);
+    assert.equal(dialog.run.session.correct, outcome === "correct" ? 1 : 0);
+
+    pick("answer").value = "";
+    dialog.run.busy = true;
+    dialog.renderRun();
+    assert.equal(pick("answer").readOnly, true);
+    dialog.run.busy = false;
+    dialog.run.error = "quizRequestFailed";
+    dialog.renderRun();
+    dialog.audioError();
+    dialog.renderRun();
+    assert.equal(pick("answer").value, "", "cleared practice survives a failed Next or audio error");
+    assert.equal(pick("answer").readOnly, false);
+    assert.equal(pick("next").hidden, false);
+  }
+});
+
+test("practice text and its feedback marker clear for a new question, results and setup", () => {
+  const { dialog, pick } = fixture();
+  dialog.run.session = session({ phase: "feedback", answered: 1,
+    feedback: { correct: false, answer: "old attempt", expected_answer: "old answer" } });
+  dialog.renderRun();
+  pick("answer").value = "practice";
+  dialog.run.session = session({ question: { id: "next-question", mode: "meaning", modes: ["meaning"], prompt: { meaning: "Next clue" } } });
+  dialog.renderRun();
+  assert.equal(pick("answer").value, "");
+  assert.equal(dialog.feedbackKey, null);
+  dialog.run.session.phase = "feedback";
+  dialog.run.session.feedback = { correct: false, answer_kind: "unknown", answer: null, expected_answer: "next answer" };
+  dialog.renderRun();
+  assert.equal(dialog.feedbackKey, "round:next-question");
+  pick("answer").value = "practice next answer";
+  dialog.run.session = session({ status: "complete", phase: "complete", question: null, answered: 2 });
+  dialog.renderRun();
+  assert.equal(pick("answer").value, "");
+  assert.equal(dialog.feedbackKey, null);
+  pick("answer").value = "hidden practice";
+  dialog.view = "setup";
+  dialog.renderRun();
+  assert.equal(pick("answer").value, "");
+});
+
+test("wrong and unknown feedback reveal at most two actual saved examples as plain text only after submission", () => {
+  for (const outcome of ["incorrect", "unknown"]) {
+    const { dialog, pick } = fixture();
+    const feedback = { correct: false, outcome, answer_kind: outcome === "unknown" ? "unknown" : "typed",
+      answer: outcome === "unknown" ? null : "attempt", expected_answer: "put off", meaning: "<saved meaning>",
+      examples: [{ text: "<example one>", translation: "<translation>" }, { text: "Example two." }, { text: "Must be omitted." }] };
+    dialog.run.session = session({ feedback });
+    dialog.renderRun();
+    assert.equal(pick("feedback").children.length, 0, "feedback data cannot become a pre-answer clue");
+    dialog.run.session.phase = "feedback";
+    dialog.renderRun();
+    const lines = pick("feedback").children;
+    assert.deepEqual(lines.map((node) => node.textContent), [messages.en[outcome === "unknown" ? "quizUnknown" : "quizIncorrect"],
+      "Answer: put off", "<saved meaning>", "<example one>", "Example two."]);
+    assert.equal(lines[3].children[0].textContent, "<translation>");
+    assert.equal(lines[3].innerHTML, undefined, "saved content must be literal text");
+    assert.equal(pick("unknown").hidden, false);
+  }
+  const { dialog, pick } = fixture();
+  dialog.run.session = session({ phase: "feedback", feedback: { correct: true, answer: "x", expected_answer: "x",
+    meaning: "No extra reveal", examples: [{ text: "No extra reveal" }] } });
+  dialog.renderRun();
+  assert.equal(pick("feedback").children.length, 2);
+});
+
+test("review and type scope stay independent of Saved and scene choices follow the selected kinds", async () => {
+  const { dialog } = fixture(), calls = [];
+  dialog.pickers.review.value = "missed";
+  dialog.pickers.saved.value = "saved";
+  dialog.pickers.type.value = "expression";
+  assert.deepEqual(dialog.selection().scope, { favorite: true, date_field: "created_at", kinds: ["expression"], review: "missed" });
+  dialog.renderPreview = () => {};
+  dialog.refreshPreview = async () => {};
+  dialog.api = async (action, args) => {
+    calls.push({ action, args });
+    return { scenes: [{ name: "At home", count: args.kind === "word" ? 3 : 2 }] };
+  };
+  await dialog.loadScenes();
+  assert.deepEqual(calls.map(({ args }) => args.kind), ["expression"]);
+  assert.deepEqual(dialog.sceneCatalog, [{ name: "At home", count: 2 }]);
+  calls.length = 0;
+  dialog.pickers.type.value = "";
+  await dialog.loadScenes();
+  assert.deepEqual(calls.map(({ args }) => args.kind), ["word", "expression"]);
+  assert.deepEqual(dialog.sceneCatalog, [{ name: "At home", count: 5 }]);
+});
+
+test("a correct chime is armed in the submit gesture and only new accepted feedback may play it", async () => {
+  for (const accepted of [true, false]) {
+    const { dialog, pick } = fixture(), events = [];
+    let resolve;
+    dialog.stopAudio = () => {};
+    dialog.successSound = { arm() { events.push("arm"); return "token"; }, playOnce(key, token) { events.push([key, token]); return Promise.resolve(true); } };
+    dialog.run.session = session();
+    dialog.run.answer = () => { events.push("request"); return new Promise((done) => { resolve = done; }); };
+    pick("answer").value = "server answer";
+    const request = dialog.answer();
+    assert.deepEqual(events, ["arm", "request"]);
+    dialog.run.session = session({ phase: "feedback", answered: 1, correct: 1,
+      feedback: { correct: true, answer: "server answer", expected_answer: "server answer" } });
+    dialog.run.newlyAcceptedAnswer = accepted ? { key: "1:round:question", source: 1 } : null;
+    resolve(true);
+    await request;
+    assert.equal(document.activeElement, pick("answer"), "revealed answers should be ready for spelling practice");
+    assert.deepEqual(events, accepted ? ["arm", "request", ["1:round:question", "token"]] : ["arm", "request"]);
+    dialog.renderRun();
+    assert.equal(events.length, accepted ? 3 : 2, "rendering and relabeling never play feedback audio");
+  }
+});
+
+test("late accepted feedback cannot play a success sound after a close or account change", async () => {
+  for (const change of ["close", "account"]) {
+    const { dialog, pick, source } = fixture();
+    let resolve, played = 0;
+    dialog.stopAudio = () => {};
+    dialog.successSound = { arm: () => "token", playOnce() { played++; return Promise.resolve(true); } };
+    dialog.run.session = session();
+    dialog.run.answer = () => new Promise((done) => { resolve = done; });
+    pick("answer").value = "answer";
+    const request = dialog.answer();
+    if (change === "close") dialog.root.open = false; else source(2);
+    dialog.run.newlyAcceptedAnswer = { key: "old:round:question", source: 1 };
+    resolve(true);
+    await request;
+    assert.equal(played, 0);
+  }
 });
 
 test("prepared images replace the placeholder only after loading and restore the clue on failure", () => {
@@ -186,6 +379,16 @@ test("an account change suppresses even a successful in-flight preview", async (
   assert.equal(dialog.preview, null);
 });
 
+test("readiness copy handles a single eligible item without a plural label", () => {
+  const { dialog, pick } = fixture();
+  dialog.preview = { eligible_count: 1, ready_count: 1, preparing_count: 0 };
+  dialog.renderPreview();
+  assert.equal(pick("preview").textContent, "Ready: 1");
+  dialog.preview = { eligible_count: 2, ready_count: 1, preparing_count: 1 };
+  dialog.renderPreview();
+  assert.equal(pick("preview").textContent, "Ready: 1 · Preparing: 1");
+});
+
 test("removing unavailable audio from Combined refreshes the usable word count", async () => {
   const { dialog } = fixture(), calls = [];
   dialog.mode = "combined";
@@ -247,6 +450,30 @@ test("backing out discards the unfinished round and returns to a fresh setup wit
   assert.equal(pick("answer").value, "");
   assert.equal(abandoned, 1);
   assert.equal(previews, 1);
+});
+
+test("account invalidation clears private review choices, feedback and in-flight confirmation audio", () => {
+  const { dialog, pick } = fixture();
+  let reset = 0, abandoned = 0;
+  dialog.successSound = { reset() { reset++; } };
+  dialog.stopAudio = () => {};
+  dialog.run.abandon = () => { abandoned++; dialog.run.session = null; return Promise.resolve(true); };
+  dialog.dates.close = dialog.dates.reset = () => {};
+  dialog.root.close = () => { dialog.root.open = false; };
+  dialog.pickers.review.value = "missed";
+  dialog.pickers.type.value = "expression";
+  dialog.pickers.saved.value = "not-saved";
+  dialog.pickers.language.value = "en";
+  dialog.pickers.scene.value = "Private scene";
+  dialog.run.session = session();
+  dialog.invalidate();
+  assert.equal(reset, 1);
+  assert.equal(abandoned, 1);
+  assert.equal(dialog.root.open, false);
+  assert.equal(dialog.run.session, null);
+  assert.deepEqual(Object.fromEntries(["review", "type", "saved", "language", "scene"].map((name) => [name, dialog.pickers[name].value])),
+    { review: "", type: "", saved: "saved", language: "", scene: "" });
+  assert.equal(pick("answer").value, "");
 });
 
 test("mode and cue controls retain their DOM nodes, focus and single event handlers through refreshes", () => {

@@ -6,6 +6,7 @@ import { parse } from './schemas.js';
 export const QUIZ_MATERIAL_VERSION = 1;
 export const QUIZ_OUTCOME_RANKS = Object.freeze({ unknown: 0, incorrect: 1, correct: 2 });
 const CUES = ['image', 'audio', 'meaning'];
+const QUIZ_KINDS = ['word', 'expression'];
 const json = value => JSON.stringify(value);
 export const quizSource = point => Object.fromEntries(['kind', 'language', 'title', 'meaning', 'explanation', 'note']
   .map(key => [key, point[key] ?? null]));
@@ -13,7 +14,7 @@ const sourceSql = `jsonb_build_object('kind',p.kind,'language',p.language,'title
   'meaning',p.meaning,'explanation',p.explanation,'note',p.note)`;
 
 export function prepareClue(point) {
-  if (point.kind !== 'word') return null;
+  if (!QUIZ_KINDS.includes(point.kind)) return null;
   const target = String(point.title ?? '').normalize('NFKC').trim();
   if (!target) return null;
   const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
@@ -36,7 +37,7 @@ export function prepareClue(point) {
 }
 
 export async function prepareQuizMaterial(client, tenantId, point) {
-  if (point.kind !== 'word') return;
+  if (!QUIZ_KINDS.includes(point.kind)) return;
   const clue = prepareClue(point);
   await client.query(`INSERT INTO lm_quiz_materials(tenant_id,point_id,version,source,state,meaning)
     VALUES($1,$2,$3,$4::jsonb,$5,$6) ON CONFLICT(tenant_id,point_id) DO UPDATE
@@ -45,7 +46,7 @@ export async function prepareQuizMaterial(client, tenantId, point) {
   [tenantId, point.id, QUIZ_MATERIAL_VERSION, json(quizSource(point)), clue ? 'ready' : 'pending', clue ?? '']);
 }
 
-/** Bounded background backfill also repairs imported words that bypassed persistPoint. */
+/** Bounded background backfill also repairs imports that bypassed persistPoint. */
 export async function prepareQuizBatch(pool, { limit = 25 } = {}) {
   const client = await pool.connect();
   try {
@@ -53,11 +54,11 @@ export async function prepareQuizBatch(pool, { limit = 25 } = {}) {
     // Lock ordering matches every point edit/capture: tenant, then child rows.
     const tenant = (await client.query(`SELECT t.id FROM lm_tenants t WHERE EXISTS (
       SELECT 1 FROM lm_points p LEFT JOIN lm_quiz_materials m ON m.tenant_id=p.tenant_id AND m.point_id=p.id
-      WHERE p.tenant_id=t.id AND p.kind='word' AND (m.point_id IS NULL OR m.version<>$1 OR m.source<>${sourceSql}))
+      WHERE p.tenant_id=t.id AND p.kind IN ('word','expression') AND (m.point_id IS NULL OR m.version<>$1 OR m.source<>${sourceSql}))
       ORDER BY t.id FOR UPDATE OF t SKIP LOCKED LIMIT 1`, [QUIZ_MATERIAL_VERSION])).rows[0];
     if (!tenant) { await client.query('COMMIT'); return 0; }
     const points = (await client.query(`SELECT p.* FROM lm_points p LEFT JOIN lm_quiz_materials m
-      ON m.tenant_id=p.tenant_id AND m.point_id=p.id WHERE p.tenant_id=$1 AND p.kind='word'
+      ON m.tenant_id=p.tenant_id AND m.point_id=p.id WHERE p.tenant_id=$1 AND p.kind IN ('word','expression')
       AND (m.point_id IS NULL OR m.version<>$2 OR m.source<>${sourceSql}) ORDER BY p.id LIMIT $3`,
     [tenant.id, QUIZ_MATERIAL_VERSION, limit])).rows;
     for (const point of points) await prepareQuizMaterial(client, tenant.id, point);
@@ -80,8 +81,11 @@ export function startQuizWorker({ pool, logger = console, pollMs = 2000 }) {
 }
 
 function scopeFilter(repository, options) {
-  const filter = repository.filters({ ...options.scope, kind: 'word', include_variants: true });
+  const filter = repository.filters({ ...options.scope, include_variants: true });
   const { clauses, add } = filter;
+  clauses.push(`p.kind=ANY(${add(options.scope.kinds ?? QUIZ_KINDS)}::text[])`);
+  if (options.scope.review === 'missed') clauses.push(`EXISTS(SELECT 1 FROM lm_quiz_review_items ri
+    WHERE ri.tenant_id=p.tenant_id AND ri.point_id=p.id)`);
   if (options.scope.start_at) clauses.push(`p.created_at>=${add(options.scope.start_at)}::timestamptz`);
   if (options.scope.end_at) clauses.push(`p.created_at<${add(options.scope.end_at)}::timestamptz`);
   return filter;
@@ -169,7 +173,7 @@ async function wordStats(repository, client, pointId) {
     LEFT JOIN LATERAL (SELECT outcome,knowledge_rank FROM lm_quiz_attempts WHERE tenant_id=$1 AND point_id=$2
       ORDER BY attempted_at DESC,id DESC LIMIT 1) latest ON true`, [repository.tenantId, pointId])).rows[0];
 }
-async function sessionResponse(repository, client, session) {
+async function sessionResponse(repository, client, session, { newlyAccepted = false } = {}) {
   const question = await currentQuestion(repository, client, session);
   const result = { id: session.id, status: session.state,
     phase: question ? question.answered_at ? 'feedback' : 'question' : 'complete',
@@ -189,9 +193,19 @@ async function sessionResponse(repository, client, session) {
         knowledge_rank: attempt?.knowledge_rank ?? QUIZ_OUTCOME_RANKS[outcome],
         answer: answerKind === 'unknown' ? null : attempt?.answer ?? question.answer_value,
         expected_answer: question.expected_answer, word_stats: await wordStats(repository, client, question.point_id) };
+      if (outcome !== 'correct') {
+        const point = await repository.point(client, question.point_id);
+        // Only actual saved examples become feedback. These fields never enter
+        // an unanswered prompt, and examples changing alone are safe to reread.
+        result.feedback.meaning = point.meaning || point.explanation || '';
+        result.feedback.examples = (Array.isArray(point.examples) ? point.examples : [])
+          .filter(example => example && typeof example.text === 'string' && example.text.trim()).slice(0, 2)
+          .map(example => ({ text: example.text,
+            ...(typeof example.translation === 'string' && example.translation.trim() ? { translation: example.translation } : {}) }));
+      }
     }
   }
-  return { session: result };
+  return { session: result, newly_accepted: newlyAccepted };
 }
 
 export async function quizPreview(repository, input = {}, { audioAvailable = true, audioLanguages = null } = {}) {
@@ -312,7 +326,7 @@ export async function quizAnswer(repository, sessionId, input) {
     [repository.tenantId, question.point_id, sessionId, question.id, answer.request_id, digest,
       answer.answer_kind, answerValue, outcome, json(question.source)]);
     await client.query('UPDATE lm_quiz_sessions SET updated_at=CURRENT_TIMESTAMP WHERE tenant_id=$1 AND id=$2', [repository.tenantId, sessionId]);
-    return sessionResponse(repository, client, session);
+    return sessionResponse(repository, client, session, { newlyAccepted: true });
   }, { ensureTenant: false });
 }
 

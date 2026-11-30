@@ -13,7 +13,8 @@ import { AdvancedFilters } from "./advanced-filters.js";
 import { DeleteDialog, renderDeleteAction } from "./delete-dialog.js";
 import { advancedFilters, advancedFilterCount } from "./advanced-filter-model.js";
 import { EntryViews } from "./entry-views.js";
-import { request, saveDownload, capabilities, openExternal, setAccountEpoch } from "./transport.js";
+import { request, saveDownload, capabilities, openExternal, openFeedback, setAccountEpoch } from "./transport.js";
+import { FeedbackContact } from "./feedback-contact.js";
 import { createLocalProfile, accountCanRead } from "./local-profile.js";
 import { PronunciationController } from "./pronunciation.js";
 import { ActivityController, isStudyClick } from "./activity.js";
@@ -229,6 +230,13 @@ const explanationLanguagePicker = new Picker($("#explanation-language"), {
   onChange: (explanation_language) => saveSettings({ explanation_language: explanation_language || null }),
 });
 const learningInstructions = createLearningInstructionsEditor($("#learning-instructions"), { save: saveSettings, t });
+const feedbackContact = new FeedbackContact($("#settings-feedback-contact"), {
+  api, t, openFeedback, getSource: () => sourceRevision,
+  canUse: () => ready && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.()
+    && $("#settings-dialog").open && !$("#settings-dialog").dataset.closing,
+});
+$("#settings-dialog").addEventListener("close", () => { if (!$("#settings-dialog").open) feedbackContact.invalidate(); });
+function openSettings() { openDialog($("#settings-dialog")); void feedbackContact.load(); }
 const deleteDialog = new DeleteDialog($("#delete-dialog"), { t });
 const exportDialog = new ExportDialog($("#export-dialog"), {
   t, api, languageName, download, flushEditors, feedback, errorKey,
@@ -437,7 +445,7 @@ async function flushEditors() {
 }
 async function flushLearningInstructions() {
   if (await learningInstructions.flush()) return true;
-  openDialog($("#settings-dialog"));
+  openSettings();
   $("#learning-instructions").open = true;
   $("#english-learning-instructions").focus();
   return false;
@@ -452,6 +460,7 @@ if (runtime) {
   runtime.saveHistoryPosition = historyLifecycle.save;
   runtime.invalidateHistoryPosition = historyLifecycle.invalidate;
   runtime.invalidateSavedCounts = () => savedCounts.invalidate();
+  runtime.invalidateFeedbackContact = () => feedbackContact.invalidate();
   runtime.beforeAccountChange = async () => {
     deleteDialog.invalidate();
     if (!(await flushEditors()) || !(await flushLearningInstructions())) return false;
@@ -461,6 +470,7 @@ if (runtime) {
     activity.invalidate();
     entryViews.invalidate();
     savedCounts.invalidate();
+    feedbackContact.invalidate();
     return true;
   };
 }
@@ -501,6 +511,7 @@ function applyLocale() {
   activity.relabel();
   learningInstructions.relabel();
   deleteDialog.relabel();
+  feedbackContact.relabel();
 }
 function refreshEditorLocales() {
   for (const editor of editors.values()) {
@@ -1068,7 +1079,7 @@ document.querySelectorAll('[name="enabled-type"]').forEach((input) =>
 );
 $("#settings-open").addEventListener("click", async () => {
   if (!(await flushEditors())) return;
-  openDialog($("#settings-dialog"));
+  openSettings();
   try {
     await loadSettings();
   } catch (error) {
@@ -1136,7 +1147,7 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
 window.addEventListener("beforeunload", (event) => {
   if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { deleteDialog.invalidate(); quizDialog.dispose(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
+window.addEventListener("pagehide", () => { deleteDialog.invalidate(); quizDialog.dispose(); feedbackContact.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
 window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
 window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
@@ -1178,7 +1189,7 @@ async function initialize(promptSettings = true) {
     if (interaction !== historyInteractionVersion ||
         !(await historyPosition.resume({ initial: true, contentVersion: versions.content }))) await loadRecords(true);
     requestAnimationFrame(maybeLoadMore);
-    if (promptSettings && !settings.first_language) openDialog($("#settings-dialog"));
+    if (promptSettings && !settings.first_language) openSettings();
   } catch (error) {
     showError(error);
   }
@@ -1195,6 +1206,7 @@ if (localAccount) {
     onPause(paused) {
       const next = paused || accountDraftBlocked;
       if (next && !accountPaused) {
+        feedbackContact.invalidate();
         savedCounts.invalidate();
         deleteDialog.invalidate();
         ++sourceRevision;
@@ -1220,6 +1232,7 @@ if (localAccount) {
       }
     },
     async onSourceChange(status, previous) {
+      feedbackContact.invalidate();
       savedCounts.invalidate();
       deleteDialog.invalidate();
       historyPosition.invalidate();

@@ -17,15 +17,36 @@ function fixture(api) {
 }
 
 test("quiz selection scopes Saved, All and Not saved without importing search, pagination or mastery", () => {
-  assert.deepEqual(quizSelection(), { scope: { favorite: true, date_field: "created_at" }, mode: "random", count: 10 });
+  assert.deepEqual(quizSelection(), { scope: { favorite: true, date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 10 });
   assert.deepEqual(quizSelection({ saved: "", language: "en", scene: "At home", count: 20, keyword: "ignore", offset: 50, status: "mastered" }), {
-    scope: { language: "en", scene: "At home", date_field: "created_at" }, mode: "random", count: 20,
+    scope: { language: "en", scene: "At home", date_field: "created_at", kinds: ["word", "expression"] }, mode: "random", count: 20,
   });
   assert.equal(quizSelection({ saved: "not-saved" }).scope.favorite, false);
   assert.deepEqual(quizSelection({ mode: "combined", modes: ["audio", "meaning", "audio"] }).modes, ["audio", "meaning"]);
   assert.throws(() => quizSelection({ mode: "combined", modes: ["image"] }), /quizChooseTwo/);
   assert.throws(() => quizSelection({ from: "2020-01-01" }), /exportDateInvalid/);
   assert.throws(() => quizSelection({ mode: "browser-grade" }), /quizInvalidSelection/);
+});
+
+test("missed review is orthogonal to Saved and accepts words or expressions without broadening the scope", () => {
+  assert.deepEqual(quizSelection({ review: "missed", kinds: ["expression"], saved: "not-saved" }).scope,
+    { favorite: false, date_field: "created_at", kinds: ["expression"], review: "missed" });
+  assert.deepEqual(quizSelection({ kinds: ["expression", "word"] }).scope.kinds, ["word", "expression"]);
+  for (const options of [{ review: null }, { review: "incorrect" }, { kinds: null }, { kinds: [] }, { kinds: ["grammar"] }, { kinds: ["word", "word"] }])
+    assert.throws(() => quizSelection(options), /quizInvalidSelection/);
+});
+
+test("only a newly accepted correct answer exposes a one-use sound event, never reads or replayed feedback", async () => {
+  for (const action of ["answer", "read"]) for (const accepted of [true, false]) for (const correct of [true, false]) {
+    const f = fixture(async () => ({ newly_accepted: accepted, session: active({ phase: "feedback", answered: 1, correct: correct ? 1 : 0,
+      feedback: { correct, answer: "actual attempt", expected_answer: "server answer" } }) }));
+    f.run.session = active();
+    assert.equal(await f.run[action](action === "answer" ? "actual attempt" : undefined), true);
+    assert.equal(!!f.run.newlyAcceptedAnswer, action === "answer" && accepted && correct);
+    if (f.run.newlyAcceptedAnswer) assert.equal(f.run.newlyAcceptedAnswer.key, "1:session-a:question-a");
+    f.run.invalidate();
+    assert.equal(f.run.newlyAcceptedAnswer, null);
+  }
 });
 
 test("a typed answer is sent once and only the backend supplies correctness and expected text", async () => {

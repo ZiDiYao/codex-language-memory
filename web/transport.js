@@ -1,4 +1,5 @@
 import { authorizationUrl } from "./local-profile.js";
+import { feedbackMailto } from "./feedback-contact.js";
 
 let accountEpoch;
 const exportEpochs = new WeakMap();
@@ -64,4 +65,13 @@ export async function openExternal(url) {
   const target = authorizationUrl(url);
   if (globalThis.languageMemoryHost) return globalThis.languageMemoryHost.openExternal(target);
   window.open(target, "_blank", "noopener,noreferrer");
+}
+
+export async function openFeedback(url) {
+  const target = feedbackMailto(url);
+  if (globalThis.languageMemoryHost) return globalThis.languageMemoryHost.openFeedback(target);
+  const link = document.createElement("a");
+  link.href = target;
+  document.body.append(link);
+  try { link.click(); } finally { link.remove(); }
 }

@@ -8,6 +8,7 @@ import { importDesktopSnapshot } from './desktop-import.js';
 import { readActivity, recordActivityEvents } from './activity.js';
 import { deletedCaptureResults, scrubImportArchive } from './point-deletion.js';
 import { prepareQuizMaterial, quizPreview, quizStart, quizRead, quizAnswer, quizNext, quizAudioPoint, quizAbandon } from './quiz.js';
+import { readFeedbackContact } from './feedback.js';
 
 const json = (value) => JSON.stringify(value);
 const now = () => timestamp(new Date());
@@ -181,7 +182,7 @@ export class Repository {
     const persisted = (await client.query(statement, values)).rows[0];
     // An old-schema migration fixture can still create its baseline records.
     // Production readiness requires the quiz tables before traffic is accepted.
-    if (persisted.kind === 'word' && (persisted.meaning || persisted.explanation)
+    if (['word', 'expression'].includes(persisted.kind) && (persisted.meaning || persisted.explanation)
         && (await client.query("SELECT to_regclass('lm_quiz_materials') AS name")).rows[0].name != null)
       await prepareQuizMaterial(client, this.tenantId, persisted);
     return persisted;
@@ -678,4 +679,7 @@ export class Repository {
   quiz_answer(id, input) { return quizAnswer(this, id, input); }
   quiz_next(id, input) { return quizNext(this, id, input); }
   quiz_abandon(id) { return quizAbandon(this, id); }
+
+  // Reading app configuration must not create a tenant or learning evidence.
+  feedback_contact() { return readFeedbackContact(this.pool); }
 }

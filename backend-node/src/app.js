@@ -12,6 +12,7 @@ const REST_METHODS = Object.freeze({
   "/v1/observations/context": ["POST"],
   "/v1/scenes": ["GET"], "/v1/review-queue": ["GET"], "/v1/reviews": ["POST"],
   "/v1/languages": ["GET"], "/v1/changes": ["GET"],
+  "/v1/feedback/contact": ["GET"],
   "/v1/desktop-imports": ["POST"],
   "/v1/activity": ["GET"], "/v1/activity/events": ["POST"],
   "/v1/quiz/preview": ["POST"], "/v1/quiz/sessions": ["POST"],
@@ -175,6 +176,11 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       }
       else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
+      else if (path === '/v1/feedback/contact' && request.method === 'GET') {
+        if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+          throw new APIError(422, 'invalid_request');
+        result = await call('feedback_contact');
+      }
       else if (['/v1/quiz/preview', '/v1/quiz/sessions'].includes(path) && request.method === 'POST') {
         if (url.search) throw new APIError(422, 'invalid_request');
         const preview = path.endsWith('/preview');

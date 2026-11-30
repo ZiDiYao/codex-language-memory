@@ -80,6 +80,21 @@ class QuizModelTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             QuizStart.model_validate(SETUP)
 
+    def test_missed_review_and_record_types_compose_without_changing_legacy_defaults(self):
+        scope = {**SETUP["scope"], "review": "missed", "kinds": ["expression", "word"]}
+        selection = {**SETUP, "scope": scope}
+        self.assertEqual(QuizPreview.model_validate(selection).model_dump(mode="json", exclude_none=True), selection)
+        self.assertEqual(QuizStart.model_validate({**selection, "request_id": REQUEST}).scope.kinds,
+                         ["expression", "word"])
+        for key in ("review", "kinds"):
+            self.assertNotIn(key, QuizPreview.model_validate(SETUP).model_dump(exclude_none=True)["scope"])
+        for scope_patch in ({"review": None}, {"review": "correct"}, {"review": True},
+                            {"kinds": None}, {"kinds": []}, {"kinds": ["word", "word"]},
+                            {"kinds": ["grammar"]}, {"kinds": "expression"},
+                            {"kinds": ["word", "expression", "word"]}):
+            with self.subTest(scope=scope_patch), self.assertRaises(ValidationError):
+                QuizPreview.model_validate({**SETUP, "scope": {**SETUP["scope"], **scope_patch}})
+
     def test_ids_and_answer_limits_cannot_accept_paths_or_non_text_values(self):
         for invalid in ("../settings", SESSION + "?tenant=another", "not-a-uuid",
                         "11111111-1111-0111-1111-111111111111", 9, None):
@@ -147,6 +162,18 @@ class QuizRoutingTests(unittest.TestCase):
                 dispatch(store, {"action": "quiz/" + operation, "arguments": arguments, "expected_epoch": 7})
             self.assertEqual(raised.exception.code, "account_changed")
 
+    def test_missed_expression_scope_reaches_cloud_unchanged_with_no_local_review_write(self):
+        account, store, migration = self.fixture()
+        transport = AppTransport(store)
+        scope = {**SETUP["scope"], "review": "missed", "kinds": ["expression"]}
+        for operation in ("preview", "start"):
+            arguments = {**REQUESTS[operation], "scope": scope}
+            result = transport.request("api", {"action": "quiz/" + operation,
+                                       "arguments": arguments, "expected_epoch": 7})
+            self.assertEqual(result["status"], 200)
+            self.assertEqual(account.calls[-1], (REST[operation][0], REST[operation][1], arguments, 7))
+        migration.ensure.assert_not_called()
+
     def test_local_and_disconnected_calls_have_no_fallback(self):
         for mode, state, error in (("local", "connected", CloudFeatureUnavailable),
                                    ("cloud", "signed_out", CloudAccountUnavailable),
@@ -193,8 +220,30 @@ class QuizRoutingTests(unittest.TestCase):
         self.assertEqual(missing, {"status": 409, "data": {"error": "connection_epoch_required"}})
         self.assertEqual(len(account.calls), calls)
 
+    def test_native_bridge_preserves_fresh_answer_signal_for_success_sound(self):
+        account, store, _ = self.fixture()
+        transport = AppTransport(store)
+        for newly_accepted in (True, False):
+            data = {"session": {"id": SESSION, "phase": "feedback", "feedback": {"correct": True}},
+                    "newly_accepted": newly_accepted}
+            account.request_api = Mock(return_value=data)
+            response = transport.request("api", {"action": "quiz/answer", "arguments": ANSWER, "expected_epoch": 7})
+            self.assertEqual(response["status"], 200)
+            self.assertEqual(response["data"], data)
+
 
 class QuizRestBoundaryTests(unittest.TestCase):
+    def test_missed_scope_is_validated_at_fixed_rest_boundary(self):
+        manager = AccountManager.__new__(AccountManager)
+        manager._call = Mock(return_value={"eligible_count": 1})
+        body = {**SETUP, "scope": {**SETUP["scope"], "review": "missed", "kinds": ["expression"]}}
+        manager.request_api("POST", "/v1/quiz/preview", json=body, expected_epoch=7)
+        self.assertEqual(manager._call.call_args.kwargs["body"], body)
+        manager._call.reset_mock()
+        with self.assertRaises(ValueError):
+            manager.request_api("POST", "/v1/quiz/preview", json={**body, "scope": {"review": None}}, expected_epoch=7)
+        manager._call.assert_not_called()
+
     def test_unknown_rest_body_does_not_gain_a_null_or_typed_answer(self):
         manager = AccountManager.__new__(AccountManager)
         manager._call = Mock(return_value={"status": "active", "id": SESSION})

@@ -128,6 +128,9 @@ const activityEvents = z.object({ events: z.array(activityEvent).min(1).max(20) 
 const quizCue = z.enum(['image', 'audio', 'meaning']);
 const quizScope = z.object({ language: defaultNull(language), scene: defaultNull(sceneName),
   favorite: defaultNull(z.boolean()), date_field: z.literal('created_at').default('created_at'),
+  review: z.literal('missed').optional(),
+  kinds: z.array(z.enum(['word', 'expression'])).min(1).max(2)
+    .refine(value => new Set(value).size === value.length).optional(),
   start_at: defaultNull(utcInstant), end_at: defaultNull(utcInstant),
 }).strict().refine(value => value.start_at == null || value.end_at == null || value.start_at < value.end_at,
   { message: 'invalid_request' });

@@ -32,6 +32,15 @@ selected provider (DeepSeek by default, with model/vendor adapters). This requir
 the Node migration and server-side provider configuration before deployment. See the
 [baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
 
+Beta 92 adds separate missed-review tracking for words and expressions. Wrong
+and “I don't know” answers show the saved meaning and up to two saved examples;
+a later correct answer clears the review item while preserving its history.
+Correct answers show green feedback and a short confirmation sound. Revealed
+answers remain editable for spelling practice, the disabled “I don't know”
+button stays visible, and Quiz progress advances with a brief forward motion.
+Settings now ends with a feedback link whose recipient is configured separately
+on the server; it stays unavailable until the owner supplies an email address.
+
 Beta 91 adds total records, current learning streak and completed quizzes to
 Profile. These account-wide figures stay the same when changing the calendar
 year. Quiz no longer offers Resume: leaving an unfinished round abandons it,

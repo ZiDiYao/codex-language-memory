@@ -8,9 +8,11 @@ outside-click dismissal and Escape behavior. Dates remain the last scope control
 
 Choose Random, Image, Audio, Meaning or Combined. Combined presents at least two
 selected cues on the same question; Random chooses a cue on the server for each
-word. Scope defaults to Saved words and supports all entries or Not saved,
-language, scene and inclusive local dates added. Rounds contain at most the
-selected 10, 20 or 50 eligible prepared words, sampled across the complete scope.
+item. Scope defaults to Saved words and expressions and supports all entries or
+Not saved, language, scene and inclusive local dates added. Separate Review and
+Type selectors support previously missed items and words, expressions or both.
+Rounds contain at most the selected 10, 20 or 50 eligible prepared items, sampled
+across the complete scope. Review scope composes with the other filters.
 
 The server returns one question without its answer. The learner types an answer
 or explicitly chooses **I don't know**, sees feedback and advances explicitly. Case and Unicode whitespace
@@ -22,6 +24,22 @@ Actual responses remain in Quiz history. A new server round also retires older
 active/preparing rounds if the close request was not delivered. Account changes
 invalidate all private UI state.
 
+The compact progress bar rushes forward and settles after each confirmed
+response, with a brief highlight. Repeated renders do not replay the motion;
+new rounds and changed totals reset immediately. Reduced-motion preferences
+use an immediate update while the accessible progress value stays current.
+
+Wrong and unknown responses reveal the saved meaning and at most two saved
+examples below the answer. Missing examples are not invented. Correct feedback
+is green; incorrect and unknown feedback is red, with distinct written labels.
+**I don't know** remains in place, disabled and grey after submitting a response.
+The answer field stays editable after reveal for spelling practice. Practice
+edits survive feedback rerenders but do not resubmit, change the first result or
+clear a missed item; moving to another question clears the practice text.
+A new correct response plays a short original, locally synthesized confirmation
+chime. Replayed requests, reads, rerenders and stale account/dialog responses do
+not replay it; audio availability never blocks the answer flow.
+
 ## Preparation and persistence
 
 Node extension migration `0007_quiz` adds tenant-scoped materials, sessions and
@@ -30,6 +48,13 @@ saves and enrichment commits refresh materials; starting a round does not invoke
 a language model. Current material is derived from a saved word's meaning or
 explanation, with the answer masked out of the clue. Unready words are reported
 separately from ready words.
+
+Migration `0010_quiz_review` adds an independent tenant/point review pool.
+Incorrect and unknown attempts put the item in the pool; a later correct attempt
+removes only its pool membership. The source record and every actual attempt
+remain intact. Backfill selects the latest actual outcome before determining
+membership, so an older mistake cannot resurrect a subsequently correct item.
+Quiz preparation and source-bound audio support words and expressions.
 
 Migration `0008_quiz_attempts` adds an independent Quiz result table linked to
 the tenant, word, round and question. Correct, incorrect and unknown are distinct
@@ -90,6 +115,9 @@ rejects server tool calls, so media lookup needs a separate adapter rather than
 silently changing note generation. No production image search was performed.
 
 ## Deployment
+
+Beta 92 includes feedback, missed review, editable spelling practice and animated
+progress. Apply migrations through `0011_feedback_contact` before updating clients.
 
 Deploy the Node backend with its normal pre-deploy migration before enabling the
 updated clients. REST and MCP settings advertise `_capabilities.quiz`; clients

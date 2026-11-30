@@ -1165,6 +1165,12 @@ class AccountManager:
         return self._call(name=name, arguments=args, expected_epoch=expected_epoch, **budget)
 
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
+        if path == "/v1/feedback/contact":
+            if method != "GET" or params is not None or json is not None:
+                raise AccountError("unsupported_cloud_operation")
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            return self._call(path=path, method=method, expected_epoch=expected_epoch)
         import re
         from quiz_models import QuizAbandonBody, QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
         quiz = quiz_route(method, path)

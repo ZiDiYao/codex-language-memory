@@ -1,4 +1,5 @@
 import { MAX_AUDIO_BYTES, audioMimeType } from "./pronunciation.js";
+import { feedbackMailto } from "./feedback-contact.js";
 
 // Only the MCP entry imports this adapter. Standalone pages need no host SDK.
 export function createHostTransport(app) {
@@ -13,6 +14,12 @@ export function createHostTransport(app) {
   return {
     async openExternal(url) {
       const result = await app.openLink({ url });
+      if (result?.isError) throw new Error("unavailable");
+    },
+    async openFeedback(url) {
+      const target = feedbackMailto(url);
+      if (!app.getHostCapabilities()?.openLinks) throw new Error("unavailable");
+      const result = await app.openLink({ url: target });
       if (result?.isError) throw new Error("unavailable");
     },
     async request(route, payload) {

@@ -70,9 +70,18 @@ def _quiz_call(store, name, request):
     return operation(request.model_dump(mode="json", exclude_none=True))
 
 
+def _feedback_contact(store):
+    operation = getattr(store, "feedback_contact", None)
+    if not callable(operation):
+        from desktop_store import CloudFeatureUnavailable
+        raise CloudFeatureUnavailable("feedback")
+    return operation()
+
+
 # Keep the allowlist, argument schema and operation together. No arbitrary Store
 # method names or paths from a client are ever executed.
 ACTIONS = {
+    "feedback/contact": Action(StrictModel, lambda store, _: _feedback_contact(store)),
     "quiz/preview": Action(QuizPreview, lambda store, request: _quiz_call(store, "quiz_preview", request)),
     "quiz/start": Action(QuizStart, lambda store, request: _quiz_call(store, "quiz_start", request)),
     "quiz/read": Action(QuizRead, lambda store, request: _quiz_call(store, "quiz_read", request)),
@@ -118,6 +127,6 @@ def dispatch(store: Store, request):
         raise ValueError("Invalid account epoch")
     binder = getattr(store, "expect_epoch", None)
     if binder is not None:
-        with binder(expected, require_cloud=name in {"settings/update", "points/update", "points/delete", "points/view", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write", "quiz/preview", "quiz/start", "quiz/read", "quiz/answer", "quiz/next", "quiz/abandon"}):
+        with binder(expected, require_cloud=name in {"feedback/contact", "settings/update", "points/update", "points/delete", "points/view", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write", "quiz/preview", "quiz/start", "quiz/read", "quiz/answer", "quiz/next", "quiz/abandon"}):
             return ACTIONS[name].call(store, request["arguments"])
     return ACTIONS[name].call(store, request["arguments"])

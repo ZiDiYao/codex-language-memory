@@ -2,7 +2,7 @@ import pg from 'pg';
 
 export const SCHEMA_REVISION = '0003_point_views';
 export const SUPPORTED_BASE_REVISIONS = Object.freeze(['0001_remote_storage', '0002_point_favorite', SCHEMA_REVISION]);
-export const NODE_SCHEMA_REVISION = '0009_quiz_lifecycle';
+export const NODE_SCHEMA_REVISION = '0011_feedback_contact';
 
 // Keep PostgreSQL microseconds in cursors. The driver's default Date parser
 // truncates them, which can skip points encountered in the same millisecond.
@@ -49,6 +49,12 @@ export async function checkSchema(pool) {
     && (await pool.query("SELECT to_regclass('lm_quiz_sessions') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_quiz_questions') AS name")).rows[0].name != null
     && (await pool.query("SELECT to_regclass('lm_quiz_attempts') AS name")).rows[0].name != null
+    && (await pool.query("SELECT to_regclass('lm_quiz_review_items') AS name")).rows[0].name != null
+    && (await pool.query("SELECT to_regclass('lm_feedback_contacts') AS name")).rows[0].name != null
+    && (await pool.query(`SELECT COUNT(*)=2 AS present FROM information_schema.columns
+      WHERE table_schema=current_schema() AND table_name='lm_feedback_contacts'
+        AND ((column_name='key' AND data_type='character varying' AND character_maximum_length=32 AND is_nullable='NO')
+          OR (column_name='email' AND data_type='character varying' AND character_maximum_length=254 AND is_nullable='YES'))`)).rows[0].present
     && (await pool.query(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema=current_schema() AND table_name='lm_quiz_questions' AND column_name='answer_kind'
       AND data_type='character varying') AS present`)).rows[0].present

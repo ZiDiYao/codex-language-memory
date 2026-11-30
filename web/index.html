@@ -277,6 +277,10 @@
       </fieldset>
       <p class="help" data-i18n="limitsHelp"></p>
       <div class="settings-feedback help" role="status"></div>
+      <section id="settings-feedback-contact" class="settings-feedback-entry">
+        <p class="help"><span data-i18n="feedbackPrompt"></span> <a href="#" data-feedback-link data-i18n="sendFeedback"></a></p>
+        <p class="help" data-feedback-status role="status" aria-live="polite" hidden></p>
+      </section>
       </div>
     </dialog>
     <dialog id="export-dialog" aria-labelledby="export-title">
@@ -330,6 +334,10 @@
             </fieldset>
           </section>
           <section class="quiz-section quiz-scope">
+            <div class="quiz-grid quiz-review-row">
+              <div><span class="field-label" data-i18n="quizReviewScope"></span><div id="quiz-review"></div></div>
+              <div><span class="field-label" data-i18n="kind"></span><div id="quiz-type"></div></div>
+            </div>
             <div class="quiz-grid">
               <div><span class="field-label" data-i18n="notebook"></span><div id="quiz-language"></div></div>
               <div><span class="field-label" data-i18n="savedFilterLabel"></span><div id="quiz-saved"></div></div>
@@ -345,7 +353,8 @@
         </form>
         <section id="quiz-round" hidden>
           <div class="quiz-round-top"><button id="quiz-back" type="button" class="subtle" data-i18n="quizSetup"></button><span id="quiz-progress-text" class="help"></span></div>
-          <progress id="quiz-progress" value="0" max="1" data-i18n-aria="quizProgressLabel" aria-label="Quiz progress"></progress>
+          <progress id="quiz-progress" class="sr-only" value="0" max="1" data-i18n-aria="quizProgressLabel" aria-label="Quiz progress"></progress>
+          <div class="quiz-progress-track" aria-hidden="true"><span id="quiz-progress-fill" class="quiz-progress-fill"><span id="quiz-progress-streak" class="quiz-progress-streak"></span></span><span id="quiz-progress-head" class="quiz-progress-head"></span></div>
           <p id="quiz-question-mode" class="help"></p>
           <h3 id="quiz-question-instruction"></h3>
           <div id="quiz-image" class="quiz-image" hidden>

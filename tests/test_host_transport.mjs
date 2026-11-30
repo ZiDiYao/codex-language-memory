@@ -111,3 +111,81 @@ test("native sign-in links use the host SDK and preserve declined-link errors", 
   await assert.rejects(host.openExternal("https://language-memory.ca.auth0.com/authorize?state=test"));
   assert.equal(links.length, 2);
 });
+
+test("native feedback opens only its validated composer URL through the advertised host capability", async () => {
+  const links = [], target = "mailto:team%2Bfeedback%40example.com?subject=Sayrove%20feedback";
+  const host = createHostTransport({
+    getHostCapabilities: () => ({ openLinks: {} }),
+    openLink: async (params) => { links.push(params); return {}; },
+    callServerTool() { assert.fail("opening a composer must not invoke a server tool or send feedback"); },
+  });
+  await host.openFeedback(target);
+  assert.deepEqual(links, [{ url: target }], "only the recipient and fixed subject reach the host");
+});
+
+test("native feedback stays closed when the host does not advertise opening external links", async () => {
+  const target = "mailto:team%2Bfeedback%40example.com?subject=Sayrove%20feedback";
+  for (const capabilities of [undefined, {}, { openLinks: null }, { openLinks: false }]) {
+    let opened = 0;
+    const host = createHostTransport({
+      getHostCapabilities: () => capabilities,
+      openLink: async () => { opened++; return {}; },
+    });
+    await assert.rejects(host.openFeedback(target));
+    assert.equal(opened, 0, "a missing capability cannot fall back to opening another surface");
+  }
+});
+
+test("native feedback preserves a declined or failed host request without retrying another opener", async () => {
+  const target = "mailto:team%2Bfeedback%40example.com?subject=Sayrove%20feedback";
+  for (const failure of ["declined", "disconnected"]) {
+    const links = [];
+    const host = createHostTransport({
+      getHostCapabilities: () => ({ openLinks: {} }),
+      openLink: async ({ url }) => {
+        links.push(url);
+        if (failure === "disconnected") throw new Error("Host disconnected");
+        return { isError: true };
+      },
+    });
+    await assert.rejects(host.openFeedback(target));
+    assert.deepEqual(links, [target]);
+  }
+});
+
+test("native feedback rejects injected headers, multiple recipients and noncanonical URLs before contacting the host", async () => {
+  const suffix = "?subject=Sayrove%20feedback";
+  const invalid = [
+    "https://example.com/feedback", "javascript:alert(1)", "file:///tmp/feedback",
+    "mailto://team%40example.com" + suffix,
+    "mailto:team@example.com" + suffix,
+    "mailto:team%2540example.com" + suffix,
+    "mailto:team%40example.com%2Cother%40example.com" + suffix,
+    "mailto:team%40example.com%3Bother%40example.com" + suffix,
+    "mailto:team%0D%0ABcc%3Aother%40example.com" + suffix,
+    "mailto:team%40example.com#fragment" + suffix,
+    "mailto:team%40example.com?subject=Another%20subject",
+    "mailto:team%40example.com?subject=Sayrove%20feedback&subject=duplicate",
+    ...["cc=other%40example.com", "bcc=other%40example.com", "body=private%20notes", "attachment=file"].map(
+      (header) => "mailto:team%40example.com?" + header + "&subject=Sayrove%20feedback"),
+    "mailto:bad%ZZ%40example.com" + suffix,
+    "mailto:" + "a".repeat(65) + "%40example.com" + suffix,
+  ];
+  let opened = 0;
+  const host = createHostTransport({
+    getHostCapabilities: () => ({ openLinks: {} }),
+    openLink: async () => { opened++; return {}; },
+  });
+  for (const target of invalid) await assert.rejects(host.openFeedback(target), undefined, target);
+  assert.equal(opened, 0);
+});
+
+test("adding feedback support leaves the native sign-in opener independent of feedback capability checks", async () => {
+  const links = [], target = "https://language-memory.ca.auth0.com/authorize?state=test";
+  const host = createHostTransport({
+    getHostCapabilities: () => ({}),
+    openLink: async ({ url }) => { links.push(url); return { isError: false }; },
+  });
+  await host.openExternal(target);
+  assert.deepEqual(links, [target]);
+});

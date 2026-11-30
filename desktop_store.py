@@ -298,6 +298,12 @@ class RoutingStore:
             self._account.request_api("GET", "/v1/activity", params={"timezone": timezone, **({"year": year} if year is not None else {})},
                                       expected_epoch=epoch)), migrate=False)
 
+    def feedback_contact(self):
+        if self._snapshot()["mode"] != "cloud":
+            raise CloudFeatureUnavailable("feedback")
+        return self._dispatch("feedback_contact", cloud=lambda epoch: self._response(
+            self._account.request_api("GET", "/v1/feedback/contact", expected_epoch=epoch)), migrate=False)
+
     def activity_events(self, batch):
         if self._snapshot()["mode"] != "cloud":
             raise CloudFeatureUnavailable("learning_activity")

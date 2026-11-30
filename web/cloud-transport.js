@@ -15,6 +15,9 @@ function target(action, arguments_) {
   const get = (path) => ({ method: "GET", path });
   switch (action) {
     case "settings/read": return get("/v1/settings");
+    case "feedback/contact":
+      if (Object.keys(arguments_).length) throw new Error("invalid");
+      return get("/v1/feedback/contact");
     case "settings/update": return { method: "PATCH", path: "/v1/settings", body: arguments_ };
     case "languages/list": return get("/v1/languages");
     case "changes/read": return get("/v1/changes");

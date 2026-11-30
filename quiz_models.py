@@ -19,9 +19,25 @@ class QuizScope(StrictModel):
     language: Language | None = None
     scene: SceneName | None = None
     favorite: bool | None = None
+    review: Literal["missed"] | None = None
+    kinds: Annotated[list[Literal["word", "expression"]], Field(min_length=1, max_length=2)] | None = None
     date_field: Literal["created_at"] = "created_at"
     start_at: QueryDatetime | None = None
     end_at: QueryDatetime | None = None
+
+    @field_validator("review", "kinds", mode="before")
+    @classmethod
+    def explicit_scope_values_cannot_be_null(cls, value):
+        if value is None:
+            raise ValueError("Quiz review and kinds must be omitted or explicitly selected")
+        return value
+
+    @field_validator("kinds")
+    @classmethod
+    def unique_kinds(cls, value):
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("Quiz kinds must be unique")
+        return value
 
     @model_validator(mode="after")
     def ordered_range(self):

@@ -25,7 +25,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
       }
     } else {
       // Refuse to stamp or modify an unversioned, partially populated database.
-      for (const table of [...tables, 'lm_node_migrations', 'lm_desktop_imports', 'lm_enrichment_jobs', 'lm_activity_events', 'lm_point_views', 'lm_quiz_materials', 'lm_quiz_sessions', 'lm_quiz_questions', 'lm_quiz_attempts']) {
+      for (const table of [...tables, 'lm_node_migrations', 'lm_desktop_imports', 'lm_enrichment_jobs', 'lm_activity_events', 'lm_point_views', 'lm_quiz_materials', 'lm_quiz_sessions', 'lm_quiz_questions', 'lm_quiz_attempts', 'lm_quiz_review_items', 'lm_feedback_contacts']) {
         if ((await client.query('SELECT to_regclass($1) AS name', [table])).rows[0].name != null) {
           throw new Error('Unversioned database contains language memory tables');
         }
@@ -43,7 +43,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
         migrated = true;
       } else {
         const revisions = (await client.query('SELECT revision FROM lm_node_migrations')).rows;
-        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite', '0006_point_views', '0007_quiz', '0008_quiz_attempts', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
+        if (revisions.length !== 1 || !['0002_desktop_imports', '0003_lightweight_capture', '0004_activity_events', '0005_point_favorite', '0006_point_views', '0007_quiz', '0008_quiz_attempts', '0009_quiz_lifecycle', '0010_quiz_review', NODE_SCHEMA_REVISION].includes(revisions[0].revision)
             || (await client.query("SELECT to_regclass('lm_desktop_imports') AS name")).rows[0].name == null)
           throw new Error('Unsupported Node extension revision');
       }
@@ -96,6 +96,20 @@ export async function migrate(pool, { baseOnly = false } = {}) {
           WHERE table_schema=current_schema() AND table_name='lm_quiz_sessions' AND column_name='completed_at') AS present`)).rows[0].present;
         if (orphan) throw new Error('Unversioned quiz lifecycle columns');
         await client.query(await readFile(new URL('../migrations/0009_quiz_lifecycle.sql', import.meta.url), 'utf8'));
+        migrated = true;
+      }
+      const reviewHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
+      if (reviewHead === '0009_quiz_lifecycle') {
+        if ((await client.query("SELECT to_regclass('lm_quiz_review_items') AS name")).rows[0].name != null)
+          throw new Error('Unversioned quiz review table');
+        await client.query(await readFile(new URL('../migrations/0010_quiz_review.sql', import.meta.url), 'utf8'));
+        migrated = true;
+      }
+      const feedbackHead = (await client.query('SELECT revision FROM lm_node_migrations')).rows[0]?.revision;
+      if (feedbackHead === '0010_quiz_review') {
+        if ((await client.query("SELECT to_regclass('lm_feedback_contacts') AS name")).rows[0].name != null)
+          throw new Error('Unversioned feedback contact table');
+        await client.query(await readFile(new URL('../migrations/0011_feedback_contact.sql', import.meta.url), 'utf8'));
         migrated = true;
       }
       if (!await checkSchema(client)) throw new Error('Database schema is incomplete');

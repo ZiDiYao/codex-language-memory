@@ -26,6 +26,22 @@ function sessionFixture(subject = "alice") {
   return { session, state, client, notifications, logouts };
 }
 
+test("feedback contact maps only to an authenticated read without recipient data or write payload", async () => {
+  const { session } = sessionFixture(), calls = [];
+  const transport = createCloudTransport({ apiBaseUrl: "https://memory.example", session, fetchImpl: async (url, options) => {
+    calls.push({ url, options });
+    return Response.json({ status: "unavailable" });
+  } });
+  await transport.request("api", { action: "feedback/contact", arguments: {} });
+  assert.equal(calls[0].url, "https://memory.example/v1/feedback/contact");
+  assert.equal(calls[0].options.method, "GET");
+  assert.equal(calls[0].options.body, undefined);
+  assert.match(calls[0].options.headers.Authorization, /^Bearer /);
+  for (const args of [{ email: "other@example.com" }, { subject: "alternate" }, { body: "private draft" }])
+    await assert.rejects(transport.request("api", { action: "feedback/contact", arguments: args }), /invalid/);
+  assert.equal(calls.length, 1);
+});
+
 test("cloud transport preserves compound filters/cursors and revision writes without ambient cookies or token URLs", async () => {
   const { session } = sessionFixture();
   const calls = [];
