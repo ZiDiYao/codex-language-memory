@@ -42,6 +42,133 @@ const session = (patch = {}) => ({ id: "round", status: "active", phase: "questi
   question: { id: "question", mode: "image", modes: ["image"], prompt: { image: { status: "placeholder" }, meaning: "A server-prepared clue." } },
   feedback: null, ...patch });
 
+function revealFixture() {
+  const result = fixture(), listeners = new Set(), effects = [];
+  const preference = { matches: false, addEventListener(_, handler) { listeners.add(handler); }, removeEventListener(_, handler) { listeners.delete(handler); } };
+  result.dialog.feedbackMotionPreference = preference;
+  result.dialog.stopAudio = () => {};
+  result.pick("feedback").animate = (frames, options) => {
+    let finish, reject;
+    const effect = { frames, options, canceled: false, finished: new Promise((yes, no) => { finish = yes; reject = no; }),
+      finish() { finish(); }, cancel() { this.canceled = true; reject(new Error("canceled")); } };
+    effects.push(effect);
+    return effect;
+  };
+  result.dialog.run.session = session({ phase: "feedback", answered: 1,
+    feedback: { correct: false, answer: "attempt", expected_answer: "server answer", meaning: "Saved meaning",
+      examples: [{ text: "Saved example one", translation: "Saved translation" }, { text: "Saved example two" }] } });
+  return { ...result, effects, preference, listeners, reduce(value = true) {
+    preference.matches = value;
+    for (const listener of [...listeners]) listener();
+  } };
+}
+
+test("confirmed feedback reveals once and unchanged renders preserve its DOM, active motion and editable practice", () => {
+  const { dialog, pick, effects } = revealFixture();
+  dialog.renderRun();
+  assert.equal(effects.length, 1);
+  const lines = [...pick("feedback").children], replacements = pick("feedback").replacements;
+  pick("answer").value = "my scratch practice";
+  dialog.renderRun();
+  dialog.renderFeedback();
+  assert.equal(effects.length, 1, "the server update plus explicit answer render must consume one reveal");
+  assert.equal(effects[0].canceled, false);
+  assert.equal(pick("feedback").replacements, replacements);
+  assert.deepEqual(pick("feedback").children, lines);
+  dialog.audioError();
+  dialog.t = (key) => `Localized ${key}`;
+  dialog.renderRun();
+  assert.equal(effects.length, 1, "audio errors and locale changes do not replay revealed answers");
+  assert.equal(effects[0].canceled, false);
+  assert.equal(pick("answer").value, "my scratch practice");
+  assert.equal(effects[0].options.iterations, undefined);
+  assert.equal(effects[0].frames.at(-1).opacity, 1);
+  assert.equal(effects[0].frames.at(-1).transform, "translateY(0)");
+});
+
+test("a new feedback identity cancels old motion and stale completion cannot clear its replacement", async () => {
+  const { dialog, pick, effects, listeners, source } = revealFixture();
+  dialog.renderRun();
+  dialog.run.session = session({ question: { id: "next", prompt: {} } });
+  dialog.renderRun();
+  assert.equal(effects[0].canceled, true);
+  assert.equal(pick("feedback").children.length, 0);
+  assert.equal(listeners.size, 0);
+  dialog.run.session.phase = "feedback";
+  dialog.run.session.feedback = { correct: true, answer: "next", expected_answer: "next" };
+  dialog.renderRun();
+  assert.equal(effects.length, 2);
+  await Promise.resolve();
+  assert.equal(dialog.feedbackReveal.animation, effects[1]);
+  assert.equal(listeners.size, 1);
+  source(2);
+  dialog.renderFeedback();
+  assert.equal(effects.length, 3, "source participates in the reveal identity");
+  assert.equal(effects[1].canceled, true);
+  dialog.run.session.id = "another-round";
+  dialog.renderFeedback();
+  assert.equal(effects.length, 4, "session participates in the reveal identity");
+  effects[3].finish();
+  await Promise.resolve();
+  assert.equal(dialog.feedbackReveal, null);
+  assert.equal(listeners.size, 0);
+});
+
+test("reduced motion skips or cancels reveals and never replays the same confirmed feedback later", () => {
+  const f = revealFixture();
+  f.reduce();
+  f.dialog.renderRun();
+  assert.equal(f.effects.length, 0);
+  assert.equal(f.pick("feedback").children.length, 5, "reduced motion keeps every saved clue visible");
+  f.reduce(false);
+  f.dialog.renderRun();
+  assert.equal(f.effects.length, 0);
+  f.dialog.run.session.question.id = "second-question";
+  f.dialog.renderRun();
+  assert.equal(f.effects.length, 1);
+  f.reduce();
+  assert.equal(f.effects[0].canceled, true);
+  assert.equal(f.dialog.feedbackReveal, null);
+  assert.equal(f.listeners.size, 0);
+  f.reduce(false);
+  f.dialog.renderRun();
+  assert.equal(f.effects.length, 1);
+});
+
+test("close, setup and account invalidation cancel reveal effects and remove preference listeners", () => {
+  for (const action of ["closed", "configure", "invalidate", "dispose"]) {
+    const f = revealFixture();
+    f.dialog.renderRun();
+    f.dialog.run.abandon = () => { f.dialog.run.session = null; return Promise.resolve(true); };
+    f.dialog.dates.close = f.dialog.dates.reset = () => {};
+    f.dialog.root.close = () => { f.dialog.root.open = false; };
+    for (const picker of Object.values(f.dialog.pickers)) picker.close = () => {};
+    f.dialog.refreshPreview = async () => {};
+    if (action === "closed") f.dialog.root.open = false;
+    f.dialog[action]();
+    assert.equal(f.effects[0].canceled, true);
+    assert.equal(f.listeners.size, 0);
+    assert.equal(f.dialog.feedbackRevealed.size, 0);
+  }
+});
+
+test("pre-answer data and animation failures cannot hide confirmed feedback or create another reveal", () => {
+  const f = revealFixture();
+  f.dialog.run.session.phase = "question";
+  f.dialog.renderRun();
+  assert.equal(f.effects.length, 0);
+  assert.equal(f.pick("feedback").children.length, 0);
+  f.pick("feedback").animate = () => { throw new Error("animation unavailable"); };
+  f.dialog.run.session.phase = "feedback";
+  f.dialog.renderRun();
+  assert.equal(f.pick("feedback").children[1].textContent, "Answer: server answer");
+  assert.equal(f.listeners.size, 0);
+  let retries = 0;
+  f.pick("feedback").animate = () => { retries++; };
+  f.dialog.renderRun();
+  assert.equal(retries, 0, "unsupported animation is a consumed visual effect, never a retry of the answer");
+});
+
 test("accessible progress follows confirmed backend totals immediately while decorative progress is isolated and reset when hidden", () => {
   const { dialog, pick } = fixture(), visual = [];
   dialog.progress = { update(snapshot, source) {
