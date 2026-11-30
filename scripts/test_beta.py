@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -59,7 +60,7 @@ async def exercise(archive):
         def snapshot():
             with sqlite3.connect(locations.database) as db:
                 return {name: db.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall() for name in (
-                    "knowledge", "settings", "capture_preferences", "encounters", "review_events", "memory_states", "learner_preferences", "export_receipts", "study_sessions", "study_items", "study_answers")}
+                    "knowledge", "knowledge_views", "settings", "capture_preferences", "encounters", "review_events", "memory_states", "learner_preferences", "export_receipts", "study_sessions", "study_items", "study_answers")}
 
         # The fixture uses the same executable with an earlier package version. It tests
         # release switching, not compatibility with an unreleased historical executable.
@@ -79,7 +80,9 @@ async def exercise(archive):
         async with stdio_client(parameters(), errlog=error_log) as streams, ClientSession(*streams) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools
-            assert len(tools) == 24 and "list_scenes" in {tool.name for tool in tools}
+            assert len(tools) == 26 and {"list_scenes", "capture_points", "capture_and_context"} <= {tool.name for tool in tools}
+            assert next(tool for tool in tools if tool.name == "memory_app_request").annotations.destructiveHint is True
+            assert not {"record_view", "record_point_view", "mark_viewed", "save_counts"} & {tool.name for tool in tools}
             sidebar = (await session.read_resource("ui://language-memory/sidebar-v1.html")).contents[0]
             assert sidebar.mimeType == "text/html;profile=mcp-app"
             assert '<div id="records"' in sidebar.text
@@ -103,6 +106,41 @@ async def exercise(archive):
                                     {"text": "お手伝いいただき、ありがとうございます。", "translation": "Thank you for your help."}]}]
             saved = await call(session, "save_points", {"request_id": "beta-save-once", "items": points})
             record_id = saved["results"][0]["id"]
+            disposable = await call(session, "save_points", {"request_id": "beta-native-delete", "items": [
+                {**points[0], "title": "Native deletion fixture"}]})
+            disposable_id = disposable["results"][0]["id"]
+            for expected in ("deleted", "not_found"):
+                removed = await call(session, "memory_app_request", {"route": "api", "payload": {
+                    "action": "points/delete", "arguments": {"record_id": disposable_id}}})
+                assert removed == {"status": 200, "data": {"status": expected, "id": disposable_id}}, removed
+            assert {record["id"] for record in (await call(session, "find_points"))["records"]} == {
+                record["id"] for record in saved["results"]}
+            checks.append("Frozen native page deletion succeeds, repeats safely, and preserves unrelated fixture records")
+            before_favorite = (await call(session, "find_points", {"keyword": "approach"}))["records"][0]
+            assert before_favorite["favorite"] is False
+            marked = await call(session, "update_point", {"record_id": record_id,
+                "patch": {"favorite": True}, "expected_revision": before_favorite["revision"]})
+            assert marked["record"]["favorite"] is True
+            assert marked["record"]["encounter_count"] == before_favorite["encounter_count"]
+            assert marked["record"]["last_seen_at"] == before_favorite["last_seen_at"]
+            only_saved = await call(session, "find_points", {"favorite": True, "language": "en"})
+            assert [item["id"] for item in only_saved["records"]] == [record_id]
+            assert (await call(session, "find_points", {"favorite": False, "language": "en"}))["records"] == []
+            checks.append("Frozen favorite updates persist without changing save counts or last-seen dates")
+            view_filters = {"include_variants": True, "language": "en"}
+            view_key = json.dumps(view_filters, separators=(",", ":"))
+            versions_before_view = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}})
+            history_view = {"anchor_id": record_id, "anchor_top": -12.5, "scroll_y": 800,
+                            "loaded_count": 20, "expanded_ids": [record_id],
+                            "latest_point_id": versions_before_view["data"]["latest_point_id"]}
+            view_saved = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "history/view/write", "arguments": {
+                    "filter_key": view_key, "filters": view_filters, "view": history_view}}})
+            assert view_saved["status"] == 200 and view_saved["data"]["view"] == history_view
+            versions_after_view = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}})
+            assert versions_after_view == versions_before_view, "UI position must not create learning or preference changes"
             scenes = await call(session, "list_scenes")
             assert next(scene for scene in scenes["scenes"] if scene["name"] == "Work & projects")["count"] == 2
             in_scene = await call(session, "find_points", {"scene": "Work & projects", "kind": "word", "language": "en"})
@@ -126,7 +164,52 @@ async def exercise(archive):
             assert (await call(session, "save_points", repeat_args))["replayed"]
             repeated = (await call(session, "find_points", {"keyword": "approach"}))["records"]
             assert len(repeated) == 1 and repeated[0]["repeat_priority"] == 1
+            assert repeated[0]["favorite"] is True
             assert movement["meaning"] in repeated[0]["note"] and points[0]["meaning"] in repeated[0]["note"]
+            repeated_only = await call(session, "find_points", {"min_encounters": 2})
+            assert [item["id"] for item in repeated_only["records"]] == [record_id]
+            created = repeated[0]["created_at"]
+            just_after_created = (datetime.fromisoformat(created) + timedelta(microseconds=1)).isoformat(timespec="microseconds")
+            combined = await call(session, "find_points", {"favorite": True, "language": "en",
+                "date_field": "created_at", "start_at": created, "end_at": just_after_created,
+                "min_encounters": 2, "max_encounters": 2, "viewed": False})
+            assert [item["id"] for item in combined["records"]] == [record_id]
+            exclusive = await call(session, "find_points", {"date_field": "created_at", "end_at": created})
+            assert exclusive["records"] == []
+            checks.append("Frozen advanced filters combine inclusive UTC dates, exclusive end dates, save counts and existing filters")
+            before_count_read = snapshot()
+            save_counts = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "points/save-counts", "arguments": {}}})
+            assert save_counts == {"status": 200, "data": {"total": 2, "once": 1, "repeated": 1}}
+            scoped_counts = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "points/save-counts", "arguments": {"favorite": True, "viewed": False,
+                    "language": "en", "date_field": "created_at", "start_at": created, "end_at": just_after_created}}})
+            assert scoped_counts == {"status": 200, "data": {"total": 1, "once": 0, "repeated": 1}}
+            assert snapshot() == before_count_read
+            checks.append("Frozen save-count option totals use the other filter scope without changing records or adding an MCP tool")
+            before_expansion = snapshot()
+            expansion_versions = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}})
+            first_view_rows = None
+            for _ in range(2):
+                viewed = await call(session, "memory_app_request", {"route": "api", "payload": {
+                    "action": "points/view", "arguments": {"record_id": record_id}}})
+                assert viewed == {"status": 200, "data": {"status": "recorded", "record_id": record_id, "viewed": True}}
+                view_rows = snapshot()["knowledge_views"]
+                if first_view_rows is None:
+                    first_view_rows = view_rows
+                else:
+                    assert view_rows == first_view_rows, "Reopening must preserve the first viewed_at timestamp"
+            assert len(first_view_rows) == 1 and first_view_rows[0][0] == record_id
+            after_expansion = snapshot()
+            assert {name: rows for name, rows in after_expansion.items() if name != "knowledge_views"} == {
+                name: rows for name, rows in before_expansion.items() if name != "knowledge_views"}
+            assert await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "changes/read", "arguments": {}}}) == expansion_versions
+            assert (await call(session, "find_points", {"keyword": "approach"}))["records"][0] == repeated[0]
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": True}))["records"]] == [record_id]
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": False}))["records"]] == [saved["results"][1]["id"]]
+            checks.append("Frozen first-expanded-view metadata is idempotent and filterable without changing learning records or versions")
             priority_queue = await call(session, "review_queue", {"language": "en"})
             assert priority_queue["records"][0]["review_reason"] == "repeated_question"
             checks.append("Repeated words merge meanings, move to the top, count once per encounter and gain review priority without retry inflation")
@@ -174,7 +257,7 @@ async def exercise(archive):
                 export = await call(session, "export_points", {"request": {"format": kind}})
                 assert export["count"] == 2 and export["format"] == kind, export
                 assert Path(export["path"]).is_file()
-            checks.append("Frozen MCP exposes 24 tools and saves multilingual data, reviews, preferences, page assets and all five exports")
+            checks.append("Frozen MCP exposes 26 tools and saves multilingual data, reviews, preferences, page assets and all five exports")
             with urlopen(Request(page["url"] + "api", data=json.dumps({
                 "action": "exports/history", "arguments": {},
             }).encode(), headers={"Content-Type": "application/json", "X-Language-Memory": "1"})) as response:
@@ -213,7 +296,13 @@ async def exercise(archive):
         async with stdio_client(parameters(), errlog=error_log) as streams, ClientSession(*streams) as session:
             await session.initialize()
             assert (await call(session, "get_settings"))["ui_language"] == "fr"
+            reopened_view = await call(session, "memory_app_request", {"route": "api", "payload": {
+                "action": "history/view/read", "arguments": {}}})
+            assert reopened_view["status"] == 200 and reopened_view["data"]["filter_key"] == view_key
+            assert reopened_view["data"]["view"] == history_view
+            checks.append("Frozen private library position survives upgrade and restart without changing learning records or preferences")
             assert (await call(session, "find_points", {"scene": "Problem solving", "language": "en"}))["records"][0]["id"] == record_id
+            assert [item["id"] for item in (await call(session, "find_points", {"viewed": True, "min_encounters": 2}))["records"]] == [record_id]
             resumed = (await call(session, "get_study", {"language": "en"}))["session"]
             assert resumed["current"]["prompt"] == "Explain the current note."
             assert resumed["current"]["assisted"] is True

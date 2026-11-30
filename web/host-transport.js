@@ -1,3 +1,6 @@
+import { MAX_AUDIO_BYTES, audioMimeType } from "./pronunciation.js";
+import { feedbackMailto } from "./feedback-contact.js";
+
 // Only the MCP entry imports this adapter. Standalone pages need no host SDK.
 export function createHostTransport(app) {
   async function call(route, payload) {
@@ -13,8 +16,25 @@ export function createHostTransport(app) {
       const result = await app.openLink({ url });
       if (result?.isError) throw new Error("unavailable");
     },
+    async openFeedback(url) {
+      const target = feedbackMailto(url);
+      if (!app.getHostCapabilities()?.openLinks) throw new Error("unavailable");
+      const result = await app.openLink({ url: target });
+      if (result?.isError) throw new Error("unavailable");
+    },
     async request(route, payload) {
       const reply = await call(route, payload);
+      if (route === "audio" && reply.status === 200) {
+        const audio = reply.audio;
+        const type = audioMimeType(audio?.mime_type);
+        if (typeof audio.blob !== "string" || !audio.blob.length ||
+            audio.blob.length > 4 * Math.ceil(MAX_AUDIO_BYTES / 3)) throw new Error("speechUnavailable");
+        let bytes;
+        try { bytes = Uint8Array.from(atob(audio.blob), (character) => character.charCodeAt(0)); }
+        catch { throw new Error("speechUnavailable"); }
+        if (!bytes.length || bytes.length > MAX_AUDIO_BYTES) throw new Error("speechUnavailable");
+        return new Response(bytes, { headers: { "Content-Type": type, "Content-Length": String(bytes.length) } });
+      }
       if (reply.file && reply.status === 200) {
         const file = reply.file;
         return new Response(Uint8Array.from(atob(file.blob), (c) => c.charCodeAt(0)), {
@@ -25,12 +45,14 @@ export function createHostTransport(app) {
       }
       return Response.json(reply.data, { status: reply.status });
     },
-    async download(blob, filename, receipt) {
+    async download(blob, filename, receipt, { expectedEpoch, assertCurrent = () => {} } = {}) {
+      assertCurrent();
       if (app.getHostCapabilities()?.downloadFile) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         let binary = "";
         for (let start = 0; start < bytes.length; start += 8192)
           binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+        assertCurrent();
         const result = await app.downloadFile({ contents: [{ type: "resource", resource: {
           uri: `file:///${encodeURIComponent(filename)}`, mimeType: blob.type, blob: btoa(binary),
         } }] });
@@ -47,7 +69,11 @@ export function createHostTransport(app) {
       }
       // Keep the same delivery semantics as the loopback download endpoint.
       // Receipt failure must not misreport an already delivered file as failed.
-      await call("export_complete", { receipt }).catch(() => {});
+      // The original account may have changed while the host's save dialog was
+      // open. A delivered file cannot be recalled, but its receipt stays bound.
+      try { assertCurrent(); } catch { return; }
+      await call("export_complete", { receipt,
+        ...(expectedEpoch === undefined ? {} : { expected_epoch: expectedEpoch }) }).catch(() => {});
     },
   };
 }

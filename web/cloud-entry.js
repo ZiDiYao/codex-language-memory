@@ -5,6 +5,7 @@ import { auth0Options, CloudSession, completeCloudCallback } from "./cloud-auth.
 import { createCloudTransport, validateCloudConfig } from "./cloud-transport.js";
 import { createCloudProfile, loginRedirectOptions } from "./cloud-profile.js";
 import { openDialog, closeDialog } from "./motion.js";
+import { createBrowserHistoryStorage } from "./history-position.js";
 
 const $ = (selector) => document.querySelector(selector);
 const locale = detectCloudLocale(navigator.languages || [navigator.language]);
@@ -31,14 +32,14 @@ function sessionMessage(key, login = true) {
 translateShell();
 status("cloudLoading");
 // Browser back/forward caching must not restore a previous account's library.
-window.addEventListener("pagehide", () => { $("main").hidden = true; });
+window.addEventListener("pagehide", () => { runtime?.saveHistoryPosition?.(); runtime?.stopPronunciation?.(); runtime?.activity?.invalidate(); runtime?.invalidateLearningInstructions?.(); runtime?.invalidateSavedCounts?.(); runtime?.invalidateFeedbackContact?.(); $("main").hidden = true; });
 window.addEventListener("pageshow", (event) => { if (event.persisted) window.location.reload(); });
 let client;
 let session;
 let runtime;
 let navigating = false;
 const profile = createCloudProfile({
-  trigger: $("#cloud-profile-open"), panel: $("#cloud-profile"), closeButton: $("#cloud-profile-close"),
+  trigger: $("#cloud-profile-open"), panel: $("#cloud-profile"),
   primary: $("#cloud-profile-name"), secondary: $("#cloud-profile-email"),
   statusNode: $("#cloud-profile-status"), t, openDialog, closeDialog,
 });
@@ -84,6 +85,12 @@ async function initialize() {
     session = new CloudSession(client, {
       issuer: `https://${config.auth0Domain}/`,
       onRequired: (reason) => {
+        runtime?.stopPronunciation?.();
+        runtime?.activity?.invalidate();
+        runtime?.invalidateLearningInstructions?.();
+        runtime?.invalidateHistoryPosition?.();
+        runtime?.invalidateSavedCounts?.();
+        runtime?.invalidateFeedbackContact?.();
         profile.setStatus("accountSignedOut");
         sessionMessage(reason === "accountChanged" ? "cloudAccountChanged" : "cloudSessionExpired");
       },
@@ -97,11 +104,14 @@ async function initialize() {
     if (!(await client.isAuthenticated())) { status("cloudLoginHelp"); return; }
     await session.getToken();
     profile.setStatus("accountSignedIn");
-    profile.setUser(await client.getUser());
+    const user = await client.getUser();
+    profile.setUser(user);
     runtime = {
       ...createCloudTransport({ apiBaseUrl: config.apiBaseUrl, session }),
       beforeAccountChange: async () => true,
       isPaused: () => session.blocked,
+      historyStorage: createBrowserHistoryStorage({ apiBaseUrl: config.apiBaseUrl,
+        issuer: `https://${config.auth0Domain}/`, subject: user?.sub }),
     };
     globalThis.languageMemoryRuntime = runtime;
     $("#cloud-auth").hidden = true;

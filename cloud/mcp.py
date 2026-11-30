@@ -12,7 +12,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from cloud.auth import current_principal
-from store import (CaptureMode, Kind, Language, Limit, Patch, RecordId, RequestId,
+from store import (CaptureMode, EncounterBound, Kind, Language, Limit, Patch, QueryDateField, QueryDatetime, RecordId, RequestId,
                    Review, Revision, SceneName, SettingsPatch, Status, Title)
 
 log = logging.getLogger(__name__)
@@ -89,17 +89,25 @@ def create_mcp(settings, repository_factory: Callable, verifier):
     async def find_points(
         keyword: Title | None = None, kind: Kind | None = None, scene: SceneName | None = None,
         language: Language | None = None, status: Status | None = None,
+        favorite: Annotated[bool, Field(strict=True)] | None = None,
+        date_field: QueryDateField = "last_seen_at",
+        start_at: QueryDatetime | None = None,
+        end_at: QueryDatetime | None = None,
+        min_encounters: EncounterBound | None = None,
+        max_encounters: EncounterBound | None = None,
+        viewed: Annotated[bool, Field(strict=True)] | None = None,
         limit: Limit = 10, offset: Annotated[int, Field(ge=0)] = 0,
         include_variants: bool = False,
         cursor: Annotated[str, Field(max_length=300)] | None = None,
         needs_enrichment: bool = False,
     ) -> dict[str, Any]:
-        """Search this learner's notes; combine scene, type and language filters.
+        """Search this learner's notes; combine scene, type, language and favorite filters.
         Follow next_cursor to continue. Read current notes without creating encounters.
         """
         return await call("query", keyword=keyword, kind=kind, scene=scene, language=language,
-                          status=status, limit=limit, offset=offset, include_variants=include_variants,
-                          cursor=cursor, needs_enrichment=needs_enrichment)
+                          status=status, favorite=favorite, limit=limit, offset=offset, include_variants=include_variants,
+                          cursor=cursor, needs_enrichment=needs_enrichment, date_field=date_field, start_at=start_at,
+                          end_at=end_at, min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
 
     @server.tool(annotations=read)
     async def list_scenes(

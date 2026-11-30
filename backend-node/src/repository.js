@@ -2,9 +2,13 @@ import { timestamp } from './database.js';
 import { encode, fingerprint, fingerprintAscii, normalized, serializeRecord, mergeSense } from './parity.js';
 import { uniqueScenes, inferScenes } from './scenes.js';
 import { validatePoint, validatePatch, validateReview, settingsWithDefaults,
-  validateSettingsPatch, validateRequestId, validateDatabaseText, ValidationError } from './schemas.js';
+  validateSettingsPatch, validateRequestId, validateDatabaseText, validateObservation, advancedQuery, parse, ValidationError } from './schemas.js';
 import { ALGORITHM, advance, memorySnapshot, recallRating } from './learning.js';
 import { importDesktopSnapshot } from './desktop-import.js';
+import { readActivity, recordActivityEvents } from './activity.js';
+import { deletedCaptureResults, scrubImportArchive } from './point-deletion.js';
+import { prepareQuizMaterial, quizPreview, quizStart, quizRead, quizAnswer, quizNext, quizAudioPoint, quizAbandon } from './quiz.js';
+import { readFeedbackContact } from './feedback.js';
 
 const json = (value) => JSON.stringify(value);
 const now = () => timestamp(new Date());
@@ -20,10 +24,21 @@ const idValue = (value) => {
 const pointColumns = ['identity_key', 'kind', 'language', 'title', 'title_key', 'sense_key',
   'meaning', 'context', 'corrected_sentence', 'explanation', 'examples', 'additional_senses',
   'note', 'search_text', 'scenes_custom', 'created_at', 'last_seen_at', 'encounter_count',
-  'repeat_priority', 'status', 'last_reviewed_at', 'last_review_result'];
+  'repeat_priority', 'status', 'last_reviewed_at', 'last_review_result', 'favorite'];
 const jsonColumns = new Set(['examples', 'additional_senses']);
 const compactExamples = (examples) => examples.map((example) => Object.fromEntries(
   Object.entries(example).filter(([, value]) => value != null)));
+const needsEnrichment = point => point.note == null
+  && (!point.explanation || new Set(point.examples.map(example => normalized(example.text))).size < 2);
+function applyAdvancedFilters(input, { clauses, add }) {
+  const { date_field, start_at, end_at, min_encounters, max_encounters, viewed } = input;
+  if (start_at != null) clauses.push(`p.${date_field}>=${add(start_at)}::timestamptz`);
+  if (end_at != null) clauses.push(`p.${date_field}<${add(end_at)}::timestamptz`);
+  if (min_encounters != null) clauses.push(`p.encounter_count>=${add(min_encounters)}::bigint`);
+  if (max_encounters != null) clauses.push(`p.encounter_count<=${add(max_encounters)}::bigint`);
+  if (viewed != null) clauses.push(`${viewed ? '' : 'NOT '}EXISTS(SELECT 1 FROM lm_point_views pv
+    WHERE pv.tenant_id=$1 AND pv.point_id=p.id)`);
+}
 
 export function tenantIdentity(principal) {
   if (!principal || typeof principal.issuer !== 'string' || !principal.issuer
@@ -43,12 +58,12 @@ export class Repository {
     this.subject = principal.subject;
   }
 
-  async transaction(write, operation) {
+  async transaction(write, operation, { ensureTenant = true } = {}) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
       let result = await client.query('SELECT * FROM lm_tenants WHERE id=$1', [this.tenantId]);
-      if (!result.rowCount) {
+      if (!result.rowCount && ensureTenant) {
         await client.query(`INSERT INTO lm_tenants
           (id,issuer,subject,settings,content_version,preferences_version)
           VALUES ($1,$2,$3,'{}'::jsonb,0,0) ON CONFLICT(id) DO NOTHING`,
@@ -77,6 +92,14 @@ export class Repository {
     return importDesktopSnapshot(this, snapshot);
   }
 
+  async activity(query = {}) {
+    return this.transaction(false, client => readActivity(client, this.tenantId, query));
+  }
+
+  async activity_events(events) {
+    return this.transaction(true, client => recordActivityEvents(client, this.tenantId, events));
+  }
+
   async settings(patch = null) {
     const changes = patch == null ? null : validateSettingsPatch(patch);
     return this.transaction(changes != null, async (client, tenant) => {
@@ -94,9 +117,14 @@ export class Repository {
   }
 
   async versions() {
-    return this.transaction(false, async (_, tenant) => ({
-      content: tenant.content_version, preferences: tenant.preferences_version,
-    }));
+    return this.transaction(false, async (client, tenant) => {
+      // The existing (tenant_id, id) unique index supports a bounded reverse
+      // lookup. Only this UI changes read needs the current record watermark.
+      const latest = (await client.query('SELECT id FROM lm_points WHERE tenant_id=$1 ORDER BY id DESC LIMIT 1',
+        [this.tenantId])).rows[0];
+      return { content: tenant.content_version, preferences: tenant.preferences_version,
+        latest_point_id: latest?.id ?? 0 };
+    });
   }
 
   async point(client, id) {
@@ -127,9 +155,13 @@ export class Repository {
   }
 
   async record(client, point) {
-    return serializeRecord({ ...point, scenes: await this.labels(client, point.id),
+    const result = serializeRecord({ ...point, scenes: await this.labels(client, point.id),
       created_at: timestamp(point.created_at), last_seen_at: timestamp(point.last_seen_at),
       last_reviewed_at: timestamp(point.last_reviewed_at) });
+    const latest = (await client.query('SELECT state FROM lm_enrichment_jobs WHERE tenant_id=$1 AND point_id=$2 ORDER BY id DESC LIMIT 1',
+      [this.tenantId, point.id])).rows[0];
+    result.enrichment_state = point.note != null ? 'ready' : latest?.state ?? 'ready';
+    return result;
   }
 
   searchText(point) {
@@ -138,14 +170,22 @@ export class Repository {
   }
 
   async persistPoint(client, point, insert = false) {
-    const values = [this.tenantId, ...pointColumns.map((key) => jsonColumns.has(key) ? json(point[key]) : point[key])];
-    const slots = pointColumns.map((key, index) => `$${index + 2}${jsonColumns.has(key) ? '::jsonb' : ''}`);
+    // Omitted favorites use the DB default; legacy rows may predate the column.
+    const columns = pointColumns.filter(key => key !== 'favorite' || Object.hasOwn(point, key));
+    const values = [this.tenantId, ...columns.map((key) => jsonColumns.has(key) ? json(point[key]) : point[key])];
+    const slots = columns.map((key, index) => `$${index + 2}${jsonColumns.has(key) ? '::jsonb' : ''}`);
     const statement = insert
-      ? `INSERT INTO lm_points(tenant_id,${pointColumns.join(',')}) VALUES($1,${slots.join(',')}) RETURNING *`
-      : `UPDATE lm_points SET ${pointColumns.map((key, index) => `${key}=${slots[index]}`).join(',')}
+      ? `INSERT INTO lm_points(tenant_id,${columns.join(',')}) VALUES($1,${slots.join(',')}) RETURNING *`
+      : `UPDATE lm_points SET ${columns.map((key, index) => `${key}=${slots[index]}`).join(',')}
           WHERE tenant_id=$1 AND id=$${values.length + 1} RETURNING *`;
     if (!insert) values.push(point.id);
-    return (await client.query(statement, values)).rows[0];
+    const persisted = (await client.query(statement, values)).rows[0];
+    // An old-schema migration fixture can still create its baseline records.
+    // Production readiness requires the quiz tables before traffic is accepted.
+    if (['word', 'expression'].includes(persisted.kind) && (persisted.meaning || persisted.explanation)
+        && (await client.query("SELECT to_regclass('lm_quiz_materials') AS name")).rows[0].name != null)
+      await prepareQuizMaterial(client, this.tenantId, persisted);
+    return persisted;
   }
 
   async save(requestId, items, source = 'automatic') {
@@ -248,11 +288,107 @@ export class Repository {
     });
   }
 
+  /** Minimal observations are durable before any model runs. Never invent study content. */
+  async observeWithContext(requestId, items, source = 'automatic') {
+    return this.observe(requestId, items, source, true);
+  }
+
+  async observe(requestId, items, source = 'automatic', includeContext = false) {
+    validateRequestId(requestId);
+    if (!['automatic', 'explicit'].includes(source) || !Array.isArray(items) || !items.length || items.length > 20)
+      throw new ValidationError();
+    const digest = fingerprintAscii({ format: 'observation-v1', source, items });
+    return this.transaction(true, async (client, tenant) => {
+      const settings = settingsWithDefaults(tenant.settings);
+      // Return preferences from the same verified tenant/transaction, including
+      // on replay. Receipts contain capture outcomes, never stale preferences.
+      const respond = (value) => includeContext ? { ...value, _context: {
+        enabled: settings.enabled, enabled_types: [...settings.enabled_types],
+        first_language: settings.first_language, explanation_language: settings.explanation_language,
+        ...(settings.english_learning_instructions ? { english_learning_instructions: settings.english_learning_instructions } : {}),
+      } } : value;
+      const receipt = (await client.query('SELECT * FROM lm_save_requests WHERE tenant_id=$1 AND request_id=$2',
+        [this.tenantId, requestId])).rows[0];
+      if (receipt) {
+        if (receipt.fingerprint !== digest) return respond({ status: 'failed', error: 'request_id_conflict' });
+        const results = clone(receipt.results);
+        for (const result of results) if (result.id && !await this.point(client, result.id)) result.deleted = true;
+        return respond({ status: 'processed', replayed: true, results });
+      }
+      if (!settings.enabled) return respond({ status: 'paused', results: [] });
+      const results = [], seen = new Set(), occurredAt = now();
+      for (const [index, raw] of items.entries()) {
+        let input;
+        try { input = validateObservation(raw); }
+        catch { results.push({ index, status: 'failed', error: 'invalid_request' }); continue; }
+        if (!settings.enabled_types.includes(input.kind)) {
+          results.push({ index, status: 'skipped', reason: 'type_disabled' }); continue;
+        }
+        // The target is supplied by Codex. Backend normalization performs exact deduplication;
+        // model-generated content cannot rename that target or alter its language/type.
+        const identity = this.identity(input.kind, input.language, input.title, 'observed');
+        if (seen.has(identity)) { results.push({ index, status: 'failed', error: 'duplicate_in_batch' }); continue; }
+        seen.add(identity);
+        let point = (await client.query('SELECT * FROM lm_points WHERE tenant_id=$1 AND identity_key=$2',
+          [this.tenantId, identity])).rows[0];
+        // Older rich non-word captures have semantic keys. Reuse a single unambiguous
+        // normalized target rather than creating a second card for that same target.
+        if (!point && input.kind !== 'word') {
+          const matches = (await client.query(`SELECT * FROM lm_points WHERE tenant_id=$1 AND kind=$2 AND language=$3 AND title_key=$4 LIMIT 2`,
+            [this.tenantId, input.kind, input.language, normalized(input.title)])).rows;
+          if (matches.length === 1) point = matches[0];
+          else if (matches.length > 1) { results.push({ index, status: 'failed', error: 'ambiguous_identity' }); continue; }
+        }
+        let action;
+        if (!point) {
+          point = { ...input, identity_key: identity, title_key: normalized(input.title), sense_key: 'observed',
+            meaning: '', explanation: null, examples: [], additional_senses: [], note: null, scenes_custom: false,
+            created_at: occurredAt, last_seen_at: occurredAt, encounter_count: 1, repeat_priority: 0,
+            status: 'new', last_reviewed_at: null, last_review_result: null };
+          point.search_text = this.searchText(point);
+          point = await this.persistPoint(client, point, true);
+          action = 'added';
+        } else {
+          // Only actual captures change encounters. Enrichment does not call this method.
+          point.encounter_count++;
+          point.repeat_priority++;
+          point.last_seen_at = occurredAt;
+          point = await this.persistPoint(client, point);
+          action = 'merged';
+        }
+        await client.query(`INSERT INTO lm_encounters(tenant_id,point_id,request_id,occurred_at,context,source)
+          VALUES($1,$2,$3,$4,$5,$6)`, [this.tenantId, point.id, requestId, occurredAt, input.context, source]);
+        let state = 'ready';
+        if (point.note == null) {
+          // Tenant locking also serializes worker claims. An identical pending job
+          // will read current preferences when claimed, so one job can serve these
+          // separate real encounters. Processing/completed jobs have a prior
+          // settings/content snapshot and are deliberately not reused here.
+          const pending = (await client.query(`SELECT id FROM lm_enrichment_jobs
+            WHERE tenant_id=$1 AND point_id=$2 AND state='pending' AND input=$3::jsonb LIMIT 1`,
+          [this.tenantId, point.id, json(input)])).rows[0];
+          if (!pending) await client.query(`INSERT INTO lm_enrichment_jobs(tenant_id,point_id,request_id,input)
+            VALUES($1,$2,$3,$4::jsonb)`, [this.tenantId, point.id, requestId, json(input)]);
+          state = 'pending';
+        }
+        await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [this.tenantId]);
+        results.push({ index, status: action, id: point.id, encounter_count: point.encounter_count, enrichment_state: state });
+      }
+      await client.query('INSERT INTO lm_save_requests(tenant_id,request_id,fingerprint,results) VALUES($1,$2,$3,$4::jsonb)',
+        [this.tenantId, requestId, digest, json(results)]);
+      return respond({ status: 'processed', replayed: false, results });
+    });
+  }
+
   filters(input = {}, values = [this.tenantId]) {
     const clauses = ['p.tenant_id=$1'];
     const add = (value) => { values.push(value); return `$${values.length}`; };
     validateDatabaseText(input);
     for (const column of ['kind', 'status']) if (input[column] != null) clauses.push(`p.${column}=${add(input[column])}`);
+    if (input.favorite != null) {
+      if (typeof input.favorite !== 'boolean') throw new ValidationError();
+      clauses.push(`p.favorite=${add(input.favorite)}`);
+    }
     if (input.language != null) {
       const language = input.language.toLowerCase();
       clauses.push(input.include_variants
@@ -266,17 +402,23 @@ export class Repository {
   }
 
   async query(input = {}) {
-    const scopeInput = { keyword: null, kind: null, language: null, status: null, scene: null,
-      limit: 10, offset: 0, include_variants: false, cursor: null, needs_enrichment: false, ...input };
-    const { keyword, kind, language, status, scene, offset, cursor, include_variants, needs_enrichment } = scopeInput;
+    const advanced = parse(advancedQuery, Object.fromEntries(Object.keys(advancedQuery.shape)
+      .filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]])));
+    const scopeInput = { keyword: null, kind: null, language: null, status: null, scene: null, favorite: null,
+      limit: 10, offset: 0, include_variants: false, cursor: null, needs_enrichment: false, ...input, ...advanced };
+    const { keyword, kind, language, status, scene, favorite = null, offset, cursor, include_variants, needs_enrichment } = scopeInput;
+    const { date_field, start_at, end_at, min_encounters, max_encounters, viewed } = advanced;
     const limit = limitValue(scopeInput.limit);
     if (!Number.isInteger(offset) || offset < 0) throw new ValidationError();
-    const { clauses, values, add } = this.filters(scopeInput);
+    const filter = this.filters(scopeInput);
+    const { clauses, values, add } = filter;
+    applyAdvancedFilters(advanced, filter);
     const term = normalized(keyword ?? '');
     const termSlot = term ? add(term) : null;
     const rank = term ? `CASE WHEN p.title_key=${termSlot} THEN 0 WHEN starts_with(p.title_key,${termSlot}) THEN 1
       WHEN strpos(p.title_key,${termSlot})>0 THEN 2 ELSE 3 END` : '0';
-    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment]);
+    const scope = fingerprint([this.tenantId, term, kind, language, status, scene, include_variants, needs_enrichment, favorite,
+      date_field, start_at, end_at, min_encounters, max_encounters, viewed]);
     const outer = [];
     if (cursor != null) {
       try {
@@ -295,8 +437,7 @@ export class Repository {
         ORDER BY search_rank ASC,last_seen_at DESC,id DESC`;
       let rows;
       if (needs_enrichment) {
-        rows = (await client.query(statement, values)).rows.filter((point) => point.note == null
-          && (!point.explanation || new Set(point.examples.map((e) => normalized(e.text))).size < 2))
+        rows = (await client.query(statement, values)).rows.filter(needsEnrichment)
           .slice(offset, offset + limit + 1);
       } else {
         rows = (await client.query(`${statement} LIMIT ${add(limit + 1)} OFFSET ${add(offset)}`, values)).rows;
@@ -311,11 +452,45 @@ export class Repository {
     });
   }
 
+  async save_counts(input = {}) {
+    const scope = parse('saveCountScope', input);
+    // Normal counts need one aggregate statement. The legacy readiness filter
+    // needs Python-compatible Unicode normalization; serialize content writes
+    // only for that scope, then aggregate its eligible IDs in SQL. View metadata
+    // is evaluated by the final statement, never by an earlier view snapshot.
+    return this.transaction(scope.needs_enrichment, async (client, tenant) => {
+      if (!tenant) return { total: 0, once: 0, repeated: 0 };
+      const filter = this.filters(scope);
+      const { clauses, values, add } = filter;
+      applyAdvancedFilters(scope, filter);
+      if (scope.needs_enrichment) {
+        const points = (await client.query('SELECT id,note,explanation,examples FROM lm_points WHERE tenant_id=$1', [this.tenantId])).rows;
+        clauses.push(`p.id=ANY(${add(points.filter(needsEnrichment).map(point => point.id))}::integer[])`);
+      }
+      return (await client.query(`SELECT COUNT(*)::integer AS total,
+        (COUNT(*) FILTER (WHERE p.encounter_count=1))::integer AS once,
+        (COUNT(*) FILTER (WHERE p.encounter_count>1))::integer AS repeated
+        FROM lm_points p WHERE ${clauses.join(' AND ')}`, values)).rows[0];
+    }, { ensureTenant: false });
+  }
+
   async getPoint(id) {
     idValue(id);
     return this.transaction(false, async (client) => {
       const point = await this.point(client, id);
       return point ? { status: 'found', record: await this.record(client, point) } : { status: 'not_found' };
+    });
+  }
+
+  async record_view(id) {
+    idValue(id);
+    return this.transaction(false, async client => {
+      // Keep the owned point alive until this insert commits without changing it.
+      const point = (await client.query('SELECT id FROM lm_points WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE', [this.tenantId, id])).rows[0];
+      if (!point) return { status: 'not_found' };
+      await client.query(`INSERT INTO lm_point_views(tenant_id,point_id) VALUES($1,$2)
+        ON CONFLICT(tenant_id,point_id) DO NOTHING`, [this.tenantId, id]);
+      return { status: 'recorded', record_id: id, viewed: true };
     });
   }
 
@@ -357,8 +532,26 @@ export class Repository {
   async delete(id) {
     idValue(id);
     return this.transaction(true, async (client) => {
+      const receipts = (await client.query(`SELECT request_id,results FROM lm_save_requests WHERE tenant_id=$1
+        AND results @> $2::jsonb`, [this.tenantId, json([{ id }])])).rows;
+      for (const receipt of receipts) await client.query('UPDATE lm_save_requests SET results=$3::jsonb WHERE tenant_id=$1 AND request_id=$2',
+        [this.tenantId, receipt.request_id, json(deletedCaptureResults(receipt.results, new Set([id])))]);
+      await client.query(`UPDATE lm_review_requests SET result='{"status":"deleted","deleted":true}'::jsonb
+        WHERE tenant_id=$1 AND result->>'record_id'=$2`, [this.tenantId, String(id)]);
+      const archives = (await client.query(`SELECT source_id,snapshot,result FROM lm_desktop_imports WHERE tenant_id=$1
+        AND EXISTS(SELECT 1 FROM jsonb_each(result->'point_id_map') mapping WHERE mapping.value=$2::jsonb)`,
+      [this.tenantId, json(id)])).rows;
+      for (const archive of archives) {
+        const cleaned = scrubImportArchive(archive.snapshot, archive.result, id);
+        if (cleaned) await client.query('UPDATE lm_desktop_imports SET snapshot=$3::jsonb,result=$4::jsonb WHERE tenant_id=$1 AND source_id=$2',
+          [this.tenantId, archive.source_id, json(cleaned.snapshot), json(cleaned.result)]);
+      }
       const result = await client.query('DELETE FROM lm_points WHERE tenant_id=$1 AND id=$2', [this.tenantId, id]);
-      if (result.rowCount) await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [this.tenantId]);
+      if (result.rowCount) {
+        await client.query(`DELETE FROM lm_scenes s WHERE s.tenant_id=$1 AND NOT EXISTS
+          (SELECT 1 FROM lm_point_scenes ps WHERE ps.tenant_id=s.tenant_id AND ps.scene_key=s.key)`, [this.tenantId]);
+        await client.query('UPDATE lm_tenants SET content_version=content_version+1 WHERE id=$1', [this.tenantId]);
+      }
       return { status: result.rowCount ? 'deleted' : 'not_found', id };
     });
   }
@@ -451,7 +644,8 @@ export class Repository {
     return this.transaction(false, async (client) => {
       const rows = (await client.query(`SELECT p.*,m.card,m.due_at,m.rated_reviews FROM lm_points p
         LEFT JOIN lm_memory_states m ON m.tenant_id=$1 AND m.point_id=p.id WHERE ${clauses.join(' AND ')}`, values)).rows
-        .filter((point) => point.note == null || normalized(point.note));
+        .filter((point) => point.note != null ? Boolean(normalized(point.note))
+          : Boolean(point.explanation && new Set(point.examples.map(example => normalized(example.text))).size >= 2));
       const due = rows.filter((p) => p.due_at != null && timestamp(p.due_at) <= occurredAt);
       const upcoming = rows.filter((p) => p.due_at != null && timestamp(p.due_at) > occurredAt);
       const counts = { eligible: rows.length, due: due.length, unassessed: rows.filter((p) => p.card == null).length, upcoming: upcoming.length };
@@ -478,4 +672,14 @@ export class Repository {
   get_point(id) { return this.getPoint(id); }
   record_review(id, requestId, review) { return this.recordReview(id, requestId, review); }
   reviewQueue(input) { return this.review(input); }
+  quiz_preview(input, options) { return quizPreview(this, input, options); }
+  quiz_start(input, options) { return quizStart(this, input, options); }
+  quiz_read(id) { return quizRead(this, id); }
+  quiz_audio_point(id, questionId) { return quizAudioPoint(this, id, questionId); }
+  quiz_answer(id, input) { return quizAnswer(this, id, input); }
+  quiz_next(id, input) { return quizNext(this, id, input); }
+  quiz_abandon(id) { return quizAbandon(this, id); }
+
+  // Reading app configuration must not create a tenant or learning evidence.
+  feedback_contact() { return readFeedbackContact(this.pool); }
 }

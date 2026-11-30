@@ -1,0 +1,537 @@
+import { Picker } from "./picker.js";
+import { DateRange } from "./date-range.js";
+import { openDialog, closeDialog } from "./motion.js";
+import { sceneLabel, sceneSelection } from "./scene-model.js";
+import { QuizRun, QUIZ_MODES, QUIZ_CUES, QUIZ_KINDS, quizSelection } from "./quiz-model.js";
+import { QuizSuccessSound } from "./quiz-sound.js";
+import { QuizProgress } from "./quiz-progress.js";
+
+const modeKeys = { random: "quizRandom", image: "quizImage", audio: "quizAudio", meaning: "quizMeaning", combined: "quizCombined" };
+
+/** One shared modal configures and presents a server-owned vocabulary round. */
+export class QuizDialog {
+  constructor(root, helpers) {
+    this.root = root;
+    Object.assign(this, { getSource: () => 0, stopAudio: () => {}, ...helpers });
+    this.pick = (name) => root.querySelector(`#quiz-${name}`);
+    this.view = "setup";
+    this.mode = "random";
+    this.cues = new Set(QUIZ_CUES);
+    this.generation = this.previewVersion = this.sceneVersion = 0;
+    this.sceneCatalog = [];
+    this.pickers = {};
+    for (const name of ["review", "type", "language", "saved", "scene", "count"]) {
+      this.pickers[name] = new Picker(this.pick(name), {
+        label: name, value: name === "saved" ? "saved" : name === "count" ? "10" : "", onChange: () => {
+          if (name === "language" || name === "type") void this.loadScenes();
+          else void this.refreshPreview();
+        },
+      });
+    }
+    this.dates = new DateRange(this.pick("range"), {
+      t: this.t, getLocale: this.getLocale, onChange: () => void this.refreshPreview(),
+      onOpenChange: () => this.updateControls(),
+    });
+    this.progress = new QuizProgress({ fill: this.pick("progress-fill"), head: this.pick("progress-head"), streak: this.pick("progress-streak") });
+    this.run = new QuizRun({
+      api: this.api, getSource: this.getSource,
+      canCommit: () => this.root.open && !this.root.dataset.closing,
+      onChange: () => this.renderRun(),
+    });
+    this.successSound = helpers.successSound || new QuizSuccessSound({ canPlay: () => this.root.open && !this.root.dataset.closing
+      && this.view === "round" && this.run.sessionSource === this.getSource() });
+    this.pick("setup").addEventListener("submit", (event) => { event.preventDefault(); void this.start(); });
+    this.pick("answer-form").addEventListener("submit", (event) => { event.preventDefault(); void this.answer(); });
+    this.pick("unknown").addEventListener("click", () => void this.answer("unknown"));
+    this.pick("answer").addEventListener("input", () => this.updateControls());
+    this.pick("next").addEventListener("click", () => void this.next());
+    this.pick("retry").addEventListener("click", () => void (this.sceneError ? this.loadScenes() : this.refreshPreview()));
+    this.pick("new").addEventListener("click", () => this.configure());
+    this.pick("finish").addEventListener("click", () => void closeDialog(this.root));
+    this.pick("back").addEventListener("click", () => this.configure());
+    this.pick("play-audio").addEventListener("click", () => {
+      const recordId = this.run.session?.question?.record_id;
+      if (!recordId || this.run.busy) return;
+      this.audioFailed = false;
+      this.renderFeedback();
+      Promise.resolve(this.playAudio?.(recordId, this.pick("play-audio"))).catch(() => this.audioError());
+    });
+    root.addEventListener("close", () => this.closed());
+    this.relabel();
+  }
+
+  isCurrent(version, type = "generation", source = this.getSource()) {
+    return version === this[type] && source === this.getSource() && this.root.open && !this.root.dataset.closing;
+  }
+
+  closed() {
+    if (this.root.open) return; // Ignore a queued close event from an older opening.
+    ++this.generation; ++this.previewVersion; ++this.sceneVersion;
+    this.successSound?.reset();
+    this.progress?.reset();
+    void this.run.abandon();
+    this.dates.close();
+    Object.values(this.pickers).forEach((picker) => picker.close());
+    this.stopAudio();
+  }
+
+  async open() {
+    const source = this.getSource();
+    if (!(await this.flushEditors()) || source !== this.getSource()) return;
+    this.stopAudio();
+    this.successSound?.reset();
+    this.progress?.reset();
+    void this.run.abandon();
+    this.questionId = null;
+    this.pick("answer").value = "";
+    if (!this.initialized) {
+      const current = this.getFilters();
+      this.pickers.language.setValue(current.language || "");
+      this.pickers.scene.setValue(current.scene || "");
+      this.initialized = true;
+    }
+    ++this.generation;
+    this.view = "setup";
+    this.audioFailed = false;
+    this.statusKey = null;
+    this.relabel();
+    openDialog(this.root);
+    await this.loadScenes();
+  }
+
+  selection() {
+    return quizSelection({ language: this.pickers.language.value, scene: this.pickers.scene.value,
+      saved: this.pickers.saved.value, count: Number(this.pickers.count.value), mode: this.mode,
+      review: this.pickers.review.value, kinds: this.pickers.type.value ? [this.pickers.type.value] : QUIZ_KINDS,
+      modes: [...this.cues], from: this.dates.from, through: this.dates.through });
+  }
+
+  relabel() {
+    this.pick("progress").setAttribute("aria-label", this.t("quizProgressLabel"));
+    this.pick("play-audio").setAttribute("aria-label", this.t("quizPlayAudio"));
+    this.pick("play-audio").title = this.t("quizPlayAudio");
+    const language = this.pickers.language;
+    language.setLabel(this.t("notebook"));
+    language.setOptions([{ value: "", label: this.t("allLanguages") }, ...this.getCatalog().languages.map((value) => ({
+      value, label: this.languageName(value),
+    }))]);
+    this.pickers.saved.setLabel(this.t("savedFilterLabel"));
+    this.pickers.saved.setOptions([["saved", "savedFilter"], ["", "allEntries"], ["not-saved", "notSavedFilter"]]
+      .map(([value, key]) => ({ value, label: this.t(key) })));
+    this.pickers.review.setLabel(this.t("quizReviewScope"));
+    this.pickers.review.setOptions([["", "quizAllEligible"], ["missed", "quizPreviouslyMissed"]]
+      .map(([value, key]) => ({ value, label: this.t(key) })));
+    this.pickers.type.setLabel(this.t("kind"));
+    this.pickers.type.setOptions([["", "quizAllTypes"], ["word", "word"], ["expression", "expression"]]
+      .map(([value, key]) => ({ value, label: this.t(key) })));
+    this.pickers.count.setLabel(this.t("quizLength"));
+    this.pickers.count.setOptions([10, 20, 50].map((value) => ({ value: String(value), label: this.t("quizItemCount", { count: value }) })));
+    this.renderScenes();
+    this.renderModes();
+    this.dates.render();
+    this.renderRun();
+    this.renderPreview();
+  }
+
+  renderModes() {
+    const host = this.pick("modes"), cues = this.pick("cues");
+    const audioAvailable = this.preview?.audio_available ?? this.audioAvailable;
+    host.setAttribute("aria-label", this.t("quizFormat"));
+    if (!this.modeButtons) {
+      this.modeButtons = new Map();
+      host.replaceChildren(...QUIZ_MODES.map((mode) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "quiz-mode";
+        button.dataset.quizMode = mode;
+        button.addEventListener("click", () => {
+          this.mode = mode;
+          this.renderModes();
+          void this.refreshPreview();
+        });
+        this.modeButtons.set(mode, button);
+        return button;
+      }));
+      this.cueControls = new Map();
+      cues.replaceChildren(...QUIZ_CUES.map((cue) => {
+        const label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
+        input.type = "checkbox";
+        input.value = cue;
+        input.dataset.quizCue = cue;
+        input.addEventListener("change", () => {
+          input.checked ? this.cues.add(cue) : this.cues.delete(cue);
+          void this.refreshPreview();
+        });
+        label.append(input, text);
+        this.cueControls.set(cue, { input, text });
+        return label;
+      }));
+    }
+    for (const [mode, button] of this.modeButtons) {
+      button.textContent = this.t(modeKeys[mode]);
+      button.setAttribute("aria-pressed", String(this.mode === mode));
+      button.disabled = !!this.run.busy || (mode === "audio" && audioAvailable === false);
+    }
+    this.pick("combined").hidden = this.mode !== "combined";
+    for (const [cue, { input, text }] of this.cueControls) {
+      input.checked = this.cues.has(cue);
+      input.disabled = !!this.run.busy || (cue === "audio" && audioAvailable === false);
+      text.textContent = this.t(modeKeys[cue]);
+    }
+  }
+
+  renderScenes() {
+    const choices = this.sceneCatalog.map(({ name, count }) => ({ value: name, label: sceneLabel(name, this.t), count }));
+    const selected = this.pickers.scene.value;
+    if (selected && !choices.some(({ value }) => value === selected)) choices.unshift({ value: selected, label: sceneLabel(selected, this.t) });
+    this.pickers.scene.setLabel(this.t("scene"));
+    this.pickers.scene.setOptions([{ value: "", label: this.t("allScenes") }, ...choices]);
+    this.pickers.scene.button.disabled = !!this.sceneLoading || this.run.busy;
+  }
+
+  async loadScenes() {
+    const version = ++this.sceneVersion, source = this.getSource();
+    this.sceneLoading = true;
+    this.sceneError = false;
+    ++this.previewVersion;
+    this.preview = null;
+    this.renderScenes();
+    this.renderPreview();
+    try {
+      const kinds = this.pickers.type.value ? [this.pickers.type.value] : QUIZ_KINDS;
+      const results = await Promise.all(kinds.map((kind) => this.api("scenes/list", {
+        language: this.pickers.language.value || null, kind, include_variants: true,
+      })));
+      if (!this.isCurrent(version, "sceneVersion", source)) return;
+      const counts = new Map();
+      for (const result of results) {
+        if (!Array.isArray(result.scenes)) throw new Error();
+        for (const { name, count } of result.scenes) counts.set(name, (counts.get(name) || 0) + count);
+      }
+      this.sceneCatalog = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+      this.pickers.scene.setValue(sceneSelection(this.sceneCatalog, this.pickers.scene.value));
+    } catch {
+      if (this.isCurrent(version, "sceneVersion", source)) this.sceneError = true;
+    } finally {
+      if (this.isCurrent(version, "sceneVersion", source)) {
+        this.sceneLoading = false;
+        this.renderScenes();
+        if (this.sceneError) this.renderPreview();
+        else await this.refreshPreview();
+      }
+    }
+  }
+
+  async refreshPreview() {
+    if (!this.root.open || this.root.dataset.closing || this.sceneLoading) return;
+    const version = ++this.previewVersion, source = this.getSource();
+    this.preview = null;
+    this.previewError = false;
+    this.statusKey = null;
+    let selection;
+    try { selection = this.selection(); }
+    catch (error) { this.previewLoading = false; this.statusKey = error.message; this.renderPreview(); return; }
+    this.previewLoading = true;
+    this.renderPreview();
+    try {
+      const preview = await this.api("quiz/preview", selection);
+      if (!this.isCurrent(version, "previewVersion", source)) return;
+      if (![preview.eligible_count, preview.ready_count, preview.preparing_count].every((count) => Number.isSafeInteger(count) && count >= 0)
+          || preview.ready_count > preview.eligible_count || preview.preparing_count > preview.eligible_count)
+        throw new Error();
+      this.preview = preview;
+      this.audioAvailable = preview.audio_available;
+      if (preview.audio_available === false && this.cues.delete("audio")) {
+        this.renderModes();
+        // Removing an unavailable cue changes which words the server can use.
+        if (this.mode === "combined") { await this.refreshPreview(); return; }
+      }
+    } catch {
+      if (this.isCurrent(version, "previewVersion", source)) this.previewError = true;
+    } finally {
+      if (this.isCurrent(version, "previewVersion", source)) {
+        this.previewLoading = false;
+        this.renderModes();
+        this.renderPreview();
+      }
+    }
+  }
+
+  renderPreview() {
+    let key = this.statusKey;
+    if (!key) key = this.sceneError || this.previewError ? "quizPreviewFailed"
+      : this.sceneLoading || this.previewLoading || !this.preview ? "quizLoading"
+      : this.mode === "audio" && this.preview.audio_available === false ? "quizAudioUnavailable"
+      : !this.preview.eligible_count ? "quizEmpty"
+      : !this.preview.ready_count ? "quizPreparing"
+      : this.preview.preparing_count ? "quizReadyPreparing" : "quizReady";
+    this.pick("preview").textContent = this.t(key, { count: this.preview?.ready_count ?? 0, preparing: this.preview?.preparing_count ?? 0 });
+    this.pick("retry").hidden = !(this.sceneError || this.previewError || (this.preview && !this.preview.ready_count && this.preview.preparing_count));
+    this.updateControls();
+  }
+
+  updateControls() {
+    const busy = this.run.busy;
+    const audioAvailable = this.preview?.audio_available ?? this.audioAvailable;
+    let valid = true;
+    try { this.selection(); } catch { valid = false; }
+    this.pick("start").disabled = busy || this.sceneLoading || this.previewLoading || this.sceneError || this.previewError
+      || this.dates.expanded || !valid || !this.preview?.ready_count || (this.mode === "audio" && audioAvailable === false);
+    for (const [name, picker] of Object.entries(this.pickers)) picker.button.disabled = busy || (name === "scene" && this.sceneLoading);
+    this.dates.trigger.disabled = busy;
+    this.pick("modes").querySelectorAll("button").forEach((button) => {
+      button.disabled = busy || (button.dataset.quizMode === "audio" && audioAvailable === false);
+    });
+    this.pick("cues").querySelectorAll("input").forEach((input) => {
+      input.disabled = busy || (input.value === "audio" && audioAvailable === false);
+    });
+    const answered = this.run.session?.phase === "feedback";
+    this.pick("answer").readOnly = busy || !!this.run.answerUnconfirmed;
+    this.pick("check").disabled = busy || answered || this.run.pendingAnswerKind === "unknown" || !this.pick("answer").value.trim();
+    this.pick("unknown").disabled = busy || answered || this.run.pendingAnswerKind === "typed";
+    this.pick("next").disabled = busy;
+    this.pick("play-audio").disabled = busy;
+    this.pick("back").disabled = busy;
+    this.pick("finish").disabled = busy;
+    this.pick("new").disabled = busy;
+    this.root.setAttribute("aria-busy", String(busy));
+  }
+
+  async start() {
+    if (this.dates.expanded) { this.statusKey = "calendarConfirmFirst"; this.renderPreview(); return; }
+    let selection;
+    try { selection = this.selection(); }
+    catch (error) { this.statusKey = error.message; this.renderPreview(); return; }
+    if (!this.preview?.ready_count || this.sceneLoading || this.previewLoading || this.sceneError || this.previewError) return;
+    const generation = this.generation, source = this.getSource();
+    if (await this.run.start(selection) && this.isCurrent(generation, "generation", source)) this.showSession();
+  }
+
+  showSession() {
+    const session = this.run.session;
+    if (["empty", "preparing", "abandoned"].includes(session?.status)) {
+      this.statusKey = session.status === "abandoned" ? "quizEnded" : session.status === "empty" ? "quizEmpty" : "quizPreparing";
+      this.renderPreview();
+      return;
+    }
+    this.view = "round";
+    this.dates.close();
+    Object.values(this.pickers).forEach((picker) => picker.close());
+    this.renderRun();
+    if (session?.status === "active" && session.phase === "question") this.pick("answer").focus({ preventScroll: true });
+  }
+
+  async answer(answerKind = "typed") {
+    if (this.run.busy || this.run.session?.phase !== "question"
+        || (this.run.pendingAnswerKind && this.run.pendingAnswerKind !== answerKind)) return;
+    const generation = this.generation, source = this.getSource();
+    this.stopAudio();
+    const soundToken = answerKind === "typed" ? this.successSound?.arm() : null;
+    if (answerKind === "unknown") this.successSound?.stop();
+    if (answerKind === "unknown") this.pick("answer").value = "";
+    const request = answerKind === "unknown" ? this.run.unknown() : this.run.answer(this.pick("answer").value);
+    if (await request && this.isCurrent(generation, "generation", source)) {
+      const accepted = this.run.newlyAcceptedAnswer;
+      if (accepted?.source === source) {
+        try { this.successSound?.playOnce(accepted.key, soundToken)?.catch(() => {}); } catch { /* Feedback never waits for sound. */ }
+      }
+      this.renderRun();
+      this.pick("answer").focus({ preventScroll: true });
+    }
+  }
+
+  async next() {
+    const generation = this.generation, source = this.getSource();
+    this.stopAudio();
+    this.successSound?.stop();
+    if (await this.run.next() && this.isCurrent(generation, "generation", source)) {
+      this.renderRun();
+      (this.run.session?.status === "complete" ? this.pick("new") : this.pick("answer")).focus({ preventScroll: true });
+    }
+  }
+
+  configure() {
+    this.stopAudio();
+    this.successSound?.reset();
+    this.progress?.reset();
+    this.view = "setup";
+    void this.run.abandon();
+    this.questionId = null;
+    this.pick("answer").value = "";
+    this.statusKey = null;
+    this.renderRun();
+    void this.refreshPreview();
+  }
+
+  audioError() { this.audioFailed = true; this.renderFeedback(); }
+
+  renderFeedback() {
+    const feedback = this.run.session?.feedback;
+    const box = this.pick("feedback");
+    box.replaceChildren();
+    box.classList.toggle("error", !!this.run.error || this.audioFailed);
+    if (this.run.error || this.audioFailed) {
+      const text = document.createElement("p");
+      text.textContent = this.t(this.run.error || "quizAudioFailed");
+      box.append(text);
+    }
+    if (this.view === "round" && this.run.session?.phase === "feedback" && feedback) {
+      const result = document.createElement("p");
+      const unknown = feedback.outcome === "unknown";
+      result.className = unknown ? "quiz-unknown" : feedback.correct ? "quiz-correct" : "quiz-incorrect";
+      result.textContent = this.t(unknown ? "quizUnknown" : feedback.correct ? "quizCorrect" : "quizIncorrect");
+      const expected = document.createElement("p");
+      expected.className = "quiz-expected";
+      expected.textContent = this.t("quizExpected", { answer: feedback.expected_answer });
+      box.append(result, expected);
+      if (!feedback.correct) {
+        if (typeof feedback.meaning === "string" && feedback.meaning.trim()) {
+          const meaning = document.createElement("p");
+          meaning.className = "quiz-feedback-meaning";
+          meaning.textContent = feedback.meaning;
+          box.append(meaning);
+        }
+        const examples = Array.isArray(feedback.examples) ? feedback.examples.slice(0, 2) : [];
+        for (const example of examples) {
+          if (typeof example?.text !== "string" || !example.text.trim()) continue;
+          const line = document.createElement("p");
+          line.className = "quiz-feedback-example";
+          line.textContent = example.text;
+          if (typeof example.translation === "string" && example.translation.trim()) {
+            const translation = document.createElement("span");
+            translation.className = "quiz-example-translation";
+            translation.textContent = example.translation;
+            line.append(translation);
+          }
+          box.append(line);
+        }
+      }
+    }
+  }
+
+  renderRun() {
+    const session = this.run.session;
+    if (session?.status === "abandoned") { this.view = "setup"; this.statusKey = "quizEnded"; }
+    const round = this.view === "round" && !!session;
+    const complete = round && session.status === "complete";
+    this.pick("setup").hidden = round;
+    this.pick("round").hidden = !round || complete;
+    this.pick("results").hidden = !complete;
+    if (!round || complete) {
+      this.renderImage(null);
+      this.questionId = this.feedbackKey = null;
+      this.pick("answer").value = "";
+    }
+    if (round) {
+      this.pick("progress-text").textContent = this.t("quizProgress", { answered: session.answered, total: session.total });
+      this.pick("progress").max = Math.max(1, session.total);
+      this.pick("progress").value = session.answered;
+    }
+    if (round && !complete) this.progress?.update(session, this.getSource());
+    else this.progress?.reset();
+    if (complete) {
+      this.pick("score").textContent = this.t("quizScore", { correct: session.correct, total: session.answered });
+      const countsKnown = [session.incorrect, session.unknown].every((value) => Number.isSafeInteger(value) && value >= 0);
+      this.pick("outcomes").hidden = !countsKnown;
+      this.pick("outcomes").textContent = countsKnown ? this.t("quizOutcomeCounts", { incorrect: session.incorrect, unknown: session.unknown }) : "";
+      this.pick("skipped").hidden = !session.skipped;
+      this.pick("skipped").textContent = this.t("quizSkipped", { count: session.skipped || 0 });
+    } else if (round && session.question) {
+      const question = session.question, prompt = question.prompt || {};
+      const changed = this.questionId !== question.id;
+      if (changed) {
+        this.questionId = question.id;
+        this.feedbackKey = null;
+        this.pick("answer").value = "";
+        this.audioFailed = false;
+      }
+      this.pick("question-instruction").textContent = this.t("quizWriteWord");
+      this.pick("question-mode").textContent = (question.modes || [question.mode]).map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
+      this.pick("meaning").hidden = !prompt.meaning;
+      this.pick("meaning").textContent = typeof prompt.meaning === "string" ? prompt.meaning : "";
+      this.renderImage(prompt.image);
+      this.pick("play-audio").hidden = !question.record_id;
+      const answered = session.phase === "feedback";
+      const feedbackKey = `${session.id}:${question.id}`;
+      if (answered && this.feedbackKey !== feedbackKey) {
+        this.feedbackKey = feedbackKey;
+        // After reveal this field is scratch practice, never another submission.
+        this.pick("answer").value = typeof session.feedback?.answer === "string" ? session.feedback.answer : "";
+      }
+      this.pick("check").hidden = answered;
+      this.pick("unknown").hidden = false;
+      this.pick("next").hidden = !answered;
+      this.pick("check").textContent = this.t(this.run.pendingAnswerKind === "typed" ? "quizRetryAnswer" : "quizCheck");
+      this.pick("unknown").textContent = this.t(this.run.pendingAnswerKind === "unknown" ? "quizRetryUnknown" : "quizDontKnow");
+      this.pick("next").textContent = this.t(session.answered >= session.total ? "quizShowResults" : "quizNext");
+    }
+    this.renderFeedback();
+    if (session?.status === "abandoned") this.renderPreview();
+    this.updateControls();
+  }
+
+  renderImage(image) {
+    this.pick("image").hidden = !image;
+    // Prepared raster data works in both the native and web CSP without external requests.
+    const source = image?.status === "ready" && typeof image.data_url === "string"
+      && image.data_url.length <= 8 * 1024 * 1024
+      && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data_url)
+      ? image.data_url : null;
+    if (this.imageSource === source) return;
+    this.imageSource = source;
+    const version = this.imageVersion = (this.imageVersion || 0) + 1;
+    const content = this.pick("image-content"), placeholder = this.pick("image-placeholder");
+    content.onload = content.onerror = null;
+    content.removeAttribute("src");
+    content.hidden = true;
+    placeholder.hidden = false;
+    if (!source) return;
+    content.onload = () => {
+      if (this.imageVersion !== version) return;
+      content.hidden = false;
+      placeholder.hidden = true;
+    };
+    content.onerror = () => {
+      if (this.imageVersion !== version) return;
+      content.hidden = true;
+      placeholder.hidden = false;
+      content.removeAttribute("src");
+    };
+    content.src = source;
+  }
+
+  invalidate() {
+    ++this.generation; ++this.previewVersion; ++this.sceneVersion;
+    this.stopAudio();
+    this.successSound?.reset();
+    this.progress?.reset();
+    this.view = "setup";
+    this.initialized = false;
+    this.preview = null;
+    this.previewLoading = this.previewError = this.sceneLoading = this.sceneError = false;
+    this.sceneCatalog = [];
+    this.audioAvailable = undefined;
+    this.questionId = null;
+    void this.run.abandon();
+    this.dates.close();
+    this.dates.reset();
+    this.pickers.saved.setValue("saved");
+    this.pickers.review.setValue("");
+    this.pickers.type.setValue("");
+    this.pickers.language.setValue("");
+    this.pickers.scene.setValue("");
+    this.pickers.language.setOptions([{ value: "", label: this.t("allLanguages") }]);
+    this.renderScenes();
+    this.pick("answer").value = "";
+    this.pick("meaning").textContent = "";
+    this.renderImage(null);
+    this.pick("score").textContent = "";
+    this.pick("outcomes").textContent = "";
+    this.pick("skipped").textContent = "";
+    this.pick("progress-text").textContent = "";
+    this.pick("progress").value = 0;
+    if (this.root.open) this.root.close();
+  }
+
+  dispose() { this.invalidate(); this.progress?.dispose(); }
+}

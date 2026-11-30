@@ -13,27 +13,48 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from dashboard_actions import dispatch
+from cloud_audio import audio_response
 from desktop_actions import connection_error
-from exports import ExportError, ExportRequest, build_export, record_export
+from exports import ExportError
+from export_transport import ExportTransport
 from store import Store
 
 
 ASSETS = {
     "": ("index.html", "text/html; charset=utf-8"),
     "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "activity.js": ("activity.js", "text/javascript; charset=utf-8"),
+    "activity-view.js": ("activity-view.js", "text/javascript; charset=utf-8"),
+    "activity-scale.js": ("activity-scale.js", "text/javascript; charset=utf-8"),
+    "saved-counts.js": ("saved-counts.js", "text/javascript; charset=utf-8"),
+    "count-format.js": ("count-format.js", "text/javascript; charset=utf-8"),
     "transport.js": ("transport.js", "text/javascript; charset=utf-8"),
     "motion.js": ("motion.js", "text/javascript; charset=utf-8"),
     "entry-editor.js": ("entry-editor.js", "text/javascript; charset=utf-8"),
+    "entry-metadata.js": ("entry-metadata.js", "text/javascript; charset=utf-8"),
+    "entry-views.js": ("entry-views.js", "text/javascript; charset=utf-8"),
+    "advanced-filters.js": ("advanced-filters.js", "text/javascript; charset=utf-8"),
+    "advanced-filter-model.js": ("advanced-filter-model.js", "text/javascript; charset=utf-8"),
+    "learning-instructions.js": ("learning-instructions.js", "text/javascript; charset=utf-8"),
     "record-feed.js": ("record-feed.js", "text/javascript; charset=utf-8"),
     "history-model.js": ("history-model.js", "text/javascript; charset=utf-8"),
+    "history-position.js": ("history-position.js", "text/javascript; charset=utf-8"),
     "scene-model.js": ("scene-model.js", "text/javascript; charset=utf-8"),
     "export-dialog.js": ("export-dialog.js", "text/javascript; charset=utf-8"),
+    "quiz-dialog.js": ("quiz-dialog.js", "text/javascript; charset=utf-8"),
+    "quiz-model.js": ("quiz-model.js", "text/javascript; charset=utf-8"),
+    "quiz-sound.js": ("quiz-sound.js", "text/javascript; charset=utf-8"),
+    "quiz-progress.js": ("quiz-progress.js", "text/javascript; charset=utf-8"),
+    "feedback-contact.js": ("feedback-contact.js", "text/javascript; charset=utf-8"),
     "export-model.js": ("export-model.js", "text/javascript; charset=utf-8"),
     "date-range.js": ("date-range.js", "text/javascript; charset=utf-8"),
     "picker.js": ("picker.js", "text/javascript; charset=utf-8"),
+    "popup.js": ("popup.js", "text/javascript; charset=utf-8"),
+    "delete-dialog.js": ("delete-dialog.js", "text/javascript; charset=utf-8"),
     "i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "local-profile.js": ("local-profile.js", "text/javascript; charset=utf-8"),
+    "pronunciation.js": ("pronunciation.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -42,20 +63,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # URLs contain a local access token and must stay out of logs.
         pass
 
-    def respond(self, status, body, content_type="application/json; charset=utf-8", filename=None, count=None):
+    def respond(self, status, body, content_type="application/json; charset=utf-8", filename=None, count=None, receipt=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("X-Record-Count", str(count))
+        if receipt:
+            self.send_header("X-Export-Receipt", receipt)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'self'; style-src 'self'; "
-                         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                         "connect-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -78,7 +101,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.route()
-        if route not in {"api", "export"}:
+        if route not in {"api", "export", "export_complete", "audio"}:
             self.respond(404, {"error": "not_found"})
             return
         origin = f"http://127.0.0.1:{self.server.server_port}"
@@ -91,6 +114,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             request = self.read_request()
             if route == "export":
                 self.export(request)
+            elif route == "export_complete":
+                self.respond(200, self.server.exports.complete(request))
+            elif route == "audio":
+                self.respond(*audio_response(self.server.store, request))
             else:
                 self.respond(200, dispatch(self.server.store, request))
         except ExportError as error:
@@ -111,15 +138,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length))
 
     def export(self, request):
-        selection = ExportRequest.model_validate(request)
-        exported = build_export(self.server.store, selection)
-        self.respond(200, exported.data, exported.mime_type, exported.filename, exported.count)
-        # Remember only a successfully written response. The browser may still
-        # cancel saving it; the server cannot inspect its disk.
-        try:
-            record_export(self.server.store, selection, exported)
-        except sqlite3.Error:
-            pass  # A delivered file remains valid if history is unavailable.
+        exported, receipt = self.server.exports.prepare(request)
+        self.respond(200, exported.data, exported.mime_type, exported.filename, exported.count, receipt)
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -127,6 +147,7 @@ class DashboardServer(ThreadingHTTPServer):
 
     def __init__(self, store, prefix):
         self.store = store
+        self.exports = ExportTransport(store)
         self.prefix = prefix
         super().__init__(("127.0.0.1", 0), DashboardHandler)
 

@@ -20,6 +20,10 @@ POINT = {
 
 
 class FakeAccount:
+    def capture_context(self, *, expected_epoch=None):
+        result = self.call_tool("get_settings", {}, expected_epoch=expected_epoch)
+        return {**result, "_capture": {"scene_names": ["Food & cooking"]}}
+
     def __init__(self, mode="cloud", state="connected"):
         self.mode, self.state, self.epoch = mode, state, 1
         self.calls = []
@@ -50,6 +54,7 @@ class FakeAccount:
             "update_settings": {"enabled": True, "ui_language": "zh", **arguments.get("patch", {})},
             "get_recording": {"enabled": True}, "set_recording": {"enabled": arguments.get("enabled")},
             "save_points": {"status": "processed", "replayed": False, "results": [{"status": "added", "id": 900}]},
+            "capture_points": {"status": "processed", "replayed": False, "results": [{"status": "added", "id": 900, "enrichment_state": "pending"}]},
             "find_points": {"records": [{"id": 900, "title": "Cloud note"}], "has_more": False, "next_cursor": None},
             "list_scenes": {"scenes": [{"name": "Cloud scene", "count": 1}], "total": 1},
             "list_languages": {"languages": ["fr"], "counts": {"fr": 1}, "kinds": {"word": 1}, "by_language": {"fr": {"word": 1}}},
@@ -79,6 +84,36 @@ class ForbiddenLocal:
 
 
 class DesktopRoutingTests(unittest.TestCase):
+    def test_lightweight_capture_keeps_account_epoch_and_does_not_touch_local_store(self):
+        account = FakeAccount()
+        routed = RoutingStore(ForbiddenLocal(), account)
+        items = [{"kind": "word", "language": "en", "title": "celery", "context": "芹菜的英文咋说"}]
+        with routed.expect_epoch(account.epoch, require_cloud=True):
+            result = routed.capture("lightweight-once", items)
+        self.assertEqual(result["results"][0]["enrichment_state"], "pending")
+        self.assertEqual(account.calls, [("capture_points", {"request_id": "lightweight-once", "items": items, "source": "automatic"})])
+        with self.assertRaises(CloudAccountUnavailable):
+            with routed.expect_epoch(account.epoch - 1, require_cloud=True):
+                routed.capture("wrong-account", items)
+        account.after_call = lambda: setattr(account, "epoch", account.epoch + 1)
+        with self.assertRaises(CloudAccountUnavailable):
+            with routed.expect_epoch(account.epoch, require_cloud=True):
+                routed.capture("changed-account", items)
+
+    def test_capture_context_is_epoch_bound_and_does_not_start_pending_migration(self):
+        class PendingMigration:
+            def capture_ready(self): return False
+            def ensure(self, *args, **kwargs): raise AssertionError("Slow import must not run during a short question")
+        account = FakeAccount()
+        routed = RoutingStore(None, account, migration=PendingMigration())
+        context = routed.capture_context()
+        self.assertFalse(context["_capture"]["capture_ready"])
+        self.assertEqual(context["_connection"]["epoch"], account.epoch)
+        with self.assertRaises(CloudAccountUnavailable):
+            with routed.expect_epoch(account.epoch, require_cloud=True):
+                routed.save("pending-import", [POINT], "automatic")
+        self.assertEqual([name for name, _ in account.calls], ["get_settings"])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -132,12 +167,12 @@ class DesktopRoutingTests(unittest.TestCase):
         original_items = copy.deepcopy([POINT])
         routed.save("cloud-save-once", original_items, "explicit")
         self.assertEqual(original_items, [POINT])
-        self.assertEqual(routed.query(keyword="rinse", language="en", kind="word", scene="Kitchen", status="new",
+        self.assertEqual(routed.query(keyword="rinse", language="en", kind="word", scene="Kitchen", status="new", favorite=True,
                                       limit=2, offset=4, include_variants=True, needs_enrichment=True)["records"][0]["id"], 900)
         routed.scenes(language="en", kind="word", include_variants=True)
         self.assertEqual(routed.languages()["languages"], ["fr"])
         revision = "a" * 64
-        routed.update(900, Patch(context=None, scenes=[]), revision)
+        routed.update(900, Patch(context=None, scenes=[], favorite=True), revision)
         routed.delete(900)
         routed.review(language="en", scene="Kitchen", exclude_ids=[1, 2], include_upcoming=True)
         routed.record_review(900, "cloud-review-once", Review(result="correct", assisted=True, answer="wash"))
@@ -146,10 +181,11 @@ class DesktopRoutingTests(unittest.TestCase):
             "list_scenes", "list_languages", "update_point", "delete_point", "review_queue", "record_review"})
         calls = dict(account.calls)
         self.assertEqual(calls["update_settings"], {"patch": {"explanation_language": None}})
-        self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": []}, "expected_revision": revision})
+        self.assertEqual(calls["update_point"], {"record_id": 900, "patch": {"context": None, "scenes": [], "favorite": True}, "expected_revision": revision})
         self.assertEqual(calls["save_points"], {"request_id": "cloud-save-once", "items": [POINT], "source": "explicit"})
-        self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen",
-            limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True))
+        self.assertEqual(calls["find_points"], dict(keyword="rinse", kind="word", language="en", status="new", scene="Kitchen", favorite=True,
+            limit=2, offset=4, include_variants=True, cursor=None, needs_enrichment=True, date_field="last_seen_at",
+            start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None))
         self.assertEqual(calls["record_review"]["review"], {"result": "correct", "assisted": True, "effort": "standard", "prompt": None, "answer": "wash"})
         self.assertEqual(account.expected_epochs, [1] * 12)
         self.assertEqual(self.local.path.read_bytes(), before)
@@ -183,7 +219,6 @@ class DesktopRoutingTests(unittest.TestCase):
         routed = RoutingStore(ForbiddenLocal(), account)
         operations = [lambda: routed.history(1), routed.learning_profile,
             lambda: routed.learning_preferences("en", LearnerPreferences(learning_goal="Not written locally")),
-            routed.export_records, lambda: routed.export_receipt("receipt", {"count": 1}),
             lambda: routed.path, lambda: routed.database, lambda: routed.db,
             lambda: routed.require_local("study"), lambda: routed.review(_db=object()),
             lambda: routed._record_review(object(), 1, "review-no-local", Review(result="skipped")),

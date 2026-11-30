@@ -81,9 +81,10 @@ const publicFields = ['id', 'kind', 'language', 'title', 'sense_key', 'meaning',
   'corrected_sentence', 'explanation', 'note', 'status', 'encounter_count', 'repeat_priority',
   'last_review_result', 'created_at', 'last_seen_at', 'last_reviewed_at'];
 const revisionFields = ['title', 'sense_key', 'meaning', 'context', 'corrected_sentence',
-  'explanation', 'examples', 'status', 'note', 'additional_senses', 'scenes'];
+  'explanation', 'examples', 'status', 'note', 'additional_senses', 'scenes', 'favorite'];
 export function serializeRecord(point) {
   const result = Object.fromEntries(publicFields.map(key => [key, point[key] ?? null]));
+  result.favorite = Boolean(point.favorite ?? false);
   for (const key of ['examples', 'additional_senses', 'scenes']) result[key] = arrayValue(point[key]);
   result.content_ready = result.note !== null || Boolean(result.explanation && pyTrim(result.explanation) && new Set(result.examples.map(example => normalized(example.text))).size >= 2);
   result.revision = fingerprint(Object.fromEntries(revisionFields.map(key => [key, result[key] ?? null])));

@@ -35,6 +35,7 @@ const pointSchema = z.object({
   note: nullableText(30000).optional().default(null), scenes: jsonColumn.optional().default('[]'),
   scenes_custom: bit.optional().default(0), additional_senses: jsonColumn.optional().default('[]'),
   repeat_priority: count.optional().default(0),
+  favorite: z.union([bit, z.boolean()]).optional().default(false).transform(Boolean),
 }).strict();
 const encounterSchema = z.object({ id, record_id: id, request_id: rawText(1000, 1), occurred_at: instant,
   context: nullableText(2000), source: z.enum(['automatic', 'explicit']) }).strict();
@@ -146,7 +147,8 @@ export function validateDesktopSnapshot(raw) {
     const global = tables.learner_preferences.find(row => row.language === '*')?.data ?? {};
     const settings = settingsWithDefaults({ ...(tables.capture_preferences[0]?.data ?? {}),
       enabled: (tables.settings[0]?.recording ?? 1) === 1, first_language: global.first_language ?? null,
-      explanation_language: global.explanation_language ?? null });
+      explanation_language: global.explanation_language ?? null,
+      english_learning_instructions: global.english_learning_instructions ?? '' });
     return { payload: raw, sourceId: value.source_id, payloadSha: fingerprint(raw), tables, settings };
   } catch { throw new ValidationError(); }
 }

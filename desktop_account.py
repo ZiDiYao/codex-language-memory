@@ -10,6 +10,7 @@ import base64
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager, asynccontextmanager
 import contextvars
+import copy
 from datetime import timedelta
 import fcntl
 import hashlib
@@ -218,19 +219,37 @@ def _token_identity(tokens):
 
 class KeychainTokenStorage:
     """SDK TokenStorage implementation bound to one cross-process account epoch."""
-    def __init__(self, credentials, state, epoch):
+    def __init__(self, credentials, state, epoch, *, request_scoped=False):
         self.credentials, self.state, self.epoch = credentials, state, epoch
         self.expires_at = 0.0
+        # Only AccountManager's noninteractive provider opts in, while holding
+        # the profile's operation lock. A new provider/storage is built for
+        # every remote request, so another process's refresh is observed next
+        # time. The SDK otherwise rereads the same Keychain item three times.
+        self._request_scoped = request_scoped
+        self._request_envelope = None
 
     @contextmanager
     def _envelope(self):
         with self.state.locked() as state:
             if state["epoch"] != self.epoch or state["mode"] != "cloud":
                 raise AccountError("account_changed")
-            value = self.credentials.read()
-            if value.get("epoch") != self.epoch:
-                value = {"epoch": self.epoch}
+            if self._request_scoped and self._request_envelope is not None:
+                value = copy.deepcopy(self._request_envelope)
+            else:
+                value = self.credentials.read()
+                if value.get("epoch") != self.epoch:
+                    value = {"epoch": self.epoch}
+                if self._request_scoped:
+                    self._request_envelope = copy.deepcopy(value)
             yield value
+
+    def _persist(self, value):
+        self.credentials.write(value)
+        if self._request_scoped:
+            # Publish only after the native store accepted the update. A
+            # failed refresh/write must not expose unpersisted credentials.
+            self._request_envelope = copy.deepcopy(value)
 
     async def get_tokens(self):
         with self._envelope() as value:
@@ -250,7 +269,7 @@ class KeychainTokenStorage:
                 tokens = tokens.model_copy(update={"refresh_token": value["tokens"]["refresh_token"]})
             self.expires_at = min(jwt_expiry, time.time() + tokens.expires_in) if tokens.expires_in is not None else jwt_expiry
             value.update(tokens=tokens.model_dump(mode="json"), identity=identity, expires_at=self.expires_at)
-            self.credentials.write(value)
+            self._persist(value)
 
     async def get_client_info(self):
         with self._envelope() as value:
@@ -267,7 +286,7 @@ class KeychainTokenStorage:
             raise AccountError("authentication_required")
         with self._envelope() as value:
             value["client"] = client_info.model_dump(mode="json")
-            self.credentials.write(value)
+            self._persist(value)
 
 
 class _Provider(OAuthClientProvider):
@@ -473,7 +492,7 @@ def _import_payload(value):
 
 class AccountManager:
     def __init__(self, *, state_path=None, credentials=None, http_transport=None, login_timeout=300, request_timeout=30,
-                 cloud_only=True):
+                 cloud_only=True, capture_timeout=1.5):
         if type(cloud_only) is not bool:
             raise ValueError("cloud_only must be a boolean")
         self.cloud_only = cloud_only
@@ -487,6 +506,12 @@ class AccountManager:
         self._credential_slots = {}
         self.http_transport = http_transport
         self.login_timeout, self.request_timeout = login_timeout, request_timeout
+        if type(capture_timeout) not in (int, float) or not 0 < capture_timeout <= request_timeout:
+            raise ValueError("Invalid automatic capture timeout")
+        self.capture_timeout = capture_timeout
+        self._http_client = None
+        self._metadata_cache = None
+        self._last_capture_timing = None
         self._lock = threading.RLock()
         self._login_future = None
         self._authorization = None
@@ -520,7 +545,7 @@ class AccountManager:
                 state = dict(stored)
             cloud = state["mode"] == "cloud"
             result = {key: state[key] for key in ("mode", "state", "epoch")}
-            result["capabilities"] = {"export": not cloud, "speech": not cloud or state["state"] == "connected", "study": not cloud}
+            result["capabilities"] = {"export": not cloud or state["state"] == "connected", "speech": not cloud or state["state"] == "connected", "study": not cloud}
             if self._login_epoch == state["epoch"] and state["state"] == "connecting" and self._authorization:
                 result["authorization_url"] = self._authorization
             if state.get("error"):
@@ -678,7 +703,7 @@ class AccountManager:
         return self.status()
 
     async def _provider(self, epoch, *, callback=None):
-        storage = KeychainTokenStorage(self.credentials, self.state, epoch)
+        storage = KeychainTokenStorage(self.credentials, self.state, epoch, request_scoped=callback is None)
         old_client = await storage.get_client_info() if callback is None else None
         redirect = await callback.start() if callback else str(old_client.redirect_uris[0]) if old_client and old_client.redirect_uris else "http://127.0.0.1:1/oauth/callback"
         metadata = OAuthClientMetadata(redirect_uris=[redirect], token_endpoint_auth_method="none",
@@ -702,24 +727,64 @@ class AccountManager:
                              callback_handler=callback.wait if callback else None,
                              timeout=self.login_timeout, interactive=callback is not None,
                              epoch_check=lambda: self._assert_epoch(epoch))
-        async with self._client() as client:
-            prm_response = await client.get(PRM)
-            meta_response = await client.get(DISCOVERY)
+        cached = self._metadata_cache
+        if callback is not None or not cached or cached[0] != epoch or time.monotonic() >= cached[1]:
+            client = self._shared_client()
+            prm_response, meta_response = await asyncio.gather(client.get(PRM), client.get(DISCOVERY))
             if prm_response.status_code != 200 or meta_response.status_code != 200:
                 raise AccountError("oauth_configuration_invalid")
             from mcp.shared.auth import ProtectedResourceMetadata
             prm = ProtectedResourceMetadata.model_validate_json(prm_response.content)
             await provider._validate_resource_match(prm)
-            provider.context.protected_resource_metadata = prm
-            provider.context.auth_server_url = ISSUER
-            provider.context.oauth_metadata = OAuthMetadata.model_validate_json(meta_response.content)
+            metadata = OAuthMetadata.model_validate_json(meta_response.content)
+            provider.context.oauth_metadata = metadata
             provider.validate_metadata()
-            callback and setattr(callback, "issuer_required", meta_response.json().get("authorization_response_iss_parameter_supported", False))
+            cached = (epoch, time.monotonic() + 300, prm, metadata,
+                      meta_response.json().get("authorization_response_iss_parameter_supported", False))
+            self._metadata_cache = cached
+        if cached:
+            await provider._validate_resource_match(cached[2])
+            provider.context.protected_resource_metadata = cached[2].model_copy(deep=True)
+            provider.context.auth_server_url = ISSUER
+            provider.context.oauth_metadata = cached[3].model_copy(deep=True)
+            provider.validate_metadata()
+            callback and setattr(callback, "issuer_required", cached[4])
         return provider
 
     def _client(self, provider=None):
         return httpx.AsyncClient(auth=provider, transport=self.http_transport, follow_redirects=False,
                                  timeout=httpx.Timeout(self.request_timeout), trust_env=False)
+
+    def _shared_client(self):
+        # Owned by the account worker loop. Auth remains per request, never a
+        # shared default that could survive an account/epoch transition.
+        if self._http_client is None:
+            self._http_client = self._client()
+        return self._http_client
+
+    async def _rest(self, provider, method, path, *, params=None, body=None):
+        self._assert_epoch(provider.context.storage.epoch)
+        values = {key: str(value).lower() if isinstance(value, bool) else value
+                  for key, value in (params or {}).items() if value is not None}
+        response = await self._shared_client().request(method, API_ORIGIN + path, auth=provider,
+            params=values, **({"json": body} if body is not None else {}))
+        if response.status_code in (401, 403):
+            self._metadata_cache = None
+            raise AccountError("authentication_required")
+        if response.status_code >= 500:
+            raise AccountError("cloud_unavailable")
+        if path == "/v1/observations/context" and response.status_code in (404, 405):
+            # An old backend has no such route and has not committed a capture.
+            # Only this definitive response permits a legacy fallback.
+            return {"status": "failed", "error": "single_call_unavailable"}
+        if response.status_code not in (200, 201, 400, 404, 409, 422):
+            raise AccountError("cloud_request_failed")
+        result = response.json()
+        if not isinstance(result, dict):
+            raise AccountError("invalid_cloud_response")
+        if response.status_code >= 400 and "status" not in result:
+            return {"status": "failed", "error": "invalid_request" if response.status_code in (400, 422) else "not_found"}
+        return result
 
     async def _mcp(self, provider, name=None, arguments=None):
         async with self._client(provider) as client:
@@ -735,6 +800,212 @@ class AccountManager:
                     if not isinstance(result.structuredContent, dict):
                         raise AccountError("invalid_cloud_response")
                     return result.structuredContent
+
+    async def _audio(self, epoch, access_token, path):
+        """Proxy bounded authenticated audio bytes, never provider URLs or keys."""
+        self._assert_epoch(epoch)
+        # Authentication/refresh completed under the operation lock. Synthesis
+        # uses this fixed bearer once, so its long stream cannot serialize chat
+        # captures or trigger an OAuth refresh outside that lock.
+        async with self._shared_client().stream("GET", API_ORIGIN + path, auth=None,
+                headers={"Accept": "audio/wav, audio/mpeg", "Authorization": "Bearer " + access_token}) as response:
+            if response.status_code in (401, 403):
+                self._metadata_cache = None
+                raise AccountError("authentication_required")
+            if response.status_code != 200:
+                if response.status_code == 404:
+                    return {"status": "not_found", "error": "not_found"}
+                if response.status_code == 429:
+                    return {"status": "failed", "error": "speech_busy"}
+                if response.status_code == 422:
+                    try:
+                        maximum_error = 4096
+                        declared_error = int(response.headers.get("content-length", "0"))
+                        if not 0 <= declared_error <= maximum_error:
+                            raise ValueError()
+                        chunks, size = [], 0
+                        async for chunk in response.aiter_bytes(chunk_size=maximum_error + 1):
+                            size += len(chunk)
+                            if size > maximum_error:
+                                raise ValueError()
+                            chunks.append(chunk)
+                        code = json.loads(b"".join(chunks)).get("error")
+                    except (ValueError, UnicodeError, AttributeError):
+                        code = None
+                    return {"status": "failed", "error": "speech_language_unavailable" if code == "speech_language_unavailable" else "speech_unavailable"}
+                return {"status": "failed", "error": "speech_unavailable"}
+            mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if mime not in ("audio/wav", "audio/mpeg"):
+                raise AccountError("invalid_cloud_response")
+            maximum = 2 * 1024 * 1024
+            try:
+                declared = int(response.headers.get("content-length", "0"))
+            except ValueError:
+                raise AccountError("invalid_cloud_response") from None
+            if not 0 <= declared <= maximum:
+                raise AccountError("invalid_cloud_response")
+            chunks, size = [], 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > maximum:
+                    raise AccountError("invalid_cloud_response")
+                chunks.append(chunk)
+            if not size or (declared and size != declared):
+                raise AccountError("invalid_cloud_response")
+            return {"status": "ok", "audio": b"".join(chunks), "mime_type": mime}
+
+    async def _remote_audio(self, epoch, path, *, budget=None):
+        """Serialize credential refresh, then release captures during synthesis."""
+        token = _account_context.set(True)
+        budget = self.request_timeout if budget is None else budget
+        try:
+            async with asyncio.timeout(budget):
+                async with self.state.operation(budget):
+                    self._assert_epoch(epoch)
+                    provider = await self._provider(epoch)
+                    settings = await self._rest(provider, "GET", "/v1/settings")
+                    if "enabled" not in settings:
+                        raise AccountError("invalid_cloud_response")
+                    current = provider.context.current_tokens
+                    if current is None or not current.access_token:
+                        raise AccountError("authentication_required")
+                    access_token = current.access_token
+                    self._assert_epoch(epoch)
+                result = await self._audio(epoch, access_token, path)
+                self._assert_epoch(epoch)
+                with self.state.locked() as state:
+                    if state["epoch"] != epoch or state["mode"] != "cloud":
+                        raise AccountError("account_changed")
+                    state.update(state="connected")
+                    state.pop("error", None)
+                    state.pop("credential_os_status", None)
+                return result
+        except Exception as error:
+            safe = _account_error(error)
+            self._failure(epoch, safe.code, safe.credential_os_status)
+            raise safe from None
+        finally:
+            _account_context.reset(token)
+
+    async def _activity_token(self, epoch, *, refresh, budget):
+        # UI counters must not serialize a capture behind their network request.
+        # Use one short, serialized credential snapshot and a fixed bearer; only
+        # an explicit activity read may refresh an expired token.
+        async with self.state.operation(min(budget, 2 if refresh else .15)):
+            self._assert_epoch(epoch)
+            storage = KeychainTokenStorage(self.credentials, self.state, epoch, request_scoped=True)
+            client = await storage.get_client_info()
+            current = await storage.get_tokens()
+            if client is not None and current is not None:
+                identity, expiry = _token_identity(current)
+                with storage._envelope() as envelope:
+                    if envelope.get("identity") != identity:
+                        raise AccountError("authentication_required")
+                if min(storage.expires_at, expiry) > time.time() + 30:
+                    self._assert_epoch(epoch)
+                    return current.access_token
+            if not refresh:
+                raise AccountError("account_busy")
+            provider = await self._provider(epoch)
+            await self._rest(provider, "GET", "/v1/settings")
+            current = provider.context.current_tokens
+            if current is None or not current.access_token:
+                raise AccountError("authentication_required")
+            self._assert_epoch(epoch)
+            return current.access_token
+
+    async def _remote_activity(self, epoch, path, *, method, params=None, body=None, budget=None):
+        token = _account_context.set(True)
+        budget = self.request_timeout if budget is None else budget
+        try:
+            async with asyncio.timeout(budget):
+                access = await self._activity_token(epoch, refresh=method == "GET", budget=budget)
+                self._assert_epoch(epoch)
+                async with self._shared_client().stream(method, API_ORIGIN + path, auth=None,
+                        params=params, headers={"Authorization": "Bearer " + access, "Accept": "application/json"},
+                        **({"json": body} if body is not None else {})) as response:
+                    if response.status_code in (401, 403):
+                        raise AccountError("authentication_required")
+                    if response.status_code >= 500:
+                        raise AccountError("cloud_unavailable")
+                    if response.status_code != 200:
+                        raise AccountError("cloud_request_failed")
+                    if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+                        raise AccountError("invalid_cloud_response")
+                    chunks, size = [], 0
+                    async for chunk in response.aiter_bytes(chunk_size=8192):
+                        size += len(chunk)
+                        if size > 131072:
+                            raise AccountError("invalid_cloud_response")
+                        chunks.append(chunk)
+                    result = json.loads(b"".join(chunks))
+                    if not isinstance(result, dict):
+                        raise AccountError("invalid_cloud_response")
+                self._assert_epoch(epoch)
+                return result
+        except Exception as error:
+            safe = _account_error(error)
+            # Optional UI counters must not turn a timeout/busy state into an
+            # account error. Real authentication/account failures still apply.
+            if safe.code in {"authentication_required", "account_changed", "credential_store_unavailable",
+                             "credential_store_denied", "credential_store_interaction_required", "credential_store_app_identity"}:
+                self._failure(epoch, safe.code, safe.credential_os_status)
+            raise safe from None
+        finally:
+            _account_context.reset(token)
+
+    async def _remote_export_page(self, epoch, path, *, params, budget, max_bytes):
+        from exports import ExportError
+        token = _account_context.set(True)
+        try:
+            async with asyncio.timeout(budget):
+                access = await self._activity_token(epoch, refresh=True, budget=budget)
+                identity, _ = _token_identity(OAuthToken(access_token=access, token_type="Bearer"))
+                self._assert_epoch(epoch)
+                values = {key: str(value).lower() if type(value) is bool else value
+                          for key, value in (params or {}).items() if value is not None}
+                async with self._shared_client().stream("GET", API_ORIGIN + path, auth=None, params=values,
+                        headers={"Authorization": "Bearer " + access, "Accept": "application/json",
+                                 "Accept-Encoding": "identity"}) as response:
+                    if response.status_code in (401, 403):
+                        raise AccountError("authentication_required")
+                    if response.status_code >= 500:
+                        raise AccountError("cloud_unavailable")
+                    if response.status_code != 200:
+                        raise AccountError("cloud_request_failed")
+                    if response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+                        raise AccountError("invalid_cloud_response")
+                    try:
+                        declared = int(response.headers.get("content-length", "0"))
+                    except ValueError:
+                        raise AccountError("invalid_cloud_response") from None
+                    if declared < 0:
+                        raise AccountError("invalid_cloud_response")
+                    if declared > max_bytes:
+                        raise ExportError("exportTooLarge")
+                    chunks, size = [], 0
+                    async for chunk in response.aiter_bytes(chunk_size=16384):
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise ExportError("exportTooLarge")
+                        chunks.append(chunk)
+                    if not size or (declared and response.headers.get("content-encoding", "identity") == "identity" and size != declared):
+                        raise AccountError("invalid_cloud_response")
+                    result = json.loads(b"".join(chunks))
+                    if not isinstance(result, dict):
+                        raise AccountError("invalid_cloud_response")
+                self._assert_epoch(epoch)
+                return {"data": result, "identity": identity, "epoch": epoch, "source_bytes": size}
+        except ExportError:
+            raise
+        except Exception as error:
+            safe = _account_error(error)
+            if safe.code in {"authentication_required", "account_changed", "credential_store_unavailable",
+                             "credential_store_denied", "credential_store_interaction_required", "credential_store_app_identity"}:
+                self._failure(epoch, safe.code, safe.credential_os_status)
+            raise safe from None
+        finally:
+            _account_context.reset(token)
 
     def _failure(self, epoch, code, credential_os_status=None):
         with self.state.locked() as state:
@@ -783,14 +1054,50 @@ class AccountManager:
             await callback.close()
             _account_context.reset(token)
 
-    async def _remote(self, epoch, *, name=None, arguments=None, path=None, params=None, method="GET", body=None):
+    async def _remote(self, epoch, *, name=None, arguments=None, path=None, params=None, method="GET", body=None,
+                      budget=None, capture_context=False, audio=False, activity=False, export_page=False, max_bytes=None):
+        if export_page:
+            return await self._remote_export_page(epoch, path, params=params, budget=budget, max_bytes=max_bytes)
+        if audio:
+            return await self._remote_audio(epoch, path, budget=budget)
+        if activity:
+            return await self._remote_activity(epoch, path, method=method, params=params, body=body, budget=budget)
         token = _account_context.set(True)
+        budget = self.request_timeout if budget is None else budget
+        started = time.perf_counter()
+        locked_at = metadata_at = finished_at = None
+        successful = False
+        automatic = name in ("save_points", "capture_points", "capture_and_context") and (arguments or {}).get("source", "automatic") == "automatic"
+        def timing():
+            end = finished_at or time.perf_counter()
+            return {"total_ms": round((end - started) * 1000), "deadline_ms": round(budget * 1000),
+                "lock_wait_ms": round(((locked_at or end) - started) * 1000),
+                "metadata_ms": round(((metadata_at or end) - locked_at) * 1000) if locked_at else 0,
+                "request_ms": round((end - metadata_at) * 1000) if metadata_at else 0}
         try:
-            async with asyncio.timeout(self.request_timeout):
-                async with self.state.operation(self.request_timeout):
+            async with asyncio.timeout(budget):
+                async with self.state.operation(budget):
+                    locked_at = time.perf_counter()
                     self._assert_epoch(epoch)
                     provider = await self._provider(epoch)
-                    if path is None:
+                    metadata_at = time.perf_counter()
+                    if capture_context:
+                        settings = await self._rest(provider, "GET", "/v1/settings")
+                        if "enabled" not in settings:
+                            raise AccountError("invalid_cloud_response")
+                        capabilities = settings.get("_capabilities", {})
+                        result = {**settings, "_capture": {"scene_names": [], "scenes_truncated": False,
+                            "lightweight_capture": isinstance(capabilities, dict) and capabilities.get("lightweight_capture") is True,
+                            "fetched_at": time.time(), "reuse_for_seconds": 60,
+                            "automatic_timeout_ms": round(self.capture_timeout * 1000),
+                            "last_capture_timing": self._last_capture_timing,
+                            "unsupported": ["learning_profile", "learning_preferences", "point_history", "study_sessions"]}}
+                    elif path is None and name in ("get_settings", "list_scenes", "find_points", "save_points", "capture_points", "capture_and_context"):
+                        routes = {"get_settings": "/v1/settings", "list_scenes": "/v1/scenes", "find_points": "/v1/points", "save_points": "/v1/captures", "capture_points": "/v1/observations", "capture_and_context": "/v1/observations/context"}
+                        writing = name in ("save_points", "capture_points", "capture_and_context")
+                        result = await self._rest(provider, "POST" if writing else "GET", routes[name],
+                            body=arguments if writing else None, params=None if writing else arguments)
+                    elif path is None:
                         result = await self._mcp(provider, name, arguments)
                     else:
                         async with self._client(provider) as client:
@@ -800,7 +1107,9 @@ class AccountManager:
                                 raise AccountError("authentication_required")
                             if response.status_code >= 500:
                                 raise AccountError("cloud_unavailable")
-                            accepted = (200, 201, 400, 404, 409, 413, 422) if path == "/v1/desktop-imports" else (200, 404)
+                            from quiz_models import quiz_route
+                            accepted = ((200, 201, 400, 404, 409, 413, 422) if path == "/v1/desktop-imports" else
+                                        (200, 201, 400, 404, 409, 422) if quiz_route(method, path) else (200, 404))
                             if response.status_code not in accepted:
                                 raise AccountError("cloud_request_failed")
                             result = response.json()
@@ -813,12 +1122,20 @@ class AccountManager:
                         state.update(state="connected")
                         state.pop("error", None)
                         state.pop("credential_os_status", None)
+                    finished_at = time.perf_counter()
+                    successful = True
+                    if capture_context or automatic:
+                        result = {**result, "_timing": timing()}
                     return result
         except Exception as error:
+            if isinstance(error, (TimeoutError, httpx.TimeoutException)) and budget < self.request_timeout:
+                raise AccountError("capture_budget_exceeded") from None
             safe = _account_error(error)
             self._failure(epoch, safe.code, safe.credential_os_status)
             raise safe from None
         finally:
+            if automatic:
+                self._last_capture_timing = {**timing(), "response_received": successful}
             _account_context.reset(token)
 
     def _call(self, *, expected_epoch=None, **kwargs):
@@ -829,22 +1146,65 @@ class AccountManager:
             raise AccountError("authentication_required")
         future = self._submit(self._remote(state["epoch"], **kwargs))
         try:
-            result = future.result(timeout=self.request_timeout + 2)
+            result = future.result(timeout=kwargs.get("budget", self.request_timeout) + 0.15)
             self._assert_epoch(state["epoch"])
             return result
         except FutureTimeout:
             future.cancel()
-            raise AccountError("cloud_unavailable") from None
+            raise AccountError("capture_budget_exceeded" if "budget" in kwargs and not kwargs.get("activity") and not kwargs.get("export_page") else "cloud_unavailable") from None
+
+    def capture_context(self, *, expected_epoch=None):
+        return self._call(name="get_settings", capture_context=True, expected_epoch=expected_epoch, budget=self.capture_timeout)
 
     def call_tool(self, name, args=None, *, expected_epoch=None):
         # The deployed server is the authority for supported tool names. Names
         # remain bounded; an unsupported tool returns an explicit error, never SQLite.
         if not isinstance(name, str) or not name or len(name) > 100 or (args is not None and not isinstance(args, dict)):
             raise AccountError("unsupported_cloud_operation")
-        return self._call(name=name, arguments=args, expected_epoch=expected_epoch)
+        budget = {"budget": self.capture_timeout} if name in ("save_points", "capture_points", "capture_and_context") and (args or {}).get("source", "automatic") == "automatic" else {}
+        return self._call(name=name, arguments=args, expected_epoch=expected_epoch, **budget)
 
     def request_api(self, method, path, params=None, json=None, *, expected_epoch=None):
+        if path == "/v1/feedback/contact":
+            if method != "GET" or params is not None or json is not None:
+                raise AccountError("unsupported_cloud_operation")
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            return self._call(path=path, method=method, expected_epoch=expected_epoch)
         import re
+        from quiz_models import QuizAbandonBody, QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
+        quiz = quiz_route(method, path)
+        if quiz is not None:
+            if params is not None:
+                raise AccountError("unsupported_cloud_operation")
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            if quiz == "read":
+                if json is not None:
+                    raise AccountError("unsupported_cloud_operation")
+                return self._call(path=path, method=method, expected_epoch=expected_epoch)
+            model = {"preview": QuizPreview, "start": QuizStart, "answer": QuizAnswerBody,
+                     "next": QuizNextBody, "abandon": QuizAbandonBody}[quiz]
+            body = model.model_validate(json).model_dump(mode="json", exclude_none=True)
+            return self._call(path=path, method=method, body=body, expected_epoch=expected_epoch)
+        if method == "GET" and path == "/v1/points/save-counts" and json is None:
+            from store import SaveCountScope
+            scope = SaveCountScope.model_validate(params if params is not None else {}).model_dump(mode="json", exclude_none=True)
+            values = {key: str(value).lower() if isinstance(value, bool) else value for key, value in scope.items()}
+            return self._call(path=path, method=method, params=values, expected_epoch=expected_epoch)
+        if (method == "POST" and isinstance(path, str) and re.fullmatch(r"/v1/points/[1-9][0-9]{0,15}/view", path)
+                and int(path.split("/")[-2]) <= 9007199254740991 and not params and json is None):
+            return self._call(path=path, method=method, expected_epoch=expected_epoch)
+        if method == "GET" and path == "/v1/activity" and json is None:
+            from activity import ActivityScope
+            scope = ActivityScope.model_validate(params if params is not None else {})
+            return self._call(path=path, method=method, params=scope.model_dump(exclude_none=True), activity=True,
+                              expected_epoch=expected_epoch, budget=5)
+        if method == "POST" and path == "/v1/activity/events" and not params:
+            from activity import ActivityEvents
+            batch = ActivityEvents.model_validate(json)
+            return self._call(path=path, method=method, body=batch.model_dump(mode="json"), activity=True,
+                              expected_epoch=expected_epoch, budget=2)
         if method == "POST" and path == "/v1/desktop-imports" and not params:
             return self._call(path=path, method=method, body=_import_payload(json), expected_epoch=expected_epoch)
         valid = path in ("/v1/changes", "/v1/languages", "/v1/settings") if isinstance(path, str) else False
@@ -853,6 +1213,37 @@ class AccountManager:
         if method != "GET" or not valid or params or json is not None:
             raise AccountError("unsupported_cloud_operation")
         return self._call(path=path, expected_epoch=expected_epoch)
+
+    def request_audio(self, record_id, *, expected_epoch=None, quiz_session_id=None, quiz_question_id=None):
+        from quiz_models import QuizAudioContext
+        if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
+            raise AccountError("unsupported_cloud_operation")
+        try:
+            context = QuizAudioContext(quiz_session_id=quiz_session_id, quiz_question_id=quiz_question_id)
+        except ValueError:
+            raise AccountError("unsupported_cloud_operation") from None
+        if context.quiz_session_id is None:
+            path = f"/v1/points/{record_id}/audio"
+        else:
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            path = f"/v1/quiz/sessions/{context.quiz_session_id}/questions/{context.quiz_question_id}/audio"
+        return self._call(path=path, audio=True, expected_epoch=expected_epoch)
+
+    def request_export_page(self, path, params=None, *, expected_epoch, budget, max_bytes):
+        from cloud_exports import ExportPageQuery, MAX_SOURCE_BYTES, EXPORT_BUDGET
+        if (path not in ("/v1/points", "/v1/changes") or type(expected_epoch) is not int or expected_epoch < 0
+                or type(budget) not in (int, float)
+                or not 0 < budget <= EXPORT_BUDGET or type(max_bytes) is not int or not 0 < max_bytes <= MAX_SOURCE_BYTES):
+            raise AccountError("unsupported_cloud_operation")
+        if path == "/v1/changes":
+            if params:
+                raise AccountError("unsupported_cloud_operation")
+            values = None
+        else:
+            values = ExportPageQuery.model_validate(params if params is not None else {}).model_dump(exclude_none=True)
+        return self._call(path=path, params=values, export_page=True, budget=budget,
+                          max_bytes=max_bytes, expected_epoch=expected_epoch)
 
     def close(self):
         """Release this process's callback/worker, without signing other clients out."""
@@ -871,6 +1262,10 @@ class AccountManager:
                     task.cancel()
                 if pending:
                     await asyncio.gather(*pending, return_exceptions=True)
+                if self._http_client is not None:
+                    await self._http_client.aclose()
+                    self._http_client = None
+                self._metadata_cache = None
             try:
                 asyncio.run_coroutine_threadsafe(shutdown(), loop).result(timeout=2)
             except Exception:

@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 
-SCHEMA_REVISION = "0001_remote_storage"
+SCHEMA_REVISION = "0003_point_views"
 
 
 def create_database(url: str, *, allow_sqlite: bool = False) -> Engine:

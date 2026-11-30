@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createPool, checkSchema } from '../src/database.js';
+import { createPool, checkSchema, SCHEMA_REVISION } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 import { DESKTOP_TABLES, validateDesktopSnapshot } from '../src/desktop-import.js';
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as directory:
     current=session['current']['record']
     session=study.prepare(session['id'],session['version'],current['id'],current['revision'],'Use this expression.')['session']
     study.answer(session['id'],session['version'],'fixture-study-answer',Review(result='correct',assisted=True,answer='Turn off the light.'))
-    store.settings(SettingsPatch(ui_language='zh',first_language='zh',explanation_language='zh',enabled=False))
+    store.settings(SettingsPatch(ui_language='zh',first_language='zh',explanation_language='zh',enabled=False,english_learning_instructions='Use kitchen examples.'))
     store.learning_preferences('en',LearnerPreferences(learning_goal='Everyday conversation',interests=['Cooking']))
     store.export_receipt('fixture-export',{'format':'json','count':2,'exported_at':now()})
     with store.connection() as db:
@@ -87,7 +87,9 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
   test('raw SQLite shapes, null/empty notes, scenes, senses, FSRS and archived study data survive without new encounters', async () => {
     const repository = repo('raw-fidelity');
     await repo('sequence-offset').save('sequence-offset-save', [captured]);
-    const source = clone(snapshot), before = JSON.stringify(source);
+    const source = clone(snapshot);
+    source.tables.knowledge[0].favorite = 1;
+    const before = JSON.stringify(source);
     const first = await repository.import_desktop(source);
     assert.equal(JSON.stringify(source), before, 'validation must not change the archived raw TEXT JSON');
     assert.equal(first.status, 'imported');
@@ -99,6 +101,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     const live = (await repository.query({ include_variants: true })).records;
     for (const raw of source.tables.knowledge) {
       const point = live.find(item => item.id === first.point_id_map[raw.id]);
+      assert.equal(point.favorite, Boolean(raw.favorite));
       assert.equal(point.encounter_count, raw.encounter_count);
       assert.equal(point.repeat_priority, raw.repeat_priority);
       assert.equal(point.note_is_custom, raw.note !== null);
@@ -117,6 +120,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     assert.equal(memory.rated_reviews, rawMemory.rated_reviews);
     assert.equal((await repository.settings()).enabled, false, 'capture pause does not block an evidence import');
     assert.equal((await repository.settings()).first_language, 'zh');
+    assert.equal((await repository.settings()).english_learning_instructions, 'Use kitchen examples.');
     const archive = (await pool.query('SELECT snapshot,result FROM lm_desktop_imports WHERE tenant_id=$1 AND source_id=$2', [repository.tenantId, source.source_id])).rows[0];
     assert.deepEqual(archive.snapshot, source);
     assert.equal(typeof archive.snapshot.tables.memory_states[0].card, 'string');
@@ -133,7 +137,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
   test('cloud edits, manual scenes, settings and memory win collisions; original local metadata stays archived', async () => {
     const repository = repo('collision');
     const id = (await repository.save('collision-capture', [captured])).results[0].id;
-    await repository.update(id, { note: 'Existing cloud edit', scenes: ['Cloud scene'], status: 'mastered' });
+    await repository.update(id, { note: 'Existing cloud edit', scenes: ['Cloud scene'], status: 'mastered', favorite: true });
     await repository.settings({ first_language: 'ja' });
     await repository.record_review(id, 'collision-review', { result: 'correct', answer: 'Cloud answer' });
     const card = (await pool.query('SELECT card FROM lm_memory_states WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].card;
@@ -141,6 +145,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     const result = await repository.import_desktop(source);
     const current = (await repository.get_point(id)).record;
     assert.equal(current.note, 'Existing cloud edit'); assert.deepEqual(current.scenes, ['Cloud scene']); assert.equal(current.status, 'mastered');
+    assert.equal(current.favorite, true, 'an existing cloud favorite survives imported local defaults');
     assert.equal((await repository.settings()).first_language, 'ja');
     assert.equal(result.counts.settings_imported, 0);
     assert.equal((await pool.query('SELECT card FROM lm_memory_states WHERE tenant_id=$1 AND point_id=$2', [repository.tenantId, id])).rows[0].card, card);
@@ -207,6 +212,26 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
       assert.equal(Number((await pool.query(`SELECT count(*) FROM ${table} WHERE tenant_id=$1`, [repository.tenantId])).rows[0].count), 0);
   });
 
+  test('deletion scrubs the imported payload and replay cannot restore the deleted word', async () => {
+    const repository = repo('delete-archive');
+    const imported = await repository.import_desktop(snapshot);
+    const localId = snapshot.tables.knowledge[0].id;
+    const id = imported.point_id_map[localId];
+    const retainedId = imported.point_id_map[snapshot.tables.knowledge[1].id];
+    const retained = await repository.getPoint(retainedId);
+    assert.equal((await repository.delete(id)).status, 'deleted');
+    const archived = (await pool.query('SELECT snapshot,result FROM lm_desktop_imports WHERE tenant_id=$1', [repository.tenantId])).rows[0];
+    assert.equal(archived.snapshot.tables.knowledge.some(row => row.id === localId), false);
+    for (const name of ['encounters', 'review_events', 'memory_states', 'study_items'])
+      assert.equal(archived.snapshot.tables[name].some(row => row.record_id === localId), false, name);
+    assert.equal(archived.result.point_id_map[localId], undefined);
+    const replayed = await repository.import_desktop(snapshot);
+    assert.equal(replayed.status, 'already_imported');
+    assert.equal(replayed.point_id_map[localId], undefined);
+    assert.equal((await repository.getPoint(id)).status, 'not_found');
+    assert.deepEqual(await repository.getPoint(retainedId), retained);
+  });
+
   test('existing base databases upgrade additively; unknown extension revisions fail closed', async t => {
     const name = 'desktop_upgrade_' + randomUUID().replaceAll('-', '');
     await admin.query(`CREATE SCHEMA ${name}`);
@@ -218,7 +243,7 @@ describe('PostgreSQL desktop import preserves actual Python learning snapshots',
     assert.equal((await migrate(base)).status, 'migrated');
     assert.equal(await checkSchema(base), true);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');
-    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, '0001_remote_storage');
+    assert.equal((await base.query('SELECT version_num FROM alembic_version')).rows[0].version_num, SCHEMA_REVISION);
     await base.query("UPDATE lm_node_migrations SET revision='unknown_future'");
     await assert.rejects(migrate(base), /Unsupported Node extension/);
     assert.equal((await repository.get_point(saved.results[0].id)).status, 'found');

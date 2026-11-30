@@ -13,17 +13,18 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import and_, case, delete as sql_delete, exists, func, or_, select
+from sqlalchemy import BigInteger, MetaData, Table, and_, case, cast, delete as sql_delete, exists, func, inspect, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from cloud.models import (Encounter, MemoryState, Point, PointScene, ReviewEvent,
+from cloud.models import (Encounter, MemoryState, Point, PointScene, PointView, ReviewEvent,
                           ReviewRequest, SaveRequest, Scene, Tenant)
 from learning import ALGORITHM, advance, memory_snapshot, recall_rating
 from scenes import infer_scenes, unique_scenes
-from store import (CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch,
+from store import (AdvancedFilters, CaptureMode, KnowledgePoint, LearningSettings, Limit, Patch, SaveCountScope,
                    RequestId, Review, SettingsPatch, encode, normalized, record)
 from word_records import merge_sense
+from point_deletion import deleted_capture_results, deleted_review_result, scrub_import_archive
 
 
 def instant():
@@ -116,8 +117,9 @@ class Repository:
             return current
 
     def versions(self):
-        with self._transaction() as (_, tenant):
-            return {"content": tenant.content_version, "preferences": tenant.preferences_version}
+        with self._transaction() as (session, tenant):
+            latest = session.scalar(select(func.coalesce(func.max(Point.id), 0)).where(Point.tenant_id == self.tenant_id))
+            return {"content": tenant.content_version, "preferences": tenant.preferences_version, "latest_point_id": latest}
 
     def recording(self, enabled=None):
         result = self.settings(SettingsPatch(enabled=enabled) if enabled is not None else None)
@@ -153,7 +155,7 @@ class Repository:
     def _record(self, session, point):
         keys = ("id", "kind", "language", "title", "title_key", "sense_key", "meaning",
                 "context", "corrected_sentence", "explanation", "note", "status",
-                "encounter_count", "repeat_priority", "last_review_result")
+                "encounter_count", "favorite", "repeat_priority", "last_review_result")
         result = {key: getattr(point, key) for key in keys}
         result.update(examples=encode(point.examples), additional_senses=encode(point.additional_senses),
                       scenes=encode(self._labels(session, point.id)))
@@ -273,12 +275,31 @@ class Repository:
             session.add(SaveRequest(tenant_id=self.tenant_id, request_id=request_id, fingerprint=digest, results=results))
             return {"status": "processed", "replayed": False, "results": results}
 
-    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, include_variants=False):
+    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, include_variants=False,
+                 date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
+        if favorite is not None and type(favorite) is not bool:
+            raise ValueError("Invalid favorite filter")
         validate_database_text([keyword, kind, language, status, scene])
         filters = [Point.tenant_id == self.tenant_id]
         for column, value in ((Point.kind, kind), (Point.status, status)):
             if value is not None:
                 filters.append(column == value)
+        if favorite is not None:
+            filters.append(Point.favorite == favorite)
+        timestamp_column = getattr(Point, advanced.date_field)
+        if advanced.start_at is not None:
+            filters.append(timestamp_column >= advanced.start_at)
+        if advanced.end_at is not None:
+            filters.append(timestamp_column < advanced.end_at)
+        if advanced.min_encounters is not None:
+            filters.append(cast(Point.encounter_count, BigInteger) >= advanced.min_encounters)
+        if advanced.max_encounters is not None:
+            filters.append(cast(Point.encounter_count, BigInteger) <= advanced.max_encounters)
+        if advanced.viewed is not None:
+            viewed_filter = exists(select(1).where(PointView.tenant_id == self.tenant_id, PointView.point_id == Point.id))
+            filters.append(viewed_filter if advanced.viewed else ~viewed_filter)
         if language is not None:
             language = language.lower()
             filters.append(or_(Point.language == language, Point.language.startswith(language + "-", autoescape=True))
@@ -291,17 +312,21 @@ class Repository:
                 PointScene.scene_key == normalized(scene))))
         return filters
 
-    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None,
-              limit=10, offset=0, include_variants=False, cursor=None, needs_enrichment=False):
+    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
+              limit=10, offset=0, include_variants=False, cursor=None, needs_enrichment=False,
+              date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         TypeAdapter(Limit).validate_python(limit, strict=True)
         if type(offset) is not int or offset < 0:
             raise ValueError("Invalid query offset")
         filters = self._filters(keyword=keyword, kind=kind, language=language, status=status, scene=scene,
-                                include_variants=include_variants)
+                                include_variants=include_variants, favorite=favorite, **advanced.model_dump())
         term = normalized(keyword or "")
         rank = case((Point.title_key == term, 0), (Point.title_key.startswith(term, autoescape=True), 1),
                     (Point.title_key.contains(term, autoescape=True), 2), else_=3) if term else 0
-        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment])
+        scope = fingerprint([self.tenant_id, term, kind, language, status, scene, include_variants, needs_enrichment,
+                             favorite, *advanced.cursor_scope()])
         rank_column = rank if term else case((Point.id > 0, 0), else_=0)
         if cursor is not None:
             try:
@@ -332,10 +357,47 @@ class Repository:
             next_cursor = base64.urlsafe_b64encode(encode([score, stamp(point.last_seen_at), point.id, scope]).encode()).decode()
         return {"records": records, "has_more": more, "next_cursor": next_cursor}
 
+    def save_counts(self, **scope):
+        selection = SaveCountScope.model_validate(scope)
+        filters = selection.model_dump()
+        needs_enrichment = filters.pop("needs_enrichment")
+        clauses = self._filters(**filters)
+        with self.session_factory() as session, session.begin():
+            if needs_enrichment:
+                # Reuse query's Unicode-aware content predicate over all owned
+                # records, then aggregate the complete filtered scope in SQL.
+                # The tenant lock prevents point edits between these reads;
+                # no tenant or learning record is created by this read path.
+                if session.get_bind().dialect.name == "postgresql":
+                    session.scalar(select(Tenant.id).where(Tenant.id == self.tenant_id).with_for_update())
+                else:
+                    session.connection().exec_driver_sql("BEGIN")
+                eligible = [point.id for point in session.scalars(select(Point).where(
+                    Point.tenant_id == self.tenant_id, Point.note.is_(None)))
+                    if not point.explanation or len({normalized(example["text"]) for example in point.examples}) < 2]
+                clauses.append(Point.id.in_(eligible))
+            row = session.execute(select(func.count(Point.id).label("total"),
+                func.coalesce(func.sum(case((Point.encounter_count == 1, 1), else_=0)), 0).label("once"),
+                func.coalesce(func.sum(case((Point.encounter_count > 1, 1), else_=0)), 0).label("repeated"))
+                .where(*clauses)).mappings().one()
+            return dict(row)
+
     def get_point(self, record_id):
         with self._transaction() as (session, _):
             point = self._point(session, record_id)
             return {"status": "found", "record": self._record(session, point)} if point else {"status": "not_found"}
+
+    def record_view(self, record_id):
+        if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
+            raise ValueError("Invalid record id")
+        with self._transaction(write=True) as (session, _):
+            point = self._point(session, record_id)
+            if point is None:
+                return {"status": "not_found"}
+            insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+            session.execute(insert(PointView).values(tenant_id=self.tenant_id, point_id=point.id)
+                            .on_conflict_do_nothing(index_elements=["tenant_id", "point_id"]))
+            return {"status": "recorded", "record_id": point.id, "viewed": True}
 
     def update(self, record_id, patch, expected_revision=None):
         if not isinstance(patch, Patch):
@@ -378,9 +440,28 @@ class Repository:
     def delete(self, record_id):
         with self._transaction(write=True) as (session, tenant):
             point = self._point(session, record_id)
+            for receipt in session.scalars(select(SaveRequest).where(SaveRequest.tenant_id == self.tenant_id)):
+                cleaned = deleted_capture_results(receipt.results, {record_id})
+                if cleaned != receipt.results:
+                    receipt.results = cleaned
+            for receipt in session.scalars(select(ReviewRequest).where(ReviewRequest.tenant_id == self.tenant_id)):
+                if receipt.result.get("record_id") == record_id:
+                    receipt.result = deleted_review_result()
+            # Retained Python CRUD can operate against Node's additive import archive.
+            connection = session.connection()
+            if inspect(connection).has_table("lm_desktop_imports"):
+                archives = Table("lm_desktop_imports", MetaData(), autoload_with=connection)
+                for archive in session.execute(select(archives).where(archives.c.tenant_id == self.tenant_id)).mappings():
+                    cleaned = scrub_import_archive(archive["snapshot"], archive["result"], record_id)
+                    if cleaned:
+                        session.execute(archives.update().where(archives.c.tenant_id == self.tenant_id,
+                                        archives.c.source_id == archive["source_id"]).values(snapshot=cleaned[0], result=cleaned[1]))
             if point is None:
                 return {"status": "not_found", "id": record_id}
             session.delete(point)
+            session.flush()
+            session.execute(sql_delete(Scene).where(Scene.tenant_id == self.tenant_id,
+                ~exists(select(1).where(PointScene.tenant_id == Scene.tenant_id, PointScene.scene_key == Scene.key))))
             tenant.content_version += 1
             return {"status": "deleted", "id": record_id}
 

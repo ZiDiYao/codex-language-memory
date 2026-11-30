@@ -10,7 +10,7 @@ const read = { readOnlyHint: true, openWorldHint: false };
 const write = { destructiveHint: false, openWorldHint: false };
 
 /** Every transport and tool closure belongs to exactly one verified principal. */
-export function createMcpServer({ repositoryFactory, principal, logger = console }) {
+export function createMcpServer({ repositoryFactory, principal, onDeleted, logger = console }) {
   const server = new McpServer({ name: "language_memory_cloud", version: "0.1.0-beta.1" }, {
     instructions: "Authenticated cloud language memory. Every operation is isolated to the authenticated learner. " +
       "Supported features are captures, notes, scenes, settings and actual reviews. " +
@@ -18,7 +18,11 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
     maxToolInputElements: 20000,
   });
   async function call(method, ...arguments_) {
-    try { return await repositoryFactory(principal)[method](...arguments_); }
+    try {
+      const result = await repositoryFactory(principal)[method](...arguments_);
+      if (method === 'delete' && ['deleted', 'not_found'].includes(result?.status)) onDeleted?.(arguments_[0]);
+      return result;
+    }
     catch (error) {
       if (error instanceof ValidationError || error?.code === "invalid_request") return { status: "failed", error: "invalid_request" };
       logger.error("cloud_repository_failed");
@@ -31,7 +35,7 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     });
   }
-  tool("get_settings", "Read this learner's recording and language preferences.", empty, () => call("settings"));
+  tool("get_settings", "Read this learner's recording, language and supplementary English teaching preferences.", empty, async () => ({ ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, quiz: true } }));
   tool("update_settings", "Update only supplied preferences for this learner.", z.object({ patch: schemas.settingsPatch }).strict(),
     ({ patch }) => call("settings", patch), write);
   tool("get_recording", "Read whether new language-learning captures are enabled.", empty, async () => {
@@ -42,16 +46,24 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
     const result = await call("settings", { enabled });
     return "enabled" in result ? { enabled: result.enabled } : result;
   }, write);
+  tool("capture_points", "Record only real learning targets and necessary context. Supply kind, language and title; " +
+    "optional context and corrected_sentence. Backend normalization deduplicates targets and a durable background job enriches content. " +
+    "Do not generate definitions, examples or scenes. Reuse request_id and exact items on uncertain retries.", schemas.observations,
+  ({ request_id, items, source }) => call("observe", request_id, items, source), write);
+  tool("capture_and_context", "Submit minimal learning targets and receive confirmed language preferences in _context. " +
+    "The backend enforces recording/type settings, deduplicates and enriches asynchronously. " +
+    "Reuse request_id and exact items on uncertain retries.", schemas.observations,
+  ({ request_id, items, source }) => call("observeWithContext", request_id, items, source), write);
   tool("save_points", "Save a real learning encounter. Supply kind, language, title, sense_key, meaning, explanation, " +
     "two distinct examples and contextual scenes. A point can belong to several scenes. Reuse existing scene names. " +
     "Retry uncertain results with the same request_id and exact items; never fabricate encounters.", schemas.capture,
   ({ request_id, items, source }) => call("save", request_id, items, source), write);
-  tool("find_points", "Search this learner's current notes, combining language, scene and type filters. Follow next_cursor.",
-    schemas.query.extend({ limit: z.number().int().min(1).max(50).default(10) }), (filters) => call("query", filters));
+  tool("find_points", "Search this learner's current notes, combining language, scene, type, mastery, favorite, date, encounter-count and viewed filters. Follow next_cursor within the same filter scope.",
+    schemas.query.safeExtend({ limit: z.number().int().min(1).max(50).default(10) }), (filters) => call("query", filters));
   tool("list_scenes", "List this learner's scene names and counts, optionally restricted by language or type.",
     schemas.sceneQuery, (filters) => call("scenes", filters));
   tool("list_languages", "List only languages observed in this learner's saved notes.", empty, () => call("languages"));
-  tool("update_point", "Edit this learner's note, scenes or mastery. Pass expected_revision to protect concurrent edits. " +
+  tool("update_point", "Edit this learner's note, scenes, favorite or mastery. Pass expected_revision to protect concurrent edits. " +
     "Record quizzes with record_review.", z.object({ record_id: recordId, patch: schemas.patch, expected_revision: revision }).strict(),
   ({ record_id, patch, expected_revision }) => call("update", record_id, patch, expected_revision), write);
   tool("delete_point", "Delete a specified note belonging to this learner.", z.object({ record_id: recordId }).strict(),
@@ -64,8 +76,8 @@ export function createMcpServer({ repositoryFactory, principal, logger = console
   return server;
 }
 
-export async function handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger }) {
-  const server = createMcpServer({ repositoryFactory, principal, logger });
+export async function handleMcpRequest(request, response, body, { config, repositoryFactory, principal, onDeleted, logger }) {
+  const server = createMcpServer({ repositoryFactory, principal, onDeleted, logger });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined, enableJsonResponse: true,
     enableDnsRebindingProtection: true,

@@ -29,7 +29,7 @@ function isolatedStorage() {
   let nextId = 1;
   return (principal) => {
     const key = JSON.stringify([principal.issuer, principal.subject]);
-    if (!tenants.has(key)) tenants.set(key, { records: new Map(), receipts: new Map(), reviews: new Map(),
+    if (!tenants.has(key)) tenants.set(key, { records: new Map(), receipts: new Map(), reviews: new Map(), views: new Set(),
       settings: { enabled: true, ui_language: "en", first_language: null, explanation_language: null,
         enabled_types: ["word", "expression", "grammar", "correction"] } });
     const state = tenants.get(key);
@@ -40,7 +40,7 @@ function isolatedStorage() {
         const results = items.map((item) => {
           const id = nextId++;
           state.records.set(id, { ...structuredClone(item), id, revision: "a".repeat(64), encounter_count: 1,
-            status: "new", note: item.title, note_title: item.title });
+            status: "new", note: item.title, note_title: item.title, favorite: false });
           return { status: "added", id };
         });
         const result = { results, replayed: false };
@@ -49,10 +49,16 @@ function isolatedStorage() {
       },
       async query(filters) {
         const records = [...state.records.values()].filter((record) => (!filters.kind || record.kind === filters.kind) &&
-          (!filters.scene || record.scenes.includes(filters.scene)) && (!filters.language || record.language === filters.language));
+          (!filters.scene || record.scenes.includes(filters.scene)) && (!filters.language || record.language === filters.language)
+          && (filters.favorite == null || record.favorite === filters.favorite)
+          && (filters.viewed == null || state.views.has(record.id) === filters.viewed));
         return { records: structuredClone(records), has_more: false, next_cursor: null };
       },
       async get_point(id) { return state.records.has(id) ? { status: "found", record: structuredClone(state.records.get(id)) } : { status: "not_found" }; },
+      async record_view(id) {
+        if (!state.records.has(id)) return { status: 'not_found' };
+        state.views.add(id); return { status: 'recorded', record_id: id, viewed: true };
+      },
       async update(id, patch, revision) {
         const record = state.records.get(id);
         if (!record) return { status: "not_found" };
@@ -68,7 +74,8 @@ function isolatedStorage() {
         return { scenes: [...counts].map(([name, count]) => ({ name, count })), total: state.records.size };
       },
       async languages() { return { languages: [...new Set([...state.records.values()].map((record) => record.language))] }; },
-      async versions() { return { content: state.records.size, preferences: state.settings.enabled ? 0 : 1 }; },
+      async versions() { return { content: state.records.size, preferences: state.settings.enabled ? 0 : 1,
+        latest_point_id: Math.max(0, ...state.records.keys()) }; },
       async review(filters) { return this.query(filters); },
       async record_review(id, request_id) {
         if (!state.records.has(id)) return { status: "not_found" };
@@ -238,6 +245,8 @@ test("Languages and changes routes use only the verified tenant and reject anony
   assert.deepEqual((await call("/v1/languages", { subject: "bob" })).body.languages, []);
   assert.equal((await call("/v1/changes")).body.content, 1);
   assert.equal((await call("/v1/changes", { subject: "bob" })).body.content, 0);
+  assert.equal((await call("/v1/changes")).body.latest_point_id, 1);
+  assert.equal((await call("/v1/changes", { subject: "bob" })).body.latest_point_id, 0);
   await call("/v1/settings", { method: "PATCH", body: { enabled: false } });
   assert.equal((await call("/v1/changes")).body.preferences, 1);
   assert.equal((await call("/v1/changes", { subject: "bob" })).body.preferences, 0);
@@ -361,6 +370,127 @@ test("REST records, retries, edits, scenes and reviews remain isolated by verifi
   assert.equal((await call("/v1/settings", { method: "PATCH", body: { user_id: "bob" } })).status, 422);
 });
 
+test('REST favorite patch accepts booleans, preserves counts and rejects another tenant', async t => {
+  const { call } = await fixture(t);
+  const saved = await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-rest-fixture', items: [point] } });
+  const id = saved.body.results[0].id;
+  const original = (await call(`/v1/points/${id}`)).body.record;
+  assert.equal(original.favorite, false);
+  assert.equal((await call(`/v1/points/${id}`, { subject: 'bob', method: 'PATCH', body: { patch: { favorite: true } } })).status, 404);
+  const updated = await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: true }, expected_revision: original.revision } });
+  assert.equal(updated.status, 200); assert.equal(updated.body.record.favorite, true);
+  assert.equal(updated.body.record.encounter_count, original.encounter_count);
+  assert.equal((await call('/v1/points')).body.records[0].favorite, true);
+  for (const favorite of [null, 'true', 1])
+    assert.equal((await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite } } })).status, 422);
+  assert.equal((await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: original.revision } })).status, 409);
+  const cleared = await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: false }, expected_revision: updated.body.record.revision } });
+  assert.equal(cleared.body.record.favorite, false);
+});
+
+test('REST and MCP query favorites independently from mastery with strict boolean filters', async t => {
+  const { call, rpc } = await fixture(t);
+  const first = await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-query-one', items: [point] } });
+  const id = first.body.results[0].id;
+  await call('/v1/captures', { method: 'POST', body: { request_id: 'favorite-query-two', items: [{ ...point, title: 'wipe' }] } });
+  await call(`/v1/points/${id}`, { method: 'PATCH', body: { patch: { favorite: true } } });
+  for (const favorite of ['true', '1']) {
+    const found = await call(`/v1/points?favorite=${favorite}`);
+    assert.equal(found.status, 200); assert.deepEqual(found.body.records.map(record => record.id), [id]);
+  }
+  for (const favorite of ['false', '0']) {
+    const found = await call(`/v1/points?favorite=${favorite}`);
+    assert.equal(found.status, 200); assert.equal(found.body.records.length, 1);
+    assert.equal(found.body.records[0].favorite, false);
+  }
+  assert.deepEqual((await call('/v1/points?favorite=true', { subject: 'bob' })).body.records, []);
+  for (const query of ['favorite=null', 'favorite=saved', 'favorite=', 'favorite=true&favorite=false', 'status=saved'])
+    assert.equal((await call(`/v1/points?${query}`)).status, 422);
+  for (const [favorite, count] of [[true, 1], [false, 1], [null, 2]]) {
+    const found = await rpc('tools/call', { name: 'find_points', arguments: { favorite } });
+    assert.equal(found.body.result.structuredContent.records.length, count);
+  }
+  const tools = await rpc();
+  assert.ok(tools.body.result.tools.find(tool => tool.name === 'find_points').inputSchema.properties.favorite);
+});
+
+test('point expansion views require write scope and an empty body without changing record versions', async t => {
+  const { call, token, rpc } = await fixture(t, { webAllowedOrigins: 'https://learn.example' });
+  const saved = await call('/v1/captures', { method: 'POST', body: { request_id: 'view-rest-fixture', items: [point] } });
+  const id = saved.body.results[0].id;
+  const before = (await call(`/v1/points/${id}`)).body.record;
+  const versions = (await call('/v1/changes')).body;
+  assert.equal((await call('/v1/points?viewed=true')).body.records.length, 0);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', authorization: '' })).status, 401);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', authorization: `Bearer ${await token('alice', { scope: 'memory:read' })}` })).status, 403);
+  const marked = await call(`/v1/points/${id}/view`, { method: 'POST', authorization: `Bearer ${await token('alice', { scope: 'memory:write' })}`,
+    headers: { Origin: 'https://learn.example' } });
+  assert.equal(marked.status, 200); assert.equal(marked.headers.get('access-control-allow-origin'), 'https://learn.example');
+  assert.deepEqual(marked.body, { status: 'recorded', record_id: id, viewed: true });
+  assert.deepEqual((await call(`/v1/points/${id}/view`, { method: 'POST' })).body, marked.body);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', subject: 'bob' })).status, 404);
+  assert.equal((await call(`/v1/points/${id}/view`, { method: 'POST', body: {} })).status, 422);
+  assert.equal((await call(`/v1/points/${id}/view?viewed_at=2020-01-01`, { method: 'POST' })).status, 422);
+  assert.equal((await call(`/v1/points/${id}/view`)).status, 405);
+  assert.equal((await call('/v1/points/0/view', { method: 'POST' })).status, 422);
+  assert.deepEqual((await call(`/v1/points/${id}`)).body.record, before);
+  assert.deepEqual((await call('/v1/changes')).body, versions);
+  assert.equal((await call('/v1/points?viewed=1')).body.records[0].id, id);
+  assert.equal((await call('/v1/points?viewed=0')).body.records.length, 0);
+  const found = await rpc('tools/call', { name: 'find_points', arguments: { viewed: true } });
+  assert.equal(found.body.result.structuredContent.records[0].id, id);
+  const tools = (await rpc()).body.result.tools;
+  assert.equal(tools.length, 14);
+  assert.equal(tools.some(tool => tool.name === 'record_view'), false, 'viewing has no foreground MCP mutation tool');
+});
+
+test('REST and MCP advanced query arguments normalize UTC dates and reject invalid bounds and types', async t => {
+  const queries = [];
+  const { call, rpc } = await fixture(t, { repositoryFactory: () => ({ async query(filters) {
+    queries.push(filters); return { records: [], has_more: false, next_cursor: null };
+  } }) });
+  const params = new URLSearchParams({ date_field: 'created_at', start_at: '2026-11-01T00:00:00.000Z',
+    end_at: '2026-11-03T00:00:00.123456+00:00', min_encounters: '2', max_encounters: '5', viewed: 'false' });
+  assert.equal((await call(`/v1/points?${params}`)).status, 200);
+  assert.equal(queries[0].date_field, 'created_at'); assert.equal(queries[0].viewed, false);
+  assert.equal(queries[0].start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(queries[0].end_at, '2026-11-03T00:00:00.123456+00:00');
+  assert.equal(queries[0].min_encounters, 2); assert.equal(queries[0].max_encounters, 5);
+  for (const query of ['min_encounters=true', 'min_encounters=0', 'max_encounters=2.5', 'min_encounters=3&max_encounters=2',
+    'viewed=null', 'viewed=1&viewed=0', 'date_field=viewed_at', 'start_at=2026-11-01',
+    'start_at=2026-11-03T00%3A00%3A00Z&end_at=2026-11-01T00%3A00%3A00Z'])
+    assert.equal((await call(`/v1/points?${query}`)).status, 422);
+  const result = await rpc('tools/call', { name: 'find_points', arguments: { viewed: null, date_field: 'last_seen_at', min_encounters: 1 } });
+  assert.equal(result.status, 200); assert.equal(queries.at(-1).viewed, null);
+  const schema = (await rpc()).body.result.tools.find(tool => tool.name === 'find_points').inputSchema;
+  for (const key of ['date_field', 'start_at', 'end_at', 'min_encounters', 'max_encounters', 'viewed']) assert.ok(schema.properties[key]);
+});
+
+test('save-count distribution is a strict tenant-scoped REST read without count or pagination bounds', async t => {
+  const seen = [];
+  const { call, rpc } = await fixture(t, { repositoryFactory: principal => ({ async save_counts(scope) {
+    seen.push({ principal, scope }); return principal.subject === 'bob'
+      ? { total: 0, once: 0, repeated: 0 } : { total: 17, once: 5, repeated: 12 };
+  } }), webAllowedOrigins: 'https://learn.example' });
+  const params = new URLSearchParams({ keyword: 'needle', language: 'en', kind: 'word', scene: 'Kitchen', status: 'new',
+    favorite: 'true', date_field: 'created_at', start_at: '2026-11-01T00:00:00Z', end_at: '2026-11-04T00:00:00Z',
+    viewed: 'false', include_variants: 'true', needs_enrichment: 'true' });
+  const result = await call(`/v1/points/save-counts?${params}`, { headers: { Origin: 'https://learn.example' } });
+  assert.equal(result.status, 200); assert.deepEqual(result.body, { total: 17, once: 5, repeated: 12 });
+  assert.equal(result.headers.get('access-control-allow-origin'), 'https://learn.example');
+  assert.equal(seen[0].principal.subject, 'alice');
+  assert.equal(seen[0].scope.start_at, '2026-11-01T00:00:00.000000+00:00');
+  assert.equal(seen[0].scope.viewed, false); assert.equal(seen[0].scope.needs_enrichment, true);
+  assert.deepEqual((await call('/v1/points/save-counts', { subject: 'bob' })).body, { total: 0, once: 0, repeated: 0 });
+  assert.equal((await call('/v1/points/save-counts', { authorization: '' })).status, 401);
+  assert.equal((await call('/v1/points/save-counts', { method: 'POST' })).status, 405);
+  for (const query of ['min_encounters=1', 'max_encounters=1', 'min_encounters=0', 'limit=50', 'offset=0', 'cursor=',
+    'viewed=null', 'date_field=viewed_at', 'start_at=2026-11-04T00%3A00%3A00Z&end_at=2026-11-01T00%3A00%3A00Z'])
+    assert.equal((await call(`/v1/points/save-counts?${query}`)).status, 422);
+  const tools = (await rpc()).body.result.tools;
+  assert.equal(tools.length, 14); assert.equal(tools.some(tool => tool.name === 'save_counts'), false);
+});
+
 test("fresh stateless MCP requests initialize/list/call and concurrent users never share tool responses", async (t) => {
   const { rpc, call } = await fixture(t);
   const init = await rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "api-tests", version: "1" } });
@@ -369,7 +499,7 @@ test("fresh stateless MCP requests initialize/list/call and concurrent users nev
   assert.equal(init.headers.get("mcp-session-id"), null);
   const tools = await rpc();
   assert.equal(tools.status, 200);
-  assert.equal(tools.body.result.tools.length, 12);
+  assert.equal(tools.body.result.tools.length, 14);
   assert.ok(tools.body.result.tools.some((tool) => tool.name === "save_points"));
   assert.ok(!tools.body.result.tools.some((tool) => ["export_points", "start_study", "open_memory_page"].includes(tool.name)));
   const saved = await rpc("tools/call", { name: "save_points", arguments: { request_id: "mcp-capture-once", items: [point] } });
@@ -469,7 +599,8 @@ test("real PostgreSQL repository shares authenticated HTTP/MCP storage without c
   const aliceVersions = (await service.call("/v1/changes")).body;
   const bobVersions = (await service.call("/v1/changes", { subject: "bob" })).body;
   assert.equal(aliceVersions.content, 1);
-  assert.deepEqual(bobVersions, { content: 0, preferences: 0 });
+  assert.equal(aliceVersions.latest_point_id, id);
+  assert.deepEqual(bobVersions, { content: 0, preferences: 0, latest_point_id: 0 });
   await service.call("/v1/settings", { method: "PATCH", body: { ui_language: "zh" } });
   assert.equal((await service.call("/v1/changes")).body.preferences, 1);
   assert.equal((await service.call("/v1/changes", { subject: "bob" })).body.preferences, 0);
@@ -480,4 +611,84 @@ test("real PostgreSQL repository shares authenticated HTTP/MCP storage without c
   const repeated = await service.call("/v1/captures", { method: "POST", body: { request_id: "real-pg-capture", items: [point] } });
   assert.equal(repeated.body.replayed, true);
   assert.equal((await service.call("/v1/points")).body.records[0].encounter_count, 1);
+
+  const observation = { request_id: 'real-pg-context-capture', items: [{ kind: 'word', language: 'en', title: 'celery' }] };
+  const first = await service.call('/v1/observations', { method: 'POST', body: observation });
+  await service.call('/v1/settings', { method: 'PATCH', body: { first_language: 'fr' } });
+  const contextual = await service.call('/v1/observations/context', { method: 'POST', body: observation });
+  assert.equal(contextual.status, 200);
+  assert.equal(contextual.body.replayed, true);
+  assert.equal(contextual.body.results[0].id, first.body.results[0].id);
+  assert.equal(contextual.body._context.first_language, 'fr');
+  await service.call('/v1/settings', { subject: 'bob', method: 'PATCH', body: { first_language: 'ja', enabled: false } });
+  const paused = await service.rpc('tools/call', { name: 'capture_and_context', arguments: observation }, 'bob');
+  assert.equal(paused.body.result.structuredContent.status, 'paused');
+  assert.equal(paused.body.result.structuredContent._context.first_language, 'ja');
+  assert.deepEqual((await service.call('/v1/points', { subject: 'bob' })).body.records, []);
+});
+
+test('lightweight observations and capture_points share verified scope and advertise capability', async t => {
+  const observed = [];
+  const service = await fixture(t, { repositoryFactory: principal => ({
+    settings: async () => ({ enabled: true }),
+    observe: async (...args) => { observed.push({ principal, args }); return { status: 'processed', results: [{ status: 'added', id: 1, enrichment_state: 'pending' }] }; },
+  }) });
+  assert.equal((await service.call('/v1/settings')).body._capabilities.lightweight_capture, true);
+  const body = { request_id: 'minimal-api-observation', items: [{ kind: 'word', language: 'en', title: 'celery' }] };
+  assert.equal((await service.call('/v1/observations', { method: 'POST', body })).body.results[0].enrichment_state, 'pending');
+  assert.equal((await service.call('/v1/observations', { method: 'POST', authorization: '', body })).status, 401);
+  const rpc = await service.rpc('tools/call', { name: 'capture_points', arguments: body }, 'bob');
+  assert.equal(rpc.body.result.structuredContent.results[0].status, 'added');
+  assert.equal(observed.length, 2);
+  assert.equal(observed[0].principal.subject, 'alice'); assert.equal(observed[1].principal.subject, 'bob');
+  assert.deepEqual(observed[0].args, [body.request_id, body.items, 'automatic']);
+});
+
+test('single-call capture transport validates requests and scopes context to the verified principal', async t => {
+  const observed = [];
+  const service = await fixture(t, { repositoryFactory: principal => ({
+    settings: async () => ({ enabled: true }),
+    observeWithContext: async (...args) => {
+      observed.push({ principal, args });
+      return { status: 'processed', results: [{ status: 'added', id: 1, enrichment_state: 'pending' }],
+        _context: { enabled: true, enabled_types: ['word'], first_language: principal.subject === 'alice' ? 'fr' : 'ja', explanation_language: null } };
+    },
+  }) });
+  assert.equal((await service.call('/v1/settings')).body._capabilities.capture_context, true);
+  assert.equal((await service.call('/v1/settings')).body._capabilities.custom_learning_instructions, true);
+  const settingsRpc = await service.rpc('tools/call', { name: 'get_settings', arguments: {} });
+  assert.equal(settingsRpc.body.result.structuredContent._capabilities.custom_learning_instructions, true);
+  const tools = (await service.rpc()).body.result.tools;
+  assert.equal(tools.some(tool => tool.name === 'capture_and_context'), true);
+  const body = { request_id: 'context-api-observation', items: [{ kind: 'word', language: 'en', title: 'celery' }] };
+  const rest = await service.call('/v1/observations/context', { method: 'POST', body });
+  assert.equal(rest.status, 200);
+  assert.equal(rest.body._context.first_language, 'fr');
+  const rpc = await service.rpc('tools/call', { name: 'capture_and_context', arguments: body }, 'bob');
+  assert.equal(rpc.body.result.structuredContent._context.first_language, 'ja');
+  assert.deepEqual(observed.map(entry => entry.principal.subject), ['alice', 'bob']);
+  assert.deepEqual(observed[0].args, [body.request_id, body.items, 'automatic']);
+  assert.equal((await service.call('/v1/observations/context', { method: 'POST', authorization: '', body })).status, 401);
+  assert.equal((await service.call('/v1/observations/context', { method: 'POST', body: { ...body, user_id: 'bob' } })).status, 422);
+  assert.equal((await service.call('/v1/observations/context?user_id=bob', { method: 'POST', body })).status, 422);
+  assert.equal((await service.call('/v1/observations/context')).status, 405);
+  assert.equal(observed.length, 2);
+});
+
+test('REST and MCP settings support supplementary English instructions with partial updates, clearing and tenant isolation', async t => {
+  const service = await fixture(t);
+  const saved = await service.call('/v1/settings', { method: 'PATCH', body: { english_learning_instructions: '  Use cooking examples.  ' } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.english_learning_instructions, 'Use cooking examples.');
+  await service.call('/v1/settings', { method: 'PATCH', body: { ui_language: 'zh' } });
+  assert.equal((await service.call('/v1/settings')).body.english_learning_instructions, 'Use cooking examples.');
+  const changed = await service.rpc('tools/call', { name: 'update_settings', arguments: { patch: { english_learning_instructions: 'Brief contrasts.' } } });
+  assert.equal(changed.body.result.structuredContent.english_learning_instructions, 'Brief contrasts.');
+  assert.equal(changed.body.result.structuredContent.ui_language, 'zh');
+  assert.equal((await service.call('/v1/settings', { subject: 'bob' })).body.english_learning_instructions, undefined);
+  const cleared = await service.call('/v1/settings', { method: 'PATCH', body: { english_learning_instructions: '\u3000\n' } });
+  assert.equal(cleared.body.english_learning_instructions, '');
+  assert.equal(cleared.body.ui_language, 'zh');
+  for (const value of ['😀'.repeat(1501), '\u0000', '\ud800'])
+    assert.equal((await service.call('/v1/settings', { method: 'PATCH', body: { english_learning_instructions: value } })).status, 422);
 });

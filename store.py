@@ -1,10 +1,11 @@
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 import unicodedata
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -14,6 +15,7 @@ from learning import ALGORITHM, advance, memory_snapshot, recall_rating
 from scenes import infer_scenes, unique_scenes
 from study import STUDY_SCHEMA
 from word_records import generated_note, merge_sense, migrate_words, resolve_id
+from point_deletion import deleted_capture_results, deleted_review_result, scoped_receipt
 
 Kind = Literal["word", "expression", "grammar", "correction"]
 Status = Literal["new", "mastered"]
@@ -43,6 +45,65 @@ Scenes = Annotated[list[SceneName], Field(max_length=12)]
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+QueryDateField = Literal["created_at", "last_seen_at"]
+EncounterBound = Annotated[int, Field(strict=True, gt=0, le=9007199254740991)]
+
+
+def query_utc_datetime(value):
+    if isinstance(value, str):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)", value):
+            raise ValueError("Expected an ISO UTC timestamp")
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
+        raise ValueError("Expected an ISO UTC timestamp")
+    return value.astimezone(timezone.utc)
+
+
+QueryDatetime = Annotated[datetime, BeforeValidator(query_utc_datetime)]
+
+
+class AdvancedFilters(StrictModel):
+    date_field: QueryDateField = "last_seen_at"
+    start_at: QueryDatetime | None = None
+    end_at: QueryDatetime | None = None
+    min_encounters: EncounterBound | None = None
+    max_encounters: EncounterBound | None = None
+    viewed: bool | None = None
+
+    @model_validator(mode="after")
+    def ordered_ranges(self):
+        if self.start_at is not None and self.end_at is not None and self.start_at >= self.end_at:
+            raise ValueError("start_at must precede exclusive end_at")
+        if self.min_encounters is not None and self.max_encounters is not None and self.min_encounters > self.max_encounters:
+            raise ValueError("min_encounters must not exceed max_encounters")
+        return self
+
+    def cursor_scope(self):
+        return [self.date_field, self.start_at.isoformat(timespec="microseconds") if self.start_at else None,
+                self.end_at.isoformat(timespec="microseconds") if self.end_at else None,
+                self.min_encounters, self.max_encounters, self.viewed]
+
+
+class SaveCountScope(StrictModel):
+    keyword: Title | None = None
+    kind: Kind | None = None
+    scene: SceneName | None = None
+    language: Language | None = None
+    status: Status | None = None
+    favorite: bool | None = None
+    include_variants: bool = False
+    needs_enrichment: bool = False
+    date_field: QueryDateField = "last_seen_at"
+    start_at: QueryDatetime | None = None
+    end_at: QueryDatetime | None = None
+    viewed: bool | None = None
+
+    @model_validator(mode="after")
+    def ordered_dates(self):
+        AdvancedFilters(date_field=self.date_field, start_at=self.start_at, end_at=self.end_at, viewed=self.viewed)
+        return self
 
 
 class Example(StrictModel):
@@ -88,6 +149,7 @@ class Patch(Content):
     meaning: Text | None = None
     status: Status | None = None
     review_result: ReviewResult | None = None
+    favorite: bool = False
 
 
 class Review(StrictModel):
@@ -116,11 +178,28 @@ CaptureTypes = Annotated[list[Kind], Field(max_length=4)]
 UILanguage = Literal["en", "zh", "ja", "ko", "fr", "es"]
 
 
+def valid_learning_instructions(value):
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError("Learning instructions cannot contain a NUL character")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Learning instructions must contain valid Unicode characters") from None
+    return value
+
+
+EnglishLearningInstructions = Annotated[str, StringConstraints(
+    strip_whitespace=True, max_length=1500,
+), BeforeValidator(valid_learning_instructions)]
+
+
 class LearningSettings(StrictModel):
     enabled: bool = True
     ui_language: UILanguage = "en"
     first_language: Language | None = None
     explanation_language: Language | None = None
+    english_learning_instructions: EnglishLearningInstructions = ""
     enabled_types: CaptureTypes = ["word", "expression", "grammar", "correction"]
 
     @model_validator(mode="before")
@@ -137,6 +216,7 @@ class SettingsPatch(StrictModel):
     ui_language: UILanguage | None = None
     first_language: Language | None = None
     explanation_language: Language | None = None
+    english_learning_instructions: EnglishLearningInstructions | None = None
     enabled_types: CaptureTypes | None = None
 
 
@@ -168,6 +248,7 @@ CREATE TABLE IF NOT EXISTS knowledge (
     created_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     encounter_count INTEGER NOT NULL DEFAULT 1,
+    favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
     status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'mastered')),
     last_reviewed_at TEXT,
     last_review_result TEXT,
@@ -181,6 +262,11 @@ CREATE TABLE IF NOT EXISTS save_requests (
     request_id TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL,
     results TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_views (
+    point_id INTEGER PRIMARY KEY REFERENCES knowledge(id) ON DELETE CASCADE,
+    viewed_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS encounters (
@@ -272,6 +358,13 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
+def utc_timestamp_key(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def encode(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -284,6 +377,7 @@ def record(row: sqlite3.Row) -> dict:
     result = dict(row)
     result.pop("title_key")
     result.pop("scenes_custom", None)
+    result["favorite"] = bool(result.get("favorite", False))
     result["scenes"] = json.loads(result.get("scenes") or "[]")
     result["examples"] = json.loads(result["examples"]) if result["examples"] else []
     result["additional_senses"] = json.loads(result.get("additional_senses") or "[]")
@@ -291,7 +385,7 @@ def record(row: sqlite3.Row) -> dict:
         result["explanation"] and result["explanation"].strip() and example_count(row["examples"]) >= 2
     )
     result["revision"] = hashlib.sha256(encode({key: result.get(key) for key in (
-        "title", "sense_key", "meaning", "context", "corrected_sentence", "explanation", "examples", "status", "note", "additional_senses", "scenes",
+        "title", "sense_key", "meaning", "context", "corrected_sentence", "explanation", "examples", "status", "note", "additional_senses", "scenes", "favorite",
     )}).encode()).hexdigest()
     result["note_is_custom"] = result["note"] is not None
     if result["note"] is None:
@@ -329,6 +423,8 @@ class Store:
                 db.execute("ALTER TABLE knowledge ADD COLUMN scenes TEXT")
             if "scenes_custom" not in columns:
                 db.execute("ALTER TABLE knowledge ADD COLUMN scenes_custom INTEGER NOT NULL DEFAULT 0")
+            if "favorite" not in columns:
+                db.execute("ALTER TABLE knowledge ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1))")
             db.execute("UPDATE knowledge SET status = 'new' WHERE status = 'learning'")
             migrate_words(db)
             for row in db.execute("SELECT * FROM knowledge WHERE scenes IS NULL").fetchall():
@@ -342,6 +438,7 @@ class Store:
         db.row_factory = sqlite3.Row
         db.create_function("normalize", 1, normalized, deterministic=True)
         db.create_function("example_count", 1, example_count, deterministic=True)
+        db.create_function("utc_timestamp_key", 1, utc_timestamp_key, deterministic=True)
         try:
             with db:
                 if write:
@@ -352,8 +449,18 @@ class Store:
 
     def versions(self):
         with self.connection() as db:
-            row = db.execute("SELECT content, preferences FROM change_versions WHERE id = 1").fetchone()
+            row = db.execute("SELECT content, preferences, COALESCE((SELECT MAX(id) FROM knowledge), 0) AS latest_point_id "
+                             "FROM change_versions WHERE id = 1").fetchone()
             return dict(row)
+
+    def history_view_read(self, filter_key=None):
+        from ui_state import HistoryViewState
+        return HistoryViewState(self.path.with_suffix(self.path.suffix + ".ui-state.json")).read("local", filter_key)
+
+    def history_view_write(self, filter_key, filters, view):
+        from ui_state import HistoryViewState
+        return HistoryViewState(self.path.with_suffix(self.path.suffix + ".ui-state.json")).write(
+            "local", {"filter_key": filter_key, "filters": filters, "view": view})
 
     def export_receipt(self, scope, receipt=None):
         with self.connection(write=receipt is not None) as db:
@@ -376,6 +483,7 @@ class Store:
         learner = json.loads(row[0]) if row else {}
         preferences["first_language"] = learner.get("first_language")
         preferences["explanation_language"] = learner.get("explanation_language")
+        preferences["english_learning_instructions"] = learner.get("english_learning_instructions", "")
         return LearningSettings.model_validate(preferences).model_dump()
 
     def settings(self, patch: SettingsPatch | None = None) -> dict:
@@ -386,14 +494,15 @@ class Store:
                 current.update(changes)
                 current = LearningSettings.model_validate(current).model_dump()
                 db.execute("UPDATE settings SET recording = ? WHERE id = 1", (current["enabled"],))
-                preferences = {key: value for key, value in current.items() if key not in ("enabled", "first_language", "explanation_language")}
+                shared_preferences = ("first_language", "explanation_language", "english_learning_instructions")
+                preferences = {key: value for key, value in current.items() if key not in ("enabled", *shared_preferences)}
                 db.execute("UPDATE capture_preferences SET data = ? WHERE id = 1", (encode(preferences),))
-                if {"first_language", "explanation_language"} & changes.keys():
+                if set(shared_preferences) & changes.keys():
                     row = db.execute("SELECT data FROM learner_preferences WHERE language = '*' ").fetchone()
                     learner = json.loads(row[0]) if row else {}
-                    for key in ("first_language", "explanation_language"):
+                    for key in shared_preferences:
                         if key in changes:
-                            if current[key] is None:
+                            if current[key] is None or current[key] == "":
                                 learner.pop(key, None)
                             else:
                                 learner[key] = current[key]
@@ -539,8 +648,13 @@ class Store:
         )}
         return unique_scenes(names.get(normalized(label), label) for label in labels)
 
-    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None,
+    def _filters(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None,
+                 date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None,
                  include_variants=False, needs_enrichment=False, record_ids=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
+        if favorite is not None and type(favorite) is not bool:
+            raise ValueError("Invalid favorite filter")
         filters = []
         params = []
         if record_ids is not None:
@@ -552,6 +666,20 @@ class Store:
             if value is not None:
                 filters.append(f"{column} = ?")
                 params.append(value)
+        if favorite is not None:
+            filters.append("favorite = ?")
+            params.append(favorite)
+        for value, operator in ((advanced.start_at, ">="), (advanced.end_at, "<")):
+            if value is not None:
+                filters.append(f"utc_timestamp_key({advanced.date_field}) {operator} ?")
+                params.append(value.isoformat(timespec="microseconds"))
+        for value, operator in ((advanced.min_encounters, ">="), (advanced.max_encounters, "<=")):
+            if value is not None:
+                filters.append(f"encounter_count {operator} ?")
+                params.append(value)
+        if advanced.viewed is not None:
+            filters.append(("" if advanced.viewed else "NOT ") +
+                           "EXISTS (SELECT 1 FROM knowledge_views WHERE point_id = knowledge.id)")
         if language is not None:
             filters.append("(language = ? OR (? AND language LIKE ?))")
             params.extend((language, include_variants, language + "-%"))
@@ -567,12 +695,17 @@ class Store:
             filters.append("(note IS NULL AND (explanation IS NULL OR trim(explanation) = '' OR example_count(examples) < 2))")
         return filters, params
 
-    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, limit=10, offset=0,
-              include_variants=False, cursor=None, needs_enrichment=False):
+    def query(self, *, keyword=None, kind=None, language=None, status=None, scene=None, favorite=None, limit=10, offset=0,
+              include_variants=False, cursor=None, needs_enrichment=False,
+              date_field="last_seen_at", start_at=None, end_at=None, min_encounters=None, max_encounters=None, viewed=None):
+        advanced = AdvancedFilters(date_field=date_field, start_at=start_at, end_at=end_at,
+                                   min_encounters=min_encounters, max_encounters=max_encounters, viewed=viewed)
         filters, params = self._filters(keyword=keyword, kind=kind, language=language,
                                         status=status, include_variants=include_variants,
-                                        needs_enrichment=needs_enrichment, scene=scene)
+                                        needs_enrichment=needs_enrichment, scene=scene, favorite=favorite, **advanced.model_dump())
         term = normalized(keyword or "")
+        scope = hashlib.sha256(encode([term, kind, language, status, scene, include_variants, needs_enrichment,
+                                      favorite, *advanced.cursor_scope()]).encode()).hexdigest()
         rank_sql = "0"
         rank_params = []
         if term:
@@ -584,16 +717,10 @@ class Store:
         cursor_params = []
         if cursor is not None:
             try:
-                values = json.loads(base64.urlsafe_b64decode(cursor).decode())
-                if term:
-                    rank, stamp, identifier, cursor_term = values
-                    if type(rank) is not int or rank not in range(4) or cursor_term != term:
-                        raise ValueError()
-                else:
-                    stamp, identifier = values
-                    rank = 0
+                rank, stamp, identifier, cursor_scope = json.loads(base64.urlsafe_b64decode(cursor).decode())
                 datetime.fromisoformat(stamp)
-                if type(identifier) is not int or identifier < 1 or offset:
+                if (cursor_scope != scope or type(rank) is not int or rank not in range(4)
+                        or type(identifier) is not int or identifier < 1 or offset):
                     raise ValueError()
             except (ValueError, TypeError, UnicodeError):
                 raise ValueError("Invalid query cursor") from None
@@ -615,11 +742,20 @@ class Store:
         next_cursor = None
         if more:
             last = records[-1]
-            position = [last["last_seen_at"], last["id"]]
-            if term:
-                position = [rows[limit - 1]["search_rank"], *position, term]
+            position = [rows[limit - 1]["search_rank"], last["last_seen_at"], last["id"], scope]
             next_cursor = base64.urlsafe_b64encode(encode(position).encode()).decode()
         return {"records": records, "has_more": more, "next_cursor": next_cursor}
+
+    def save_counts(self, **scope):
+        selection = SaveCountScope.model_validate(scope)
+        clauses, params = self._filters(**selection.model_dump())
+        where = " AND ".join(clauses) or "1"
+        with self.connection() as db:
+            row = db.execute(f"""SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN encounter_count = 1 THEN 1 ELSE 0 END), 0) AS once,
+                COALESCE(SUM(CASE WHEN encounter_count > 1 THEN 1 ELSE 0 END), 0) AS repeated
+                FROM knowledge WHERE {where}""", params).fetchone()
+            return dict(row)
 
     def export_records(self, *, kinds=None, date_field="created_at", start_at=None, end_at=None, **filters):
         if date_field not in {"created_at", "last_seen_at"}:
@@ -728,6 +864,16 @@ class Store:
             row = db.execute("SELECT * FROM knowledge WHERE id = ?", (record_id,)).fetchone()
             return {"status": "found", "record": record(row)} if row else {"status": "not_found"}
 
+    def record_view(self, record_id: int) -> dict:
+        if type(record_id) is not int or not 0 < record_id <= 9007199254740991:
+            raise ValueError("Invalid record id")
+        with self.connection(write=True) as db:
+            record_id = resolve_id(db, record_id)
+            if not db.execute("SELECT 1 FROM knowledge WHERE id = ?", (record_id,)).fetchone():
+                return {"status": "not_found"}
+            db.execute("INSERT OR IGNORE INTO knowledge_views (point_id, viewed_at) VALUES (?, ?)", (record_id, now()))
+            return {"status": "recorded", "record_id": record_id, "viewed": True}
+
     def update(self, record_id: int, patch: Patch, expected_revision: str | None = None) -> dict:
         changes = patch.model_dump(exclude_unset=True)
         if not changes:
@@ -774,6 +920,8 @@ class Store:
             if previous["fingerprint"] != fingerprint:
                 return {"status": "failed", "error": "request_id_conflict"}
             result = json.loads(previous["result"])
+            if result.get("deleted") and "record_id" not in result:
+                return {**result, "replayed": True}
             result["record_id"] = resolve_id(db, result["record_id"])
             if not db.execute("SELECT 1 FROM knowledge WHERE id = ?", (record_id,)).fetchone():
                 result["deleted"] = True
@@ -929,5 +1077,33 @@ class Store:
     def delete(self, record_id: int) -> dict:
         with self.connection(write=True) as db:
             record_id = resolve_id(db, record_id)
-            result = db.execute("DELETE FROM knowledge WHERE id = ?", (record_id,))
-            return {"status": "deleted" if result.rowcount else "not_found", "id": record_id}
+            identifiers = {record_id, *(row[0] for row in db.execute(
+                "SELECT old_id FROM merged_words WHERE record_id = ?", (record_id,)))}
+            # Prune optional page metadata before committing the actual deletion.
+            # A failed sidecar write must never report failure for an already-gone word.
+            from ui_state import HistoryViewState
+            state = HistoryViewState(self.path.with_suffix(self.path.suffix + ".ui-state.json"))
+            for identifier in identifiers:
+                state.forget_record("local", identifier)
+            # Keep anonymous receipts so retries cannot recreate the word. Also
+            # scrub payloads left by a deletion performed by an earlier release.
+            for row in db.execute("SELECT request_id, results FROM save_requests").fetchall():
+                before = json.loads(row["results"])
+                after = deleted_capture_results(before, identifiers)
+                if before != after:
+                    db.execute("UPDATE save_requests SET results = ? WHERE request_id = ?", (encode(after), row["request_id"]))
+            for row in db.execute("SELECT request_id, result FROM review_requests").fetchall():
+                if json.loads(row["result"]).get("record_id") in identifiers:
+                    db.execute("UPDATE review_requests SET result = ? WHERE request_id = ?",
+                               (encode(deleted_review_result()), row["request_id"]))
+            for row in db.execute("SELECT scope FROM export_receipts").fetchall():
+                if scoped_receipt(row["scope"], identifiers):
+                    db.execute("DELETE FROM export_receipts WHERE scope = ?", (row["scope"],))
+            sessions = [row[0] for row in db.execute("SELECT DISTINCT session_id FROM study_items WHERE record_id = ?", (record_id,))]
+            removed = db.execute("DELETE FROM knowledge WHERE id = ?", (record_id,))
+            for session in sessions:
+                if db.execute("SELECT 1 FROM study_items WHERE session_id = ?", (session,)).fetchone():
+                    db.execute("UPDATE study_sessions SET version = version + 1, updated_at = ? WHERE id = ?", (now(), session))
+                else:
+                    db.execute("DELETE FROM study_sessions WHERE id = ?", (session,))
+            return {"status": "deleted" if removed.rowcount else "not_found", "id": record_id}

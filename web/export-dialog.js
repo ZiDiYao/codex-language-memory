@@ -1,8 +1,9 @@
 import { Picker } from "./picker.js";
-import { enter, openDialog } from "./motion.js";
+import { animate, openDialog } from "./motion.js";
 import { DateRange } from "./date-range.js";
 import { localDate, exportRange } from "./export-model.js";
 import { sceneLabel, sceneSelection } from "./scene-model.js";
+import { savedFilters, savedSelection } from "./history-model.js";
 
 /** Keep export choices separate from the history view until a file is requested. */
 export class ExportDialog {
@@ -15,7 +16,7 @@ export class ExportDialog {
     this.generation = 0;
     this.pick = (id) => root.querySelector(`#export-${id}`);
     this.pickers = {};
-    for (const name of ["language", "status", "scene"]) {
+    for (const name of ["language", "saved", "scene"]) {
       this.pickers[name] = new Picker(this.pick(name), {
         label: name, onChange: () => {
           this.generation++;
@@ -29,12 +30,24 @@ export class ExportDialog {
         this.generation++;
         this.updateNextState();
       },
+      onOpenChange: () => this.updateNextState(),
     });
     this.pick("filters").addEventListener("submit", (event) => { event.preventDefault(); this.next(); });
     this.pick("back").addEventListener("click", () => this.showStep(false));
     root.querySelectorAll("[data-format]").forEach(button => {
       button.addEventListener("click", () => this.download(button.dataset.format, this.prepared));
     });
+  }
+
+  invalidate() {
+    this.generation++;
+    this.sceneVersion++;
+    this.historyVersion = (this.historyVersion || 0) + 1;
+    this.prepared = this.preview = this.history = null;
+    for (const name of ["selection-title", "selection-range", "selection-preview"]) {
+      const node = this.pick(name);
+      if (node) node.textContent = "";
+    }
   }
 
   relabel() {
@@ -45,7 +58,7 @@ export class ExportDialog {
     const language = this.pickers.language;
     language.setLabel(this.t("notebook"));
     language.setOptions([{value:"", label:this.t("allLanguages")}, ...this.getCatalog().languages.map(value => ({value,label:this.languageName(value)}))]);
-    options("status", "status", [["", "allStatuses"], ["new", "new"], ["mastered", "mastered"]]);
+    options("saved", "savedFilterLabel", [["", "allEntries"], ["saved", "savedFilter"], ["not-saved", "notSavedFilter"]]);
     this.renderScenes();
     this.renderKinds();
     this.dates.render();
@@ -70,7 +83,7 @@ export class ExportDialog {
         this.generation++;
         this.renderKinds();
         this.refreshSceneScope();
-        host.querySelectorAll("button")[["", "word", "expression", "grammar"].indexOf(kind)].focus();
+        host.querySelectorAll("button")[["", "word", "expression", "grammar"].indexOf(kind)].focus({ preventScroll: true });
       });
       return button;
     }));
@@ -88,7 +101,7 @@ export class ExportDialog {
   }
 
   updateNextState() {
-    this.pick("next").disabled = !!this.sceneLoading || Boolean(this.dates.from && !this.dates.through);
+    this.pick("next").disabled = !!this.sceneLoading || !!this.dates?.expanded || Boolean(this.dates.from && !this.dates.through);
   }
 
   loadScenes() {
@@ -144,7 +157,7 @@ export class ExportDialog {
 
   scope() {
     return {
-      language: this.pickers.language.value || null, status: this.pickers.status.value || null,
+      language: this.pickers.language.value || null, ...savedFilters(this.pickers.saved.value),
       scene: this.pickers.scene.value || null,
       include_variants: true, kinds: this.kinds.size ? [...this.kinds] : null,
       date_field: "created_at", content: "notes", include_metadata: false,
@@ -200,7 +213,7 @@ export class ExportDialog {
     this.pick("filters").reset();
     this.kinds = new Set(current.kind ? [current.kind] : []);
     this.relabel();
-    for (const [name, value] of Object.entries({language:current.language || "", status:"", scene:current.scene || ""}))
+    for (const [name, value] of Object.entries({language:current.language || "", saved:savedSelection(current), scene:current.scene || ""}))
       this.pickers[name].setValue(value);
     this.renderScenes();
     this.preview = null;
@@ -216,7 +229,7 @@ export class ExportDialog {
     this.pick("filters").hidden = formats;
     this.pick("formats").hidden = !formats;
     this.root.querySelector(".export-feedback").textContent = "";
-    enter(this.pick(formats ? "formats" : "filters"), 5, 180);
+    animate(this.pick(formats ? "formats" : "filters"), [{ opacity: 0 }, { opacity: 1 }], 180);
     if (this.root.open) (formats ? this.pick("selection-title") : this.pickers.language.button).focus({preventScroll:true});
   }
 
@@ -228,6 +241,11 @@ export class ExportDialog {
   }
 
   async next() {
+    if (this.dates.expanded) {
+      this.feedback(".export-feedback", "calendarConfirmFirst");
+      this.dates.host.querySelector(".calendar-confirm").focus({ preventScroll: true });
+      return;
+    }
     const generation = ++this.generation;
     this.pick("next").disabled = true;
     this.root.querySelector(".export-feedback").textContent = "";

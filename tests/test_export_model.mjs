@@ -44,3 +44,19 @@ test("empty, invalid and reversed custom dates fail instead of silently exportin
   assert.deepEqual(Object.keys(exportRange("custom", "2026-11-08", "")), ["start_at"]);
   assert.deepEqual(Object.keys(exportRange("custom", "", "2026-11-08")), ["end_at"]);
 });
+
+test("custom ranges stop at the local current day even when UTC is already tomorrow", () => {
+  const previous = process.env.TZ;
+  process.env.TZ = "America/Toronto";
+  const now = new Date("2026-11-29T00:30:00Z");
+  try {
+    assert.deepEqual(exportRange("custom", "2026-11-28", "2026-11-28", now), {
+      start_at: "2026-11-28T05:00:00.000Z", end_at: "2026-11-29T05:00:00.000Z",
+    });
+    for (const [from, through] of [
+      ["2026-11-29", ""], ["", "2026-11-29"], ["2026-11-28", "2027-01-01"],
+      ["2027-01-01", "2027-01-02"],
+    ]) assert.throws(() => exportRange("custom", from, through, now), /exportDateInvalid/);
+    assert.deepEqual(exportRange("all", "", "", now), {});
+  } finally { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
+});

@@ -80,11 +80,11 @@ class JWTVerifier(TokenVerifier):
             return None
 
 
-def current_principal(settings: CloudSettings) -> Principal:
+def current_principal(settings: CloudSettings, *, required_scopes=()) -> Principal:
     token = get_access_token()
     if token is None:
         raise AuthenticationError()
-    if any(scope not in token.scopes for scope in settings.required_scopes):
+    if any(scope not in token.scopes for scope in (*settings.required_scopes, *required_scopes)):
         raise AuthenticationError(403, "insufficient_scope")
     claims = token.claims or {}
     if claims.get("iss") != settings.auth_issuer or not token.subject:

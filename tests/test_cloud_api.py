@@ -1,11 +1,14 @@
 """Offline HTTP/MCP acceptance tests with real RSA JWT signatures and isolated SQL storage."""
 
 import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
@@ -176,6 +179,80 @@ class CloudAPITests(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/settings", headers=self.headers()).status_code, 200)
         self.client.patch("/v1/settings", headers=self.headers(), json={"enabled": False})
         self.assertTrue(self.client.get("/v1/settings", headers=self.headers("bob")).json()["enabled"])
+
+    def test_save_count_endpoint_is_read_only_scoped_and_rejects_its_own_bounds(self):
+        identifier = self.capture(request_id="count-route-first").json()["results"][0]["id"]
+        self.capture(request_id="count-route-other", point=dict(POINT, title="other count fixture"))
+        self.capture(request_id="count-route-repeat")
+        self.client.patch(f"/v1/points/{identifier}", headers=self.headers(), json={"patch": {"favorite": True}})
+        self.client.post(f"/v1/points/{identifier}/view", headers=self.headers())
+        path = "/v1/points/save-counts"
+        before = self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"]
+        self.assertEqual(self.client.get(path).status_code, 401)
+        all_counts = self.client.get(path, headers=self.headers())
+        self.assertEqual(all_counts.status_code, 200)
+        self.assertEqual(all_counts.json(), {"total": 2, "once": 1, "repeated": 1})
+        scoped = self.client.get(path, headers=self.headers(), params={"favorite": "true", "viewed": "true", "language": "en"})
+        self.assertEqual(scoped.json(), {"total": 1, "once": 0, "repeated": 1})
+        self.assertEqual(self.client.get(path, headers=self.headers("bob")).json(), {"total": 0, "once": 0, "repeated": 0})
+        for invalid in ({"min_encounters": 2}, {"max_encounters": 2}, {"limit": 1}, {"offset": 0}, {"cursor": "opaque"},
+                        {"viewed": "yes"}, {"start_at": "2026-11-20T00:00:00-05:00"}):
+            self.assertEqual(self.client.get(path, headers=self.headers(), params=invalid).status_code, 422)
+        self.assertEqual(self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"], before)
+        tool_names = {tool["name"] for tool in self.rpc().json()["result"]["tools"]}
+        self.assertNotIn("save_counts", tool_names)
+
+    def test_first_view_requires_write_scope_and_empty_body_without_changing_learning(self):
+        timestamp = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
+        with patch("cloud.repository.instant", return_value=timestamp):
+            identifier = self.capture(request_id="view-route-first").json()["results"][0]["id"]
+        with patch("cloud.repository.instant", return_value=timestamp + timedelta(microseconds=1)):
+            other = self.capture(request_id="view-route-other", point=dict(POINT, title="other view fixture")).json()["results"][0]["id"]
+        path = f"/v1/points/{identifier}/view"
+        before = self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"]
+        self.assertEqual(self.client.post(path).status_code, 401)
+        self.assertEqual(self.client.post(path, headers=self.headers(scope="memory:read")).status_code, 403)
+        self.assertEqual(self.client.post(path, headers=self.headers("bob")).status_code, 404)
+        self.assertEqual(self.client.post(path, headers=self.headers(), json={}).status_code, 422)
+        self.assertEqual(self.client.post(path, headers=self.headers(), json={"viewed_at": "2026-01-01T00:00:00Z"}).status_code, 422)
+        for _ in range(2):
+            result = self.client.post(path, headers=self.headers())
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json(), {"status": "recorded", "record_id": identifier, "viewed": True})
+        self.assertEqual(self.client.get(f"/v1/points/{identifier}", headers=self.headers()).json()["record"], before)
+        filtered = self.client.get("/v1/points", headers=self.headers(), params={"viewed": "true", "min_encounters": 1,
+            "max_encounters": 1, "date_field": "created_at", "start_at": "2026-11-20T12:00:00Z", "end_at": "2026-11-20T12:00:00.000001Z"})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([r["id"] for r in filtered.json()["records"]], [identifier])
+        unviewed = self.client.get("/v1/points", headers=self.headers(), params={"viewed": "false"}).json()
+        self.assertEqual([r["id"] for r in unviewed["records"]], [other])
+        for invalid in ({"viewed": "yes"}, {"min_encounters": 0}, {"min_encounters": 2, "max_encounters": 1},
+                        {"date_field": "viewed_at"}, {"start_at": "2026-11-20T12:00:00-05:00"}):
+            self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params=invalid).status_code, 422)
+        read_settings = replace(self.settings, required_scopes=("memory:read",))
+        read_verifier = JWTVerifier(read_settings, jwks_client=OfflineJWKS([self.public_jwk]))
+        with TestClient(create_app(read_settings, self.factory, verifier=read_verifier), base_url=self.settings.public_url,
+                        raise_server_exceptions=False) as client:
+            self.assertEqual(client.get("/v1/points", headers=self.headers(scope="memory:read")).status_code, 200)
+            self.assertEqual(client.post(path, headers=self.headers(scope="memory:read")).status_code, 403)
+
+    def test_saved_filter_selects_favorites_without_becoming_a_mastery_status(self):
+        identifier = self.capture(request_id="saved-filter-first").json()["results"][0]["id"]
+        other = self.capture(request_id="saved-filter-other", point=dict(POINT, title="other fixture")).json()["results"][0]["id"]
+        response = self.client.patch(f"/v1/points/{identifier}", headers=self.headers(),
+                                     json={"patch": {"favorite": True, "status": "mastered"}})
+        self.assertEqual(response.status_code, 200)
+        for value in ("true", "1"):
+            saved = self.client.get("/v1/points", headers=self.headers(), params={"favorite": value})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual([r["id"] for r in saved.json()["records"]], [identifier])
+            self.assertEqual(saved.json()["records"][0]["status"], "mastered")
+        unsaved = self.client.get("/v1/points", headers=self.headers(), params={"favorite": "false"})
+        self.assertEqual([r["id"] for r in unsaved.json()["records"]], [other])
+        self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params={"favorite": "saved"}).status_code, 422)
+        self.assertEqual(self.client.get("/v1/points", headers=self.headers(), params={"status": "saved"}).status_code, 422)
+        result = self.rpc(method="tools/call", params={"name": "find_points", "arguments": {"favorite": "true"}})
+        self.assertTrue(result.json()["result"]["isError"])
 
     def test_scenes_type_filters_reviews_and_no_client_selected_tenant(self):
         point_id = self.capture().json()["results"][0]["id"]

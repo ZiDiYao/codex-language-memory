@@ -63,12 +63,30 @@ class AppTransportTests(unittest.TestCase):
         self.bridge.request("export_complete", {"receipt": file["receipt"]})
         self.assertEqual(export_history(self.store, selection)["last_export"], history)
 
+    def test_native_ui_deletion_reaches_the_store_and_retries_without_removing_other_entries(self):
+        kept = self.store.save("retained-sidebar-fixture", [dict(APPROACH, title="retained approach")])["results"][0]["id"]
+        before = self.store.get_point(kept)
+        arguments = {"record_id": self.record_id}
+        self.assertEqual(self.call("points/delete", arguments), {"status": "deleted", "id": self.record_id})
+        self.assertEqual(self.call("points/read", arguments)["status"], "not_found")
+        self.assertEqual(self.call("points/delete", arguments), {"status": "not_found", "id": self.record_id})
+        self.assertEqual(self.store.get_point(kept), before)
+        self.assertEqual([record["id"] for record in self.call("points/query")["records"]], [kept])
+
+    def test_native_ui_deletion_rejects_invalid_targets_before_changing_records(self):
+        before = self.store.get_point(self.record_id)
+        for arguments in ({}, {"record_id": str(self.record_id)}, {"record_id": True}, {"record_id": 0},
+                          {"record_id": -1}, {"record_id": self.record_id, "delete_all": True}):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.bridge.request("api", {"action": "points/delete", "arguments": arguments}),
+                                 {"status": 400, "data": {"error": "invalid_request"}})
+        self.assertEqual(self.store.get_point(self.record_id), before)
+
     def test_bridge_rejects_unrecognized_actions_and_invalid_payloads(self):
         for route, payload in [
             ("api", None), ("api", []), ("api", "invalid"),
             ("api", {"action": [], "arguments": {}}),
             ("api", {"action": "shell", "arguments": {"command": "anything"}}),
-            ("api", {"action": "points/delete", "arguments": {"record_id": self.record_id}}),
             ("api", {"action": "settings/update", "arguments": {"ui_language": "invalid"}}),
             ("api", {"action": "points/query", "arguments": {}, "url": "https://example.com"}),
             ("api", {"action": "points/query", "arguments": {"keyword": "x" * 524288}}),
@@ -89,9 +107,11 @@ class AppProtocolTests(unittest.IsolatedAsyncioTestCase):
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 self.assertEqual(tools["open_memory_app"].meta["openai/ui"]["entrypoints"], [{"type": "global"}])
                 self.assertEqual(tools["memory_app_request"].meta["ui"]["visibility"], ["app"])
+                self.assertTrue(tools["memory_app_request"].annotations.destructiveHint)
                 resource = (await session.read_resource(APP_URI)).contents[0]
                 self.assertEqual(resource.mimeType, "text/html;profile=mcp-app")
                 self.assertEqual(resource.meta["ui"]["csp"]["connectDomains"], [])
+                self.assertEqual(resource.meta["ui"]["csp"]["resourceDomains"], ["data:"])
                 self.assertEqual(resource.text, APP_FILE.read_text())
                 original = (APP / "web/index.html").read_text().split("<body>", 1)[1]
                 self.assertEqual(resource.text.split("<body>", 1)[1], original)

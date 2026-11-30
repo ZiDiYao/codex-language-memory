@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
+import fcntl
 import json
 import logging
 from pathlib import Path
@@ -59,6 +60,25 @@ class FakeCallback:
         self.closed = True
 
 
+class AudioStream(httpx.AsyncByteStream):
+    def __init__(self, chunks, *, entered=None, release=None):
+        self.chunks, self.entered, self.release = chunks, entered, release
+        self.chunks_read = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        if self.entered:
+            self.entered.set()
+            while not self.release.is_set():
+                await asyncio.sleep(0.002)
+        for chunk in self.chunks:
+            self.chunks_read += 1
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
 class MockCloud:
     def __init__(self):
         self.registrations = []
@@ -77,9 +97,18 @@ class MockCloud:
         self.unexpected_urls = []
         self.imports = []
         self.import_status = 200
+        self.requests = []
+        self.point_metadata_requests = []
+        self.lightweight_capture = False
+        self.single_call_status = 200
+        self.audio_requests = []
+        self.audio_status = 200
+        self.audio_headers = {"Content-Type": "audio/wav"}
+        self.audio_stream = None
 
     async def __call__(self, request):
         url = str(request.url)
+        self.requests.append((request.method, request.url.path))
         if url == account.PRM:
             return httpx.Response(200, json={"resource": account.RESOURCE, "authorization_servers": [account.ISSUER],
                                               "scopes_supported": ["memory:read", "memory:write"]})
@@ -112,6 +141,41 @@ class MockCloud:
             if not request.headers.get("authorization"):
                 return httpx.Response(401, headers={"WWW-Authenticate": 'Bearer resource_metadata="' + account.PRM + '"'})
             if request.url.path.startswith("/v1/"):
+                if request.url.path == "/v1/points/save-counts" or request.url.path.endswith("/view"):
+                    self.point_metadata_requests.append({"method": request.method, "path": request.url.path,
+                        "params": dict(request.url.params), "body": request.content})
+                    if request.url.path == "/v1/points/save-counts":
+                        return httpx.Response(200, json={"total": 7, "once": 3, "repeated": 4})
+                    return httpx.Response(200, json={"status": "recorded",
+                        "record_id": int(request.url.path.split("/")[-2]), "viewed": True})
+                if request.url.path.endswith("/audio"):
+                    self.audio_requests.append(request)
+                    values = {"stream": self.audio_stream} if self.audio_stream is not None else {"content": b"RIFF-fixture-audio"}
+                    return httpx.Response(self.audio_status, headers=self.audio_headers, **values)
+                tools = {"/v1/settings": "get_settings", "/v1/scenes": "list_scenes", "/v1/points": "find_points", "/v1/captures": "save_points", "/v1/observations": "capture_points", "/v1/observations/context": "capture_and_context"}
+                if request.url.path in tools:
+                    name = tools[request.url.path]
+                    payload = request.headers["authorization"].split(".")[1]
+                    self.subjects.append(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["sub"])
+                    arguments = json.loads(request.content) if request.method == "POST" else dict(request.url.params)
+                    self.calls.append({"name": name, "arguments": arguments})
+                    if self.tool_entered:
+                        self.tool_entered.set()
+                        while not self.tool_release.is_set():
+                            await asyncio.sleep(0.01)
+                    if self.tool_error:
+                        return httpx.Response(503, json={"error": "unavailable"})
+                    if name == "get_settings":
+                        return httpx.Response(200, json={"enabled": True, **({"_capabilities": {"lightweight_capture": True}} if self.lightweight_capture else {})})
+                    if name == "list_scenes":
+                        return httpx.Response(200, json={"scenes": [{"name": "Food & cooking", "count": 1}], "total": 1})
+                    if name == "find_points":
+                        return httpx.Response(200, json={"records": [], "has_more": False, "next_cursor": None})
+                    if name == "capture_and_context":
+                        return httpx.Response(self.single_call_status, json={"status": "processed", "results": [],
+                            "replayed": False, "_context": {"enabled": True, "enabled_types": ["word"],
+                                "first_language": "fr", "explanation_language": "ja"}})
+                    return httpx.Response(200, json={"status": "processed", "results": [], "replayed": False})
                 if request.url.path == "/v1/desktop-imports":
                     self.imports.append({"method": request.method, "body": json.loads(request.content)})
                     return httpx.Response(self.import_status, json={"status": "imported" if self.import_status == 200 else "failed",
@@ -146,6 +210,245 @@ class MockCloud:
 
 
 class DesktopAccountTests(unittest.TestCase):
+    def test_capture_context_reads_preferences_and_capability_without_scene_or_mcp_calls(self):
+        self.login()
+        self.cloud.lightweight_capture = True
+        before = len(self.cloud.requests)
+        result = self.manager.capture_context(expected_epoch=self.manager.status()["epoch"])
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["_capture"]["scene_names"], [])
+        self.assertTrue(result["_capture"]["lightweight_capture"])
+        self.assertIn("learning_profile", result["_capture"]["unsupported"])
+        self.assertEqual(self.cloud.requests[before:], [("GET", "/v1/settings")])
+        self.assertLess(result["_timing"]["total_ms"], result["_timing"]["deadline_ms"])
+
+    def test_older_backend_does_not_advertise_unsupported_lightweight_capture(self):
+        self.login()
+        result = self.manager.capture_context(expected_epoch=self.manager.status()["epoch"])
+        self.assertFalse(result["_capture"]["lightweight_capture"])
+
+    def test_hot_tools_reuse_validated_metadata_and_use_authenticated_rest(self):
+        self.login()
+        before = len(self.cloud.requests)
+        self.manager.call_tool("find_points", {"language": "en", "include_variants": True, "status": "new", "cursor": "opaque/+=="})
+        result = self.manager.call_tool("save_points", {"request_id": "perf-idempotent", "items": [], "source": "automatic"})
+        self.assertEqual(self.cloud.requests[before:], [("GET", "/v1/points"), ("POST", "/v1/captures")])
+        self.assertEqual(self.cloud.calls[-2]["arguments"]["include_variants"], "true")
+        self.assertEqual(self.cloud.calls[-2]["arguments"]["cursor"], "opaque/+==")
+        self.assertEqual(self.cloud.calls[-1]["arguments"]["request_id"], "perf-idempotent")
+        self.assertEqual(result["status"], "processed")
+        self.assertEqual(result["_timing"]["deadline_ms"], 1500)
+
+    def test_each_remote_request_reads_credential_envelope_once_without_cross_request_cache(self):
+        self.login()
+        with patch.object(self.keyring, "get_password", wraps=self.keyring.get_password) as read:
+            self.assertEqual(self.manager.call_tool("get_settings"), {"enabled": True})
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(self.manager.call_tool("get_settings"), {"enabled": True})
+            self.assertEqual(read.call_count, 2, "a new request must observe current cross-process credentials")
+
+    def test_request_snapshot_refresh_persists_and_reuses_updated_credentials(self):
+        self.login()
+        self.expire()
+        with patch.object(self.keyring, "get_password", wraps=self.keyring.get_password) as read:
+            self.assertEqual(self.manager.call_tool("get_settings"), {"enabled": True})
+            self.assertEqual(read.call_count, 1, "SDK initialization and refresh must share this request snapshot")
+        self.assertEqual(sum(form["grant_type"] == ["refresh_token"] for form in self.cloud.exchanges), 1)
+        self.assertGreater(self.manager.credentials.read()["expires_at"], time.time() + 3000)
+
+    def test_request_snapshot_rejects_an_epoch_change_even_after_loading_credentials(self):
+        self.login()
+        storage = account.KeychainTokenStorage(self.manager.credentials, self.manager.state,
+            self.manager.status()["epoch"], request_scoped=True)
+        self.assertIsNotNone(asyncio.run(storage.get_tokens()))
+        self.manager.disconnect()
+        with self.assertRaises(account.AccountError) as raised:
+            asyncio.run(storage.get_client_info())
+        self.assertEqual(raised.exception.code, "account_changed")
+        with self.assertRaises(account.AccountError):
+            asyncio.run(storage.set_tokens(OAuthToken(access_token=access_token(), expires_in=300)))
+
+    def test_failed_native_write_does_not_publish_unpersisted_request_snapshot(self):
+        self.login()
+        storage = account.KeychainTokenStorage(self.manager.credentials, self.manager.state,
+            self.manager.status()["epoch"], request_scoped=True)
+        original = asyncio.run(storage.get_tokens())
+        replacement = OAuthToken(access_token=access_token(expiry=time.time() + 5000), expires_in=5000)
+        with patch.object(storage.credentials, "write", side_effect=account.AccountError("credential_store_unavailable")):
+            with self.assertRaises(account.AccountError):
+                asyncio.run(storage.set_tokens(replacement))
+        self.assertEqual(asyncio.run(storage.get_tokens()).access_token, original.access_token)
+        self.assertEqual(self.manager.credentials.read()["tokens"]["access_token"], original.access_token)
+
+    def test_audio_refresh_is_serialized_but_synthesis_does_not_block_other_captures(self):
+        refresh_lock_checks, audio_lock_checks = [], []
+        def operation_held():
+            # A separately opened descriptor detects the same cross-process lock
+            # used by production managers without relying on timing assertions.
+            with self.state_path.with_suffix(".operation.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                return False
+        async def transport(request):
+            if str(request.url) == account.TOKEN and parse_qs(request.content.decode()).get("grant_type") == ["refresh_token"]:
+                refresh_lock_checks.append(operation_held())
+            if request.url.path.endswith("/audio"):
+                audio_lock_checks.append(operation_held())
+            return await self.cloud(request)
+        self.transport = httpx.MockTransport(transport)
+        self.manager.http_transport = self.transport
+        self.login()
+        self.expire()
+        other = self.new_manager()
+        entered, release = threading.Event(), threading.Event()
+        stream = AudioStream([b"RIFF-fixture-audio"], entered=entered, release=release)
+        self.cloud.audio_stream = stream
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            audio = workers.submit(self.manager.request_audio, 7, expected_epoch=self.manager.status()["epoch"])
+            try:
+                self.assertTrue(entered.wait(2), "audio stream must start")
+                capture = workers.submit(other.call_tool, "capture_and_context", {
+                    "request_id": "during-speech-001", "items": [{"kind": "word", "language": "en", "title": "secure"}]})
+                self.assertEqual(capture.result(timeout=2)["status"], "processed")
+                self.assertFalse(audio.done(), "capture completes while synthesis is still waiting")
+            finally:
+                release.set()
+            self.assertEqual(audio.result(timeout=3)["status"], "ok")
+        self.assertEqual(refresh_lock_checks, [True], "refresh stays inside the cross-process operation lock")
+        self.assertEqual(audio_lock_checks, [False], "the fixed bearer stream must release that lock")
+        self.assertEqual(len(self.cloud.audio_requests), 1)
+        self.assertTrue(stream.closed)
+
+    def test_audio_unauthorized_after_pre_auth_does_not_refresh_or_replay(self):
+        self.login()
+        self.expire()
+        self.cloud.audio_status = 401
+        with self.assertRaises(account.AccountError) as raised:
+            self.manager.request_audio(7, expected_epoch=self.manager.status()["epoch"])
+        self.assertEqual(raised.exception.code, "authentication_required")
+        self.assertEqual(sum(form["grant_type"] == ["refresh_token"] for form in self.cloud.exchanges), 1)
+        self.assertEqual(len(self.cloud.audio_requests), 1, "audio GET cannot refresh or replay outside the lock")
+        self.assertEqual(self.manager.status()["state"], "signed_out")
+
+    def test_audio_bytes_are_discarded_after_account_epoch_changes_during_stream(self):
+        self.login()
+        epoch = self.manager.status()["epoch"]
+        entered, release = threading.Event(), threading.Event()
+        stream = AudioStream([b"RIFF-fixture-audio"], entered=entered, release=release)
+        self.cloud.audio_stream = stream
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            pending = workers.submit(self.manager.request_audio, 7, expected_epoch=epoch)
+            try:
+                self.assertTrue(entered.wait(2))
+                with self.manager.state.locked() as state:
+                    state.update(epoch=epoch + 1, state="signed_out")
+            finally:
+                release.set()
+            with self.assertRaises(account.AccountError) as raised:
+                pending.result(timeout=3)
+        self.assertEqual(raised.exception.code, "account_changed")
+        self.assertEqual(self.manager.status()["state"], "signed_out")
+        self.assertTrue(stream.closed)
+
+    def test_audio_422_error_json_is_bounded_to_four_kib(self):
+        self.login()
+        for declared in (None, "4097"):
+            stream = AudioStream([b"x" * 4097, b"must-not-be-read"])
+            self.cloud.audio_status = 422
+            self.cloud.audio_stream = stream
+            self.cloud.audio_headers = {"Content-Type": "application/json"}
+            if declared:
+                self.cloud.audio_headers["Content-Length"] = declared
+            with self.subTest(declared_length=declared):
+                self.assertEqual(self.manager.request_audio(7), {"status": "failed", "error": "speech_unavailable"})
+                self.assertEqual(stream.chunks_read, 0 if declared else 1)
+                self.assertTrue(stream.closed)
+
+    def test_lightweight_capture_uses_one_rest_write_with_original_payload_and_short_deadline(self):
+        self.login()
+        before = len(self.cloud.requests)
+        args = {"request_id": "raw-observation", "items": [{"kind": "word", "language": "en", "title": "celery", "context": "芹菜的英文咋说"}]}
+        result = self.manager.call_tool("capture_points", args, expected_epoch=self.manager.status()["epoch"])
+        self.assertEqual(self.cloud.requests[before:], [("POST", "/v1/observations")])
+        self.assertEqual(self.cloud.calls[-1], {"name": "capture_points", "arguments": args})
+        self.assertEqual(result["_timing"]["deadline_ms"], 1500)
+        self.assertTrue(self.manager._last_capture_timing["response_received"])
+
+    def test_expired_metadata_is_revalidated_before_sending_credentials(self):
+        self.login()
+        value = self.manager._metadata_cache
+        self.manager._metadata_cache = (value[0], 0, *value[2:])
+        self.cloud.metadata_override["token_endpoint"] = "https://evil.example/token"
+        count = len(self.cloud.calls)
+        with self.assertRaises(account.AccountError) as raised:
+            self.manager.call_tool("get_settings")
+        self.assertEqual(raised.exception.code, "oauth_configuration_invalid")
+        self.assertEqual(len(self.cloud.calls), count)
+        self.assertEqual(self.cloud.unexpected_urls, [])
+
+    def test_single_call_capture_has_one_post_and_returns_confirmed_context(self):
+        self.login()
+        before = len(self.cloud.requests)
+        args = {"request_id": "combined-observation", "items": [{"kind": "word", "language": "en", "title": "celery"}]}
+        result = self.manager.call_tool("capture_and_context", args, expected_epoch=self.manager.status()["epoch"])
+        self.assertEqual(self.cloud.requests[before:], [("POST", "/v1/observations/context")])
+        self.assertEqual(self.cloud.calls[-1], {"name": "capture_and_context", "arguments": args})
+        self.assertEqual(result["_context"]["first_language"], "fr")
+        self.assertEqual(result["_context"]["explanation_language"], "ja")
+        self.assertEqual(result["_timing"]["deadline_ms"], 1500)
+
+    def test_single_call_old_backend_returns_definitive_unavailable_without_legacy_write(self):
+        self.login()
+        for status in (404, 405):
+            self.cloud.single_call_status = status
+            before = len(self.cloud.requests)
+            result = self.manager.call_tool("capture_and_context", {"request_id": "old-backend-route", "items": []})
+            self.assertEqual(result["error"], "single_call_unavailable")
+            self.assertEqual(self.cloud.requests[before:], [("POST", "/v1/observations/context")])
+
+    def test_single_call_timeout_never_retries_another_capture_route(self):
+        self.login()
+        self.manager.capture_timeout = 0.05
+        self.cloud.tool_entered, self.cloud.tool_release = threading.Event(), threading.Event()
+        before = len(self.cloud.requests)
+        with self.assertRaises(account.AccountError) as raised:
+            self.manager.call_tool("capture_and_context", {"request_id": "combined-timeout", "items": []})
+        self.assertEqual(raised.exception.code, "capture_budget_exceeded")
+        self.assertEqual(self.cloud.requests[before:], [("POST", "/v1/observations/context")])
+        self.assertFalse(self.manager._last_capture_timing["response_received"])
+        self.cloud.tool_release.set()
+
+    def test_automatic_capture_has_a_bounded_wait_and_no_synchronous_retry(self):
+        self.login()
+        self.manager.capture_timeout = 0.05
+        self.cloud.tool_entered, self.cloud.tool_release = threading.Event(), threading.Event()
+        started = time.monotonic()
+        with self.assertRaises(account.AccountError) as raised:
+            self.manager.call_tool("save_points", {"request_id": "bounded-save", "items": [], "source": "automatic"})
+        self.assertEqual(raised.exception.code, "capture_budget_exceeded")
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(sum(call["name"] == "save_points" for call in self.cloud.calls), 1)
+        self.assertFalse(self.manager._last_capture_timing["response_received"])
+        self.assertEqual(self.manager.status()["state"], "connected")
+        self.cloud.tool_entered = None
+        self.assertTrue(self.manager.call_tool("get_settings")["enabled"])
+
+    def test_capture_context_refreshes_tokens_once_and_rejects_old_account_epoch(self):
+        self.login()
+        self.expire()
+        epoch = self.manager.status()["epoch"]
+        self.manager.capture_context(expected_epoch=epoch)
+        self.assertEqual(sum(form["grant_type"] == ["refresh_token"] for form in self.cloud.exchanges), 1)
+        self.manager.disconnect()
+        count = len(self.cloud.requests)
+        with self.assertRaises(account.AccountError) as raised:
+            self.manager.capture_context(expected_epoch=epoch)
+        self.assertEqual(raised.exception.code, "account_changed")
+        self.assertEqual(len(self.cloud.requests), count)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="sayrove-account-test-")
         self.addCleanup(self.temporary.cleanup)
@@ -360,6 +663,37 @@ class DesktopAccountTests(unittest.TestCase):
             with self.assertRaises(account.AccountError) as raised:
                 pending.result(timeout=5)
         self.assertEqual(raised.exception.code, "account_changed")
+
+    def test_save_counts_and_point_view_use_exact_authenticated_rest_contracts(self):
+        self.login()
+        epoch = self.manager.status()["epoch"]
+        result = self.manager.request_api("GET", "/v1/points/save-counts", params={"favorite": True, "viewed": False,
+            "language": "en", "date_field": "created_at", "start_at": "2026-11-01T00:00:00Z"}, expected_epoch=epoch)
+        self.assertEqual(result, {"total": 7, "once": 3, "repeated": 4})
+        counts = self.cloud.point_metadata_requests[-1]
+        self.assertEqual((counts["method"], counts["body"]), ("GET", b""))
+        self.assertEqual(counts["params"]["favorite"], "true")
+        self.assertEqual(counts["params"]["viewed"], "false")
+        self.assertEqual(counts["params"]["start_at"], "2026-11-01T00:00:00Z")
+        self.assertNotIn("end_at", counts["params"])
+        self.assertEqual(self.manager.request_api("POST", "/v1/points/900/view", expected_epoch=epoch),
+                         {"status": "recorded", "record_id": 900, "viewed": True})
+        self.assertEqual(self.cloud.point_metadata_requests[-1], {"method": "POST", "path": "/v1/points/900/view", "params": {}, "body": b""})
+        before = len(self.cloud.point_metadata_requests)
+        for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 1}, {"cursor": "opaque"}, {"favorite": "true"}):
+            with self.assertRaises(ValueError):
+                self.manager.request_api("GET", "/v1/points/save-counts", params=invalid, expected_epoch=epoch)
+        for method, path, body in (("GET", "/v1/points/900/view", None), ("POST", "/v1/points/900/view", {}),
+                                    ("POST", "/v1/points/0/view", None), ("POST", "/v1/points/9007199254740992/view", None)):
+            with self.assertRaises(ValueError):
+                self.manager.request_api(method, path, json=body, expected_epoch=epoch)
+        self.assertEqual(len(self.cloud.point_metadata_requests), before)
+        self.manager.disconnect()
+        for method, path in (("GET", "/v1/points/save-counts"), ("POST", "/v1/points/900/view")):
+            with self.assertRaises(account.AccountError) as raised:
+                self.manager.request_api(method, path, expected_epoch=epoch)
+            self.assertEqual(raised.exception.code, "account_changed")
+        self.assertEqual(len(self.cloud.point_metadata_requests), before)
 
     def test_rest_boundary_404_and_expected_epoch_reject_before_any_write(self):
         self.login()

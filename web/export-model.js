@@ -41,6 +41,8 @@ export function exportRange(period, from = "", through = "", now = new Date()) {
   let start, end;
   if (period === "custom") {
     if (!from && !through) throw new Error("exportDateInvalid");
+    const today = localDate(now);
+    if ((from && from > today) || (through && through > today)) throw new Error("exportDateInvalid");
     if (from) start = date(from);
     if (through) { end = date(through); end.setDate(end.getDate() + 1); }
   } else {

@@ -8,7 +8,7 @@ from unittest.mock import patch
 from dashboard import dispatch
 from exports import (ExportError, ExportRequest, ExportSelection, build_export,
                      export_history, export_scope, preview_export, save_export)
-from store import Store
+from store import Patch, Store
 from test_memory import APPROACH
 
 
@@ -50,6 +50,23 @@ class ExportHistoryTests(unittest.TestCase):
                           ExportSelection(language="en", keyword="approach")]:
             self.assertIsNone(export_history(self.store, selection)["last_export"])
         self.assertEqual(export_scope(ExportSelection(kind="word")), export_scope(ExportSelection(kinds=["word"])))
+
+    def test_saved_receipts_distinguish_false_true_and_all_without_invalidating_older_scopes(self):
+        unfiltered = ExportSelection(language="en")
+        self.assertNotIn("favorite", json.loads(export_scope(unfiltered)))
+        self.assertEqual(export_scope(unfiltered), export_scope(ExportSelection(language="en", favorite=None)))
+        saved = ExportSelection(language="en", favorite=True)
+        unsaved = ExportSelection(language="en", favorite=False)
+        self.assertIs(json.loads(export_scope(saved))["favorite"], True)
+        self.assertIs(json.loads(export_scope(unsaved))["favorite"], False)
+        save_export(self.store, ExportRequest(format="json", language="en", favorite=False))
+        self.assertIsNotNone(export_history(self.store, unsaved)["last_export"])
+        self.assertIsNone(export_history(self.store, unfiltered)["last_export"])
+        self.assertIsNone(export_history(self.store, saved)["last_export"])
+        identifier = self.store.query()["records"][0]["id"]
+        self.store.update(identifier, Patch(favorite=True))
+        save_export(self.store, ExportRequest(format="json", language="en", favorite=True))
+        self.assertIsNotNone(export_history(self.store, saved)["last_export"])
 
     def test_future_end_is_capped_at_snapshot_and_older_ranges_do_not_claim_contiguous_coverage(self):
         fixed = datetime(2026, 11, 8, 19, tzinfo=timezone.utc)

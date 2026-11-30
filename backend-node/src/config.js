@@ -1,3 +1,5 @@
+import { PROVIDER_FACTORIES } from './providers/index.js';
+
 /** Fail-closed configuration shared by the Node HTTP and MCP transports. */
 function absoluteUrl(value, name, allowLocal) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`);
@@ -50,7 +52,53 @@ export function loadConfig(environment = process.env) {
   if (!requiredScopes.length) throw new Error("AUTH_REQUIRED_SCOPES must contain at least one scope");
   const rawPort = environment.PORT ?? "8080";
   if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error("PORT must be between 1 and 65535");
-  return Object.freeze({ databaseUrl, publicUrl, authIssuer, authAudience, authJwksUrl,
+  const enrichmentProvider = environment.SAYROVE_ENRICHMENT_PROVIDER ?? 'deepseek';
+  if (typeof enrichmentProvider !== 'string' || !Object.hasOwn(PROVIDER_FACTORIES, enrichmentProvider))
+    throw new Error('SAYROVE_ENRICHMENT_PROVIDER must name a registered provider');
+  const keyName = enrichmentProvider === 'deepseek' ? 'DEEPSEEK_API_KEY'
+    : enrichmentProvider === 'openai' ? 'OPENAI_API_KEY' : 'SAYROVE_ENRICHMENT_API_KEY';
+  const rawApiKey = environment[keyName];
+  if (rawApiKey != null && typeof rawApiKey !== 'string')
+    throw new Error(`${keyName} must be a nonempty API key`);
+  const enrichmentApiKey = rawApiKey?.trim() || null;
+  const rawModel = environment.SAYROVE_ENRICHMENT_MODEL;
+  if (rawModel != null && typeof rawModel !== 'string')
+    throw new Error('SAYROVE_ENRICHMENT_MODEL must name a model');
+  const enrichmentModel = rawModel?.trim() || (enrichmentProvider === 'deepseek' ? 'deepseek-flash' : null);
+  const rawBaseUrl = environment.SAYROVE_ENRICHMENT_BASE_URL;
+  if (rawBaseUrl != null && typeof rawBaseUrl !== 'string')
+    throw new Error('SAYROVE_ENRICHMENT_BASE_URL must be an HTTPS API root');
+  let enrichmentBaseUrl = rawBaseUrl?.trim() || null;
+  if (enrichmentBaseUrl != null)
+    enrichmentBaseUrl = absoluteUrl(enrichmentBaseUrl, 'SAYROVE_ENRICHMENT_BASE_URL', false).replace(/\/+$/, '');
+  if (enrichmentProvider === 'openai-compatible' && !enrichmentBaseUrl)
+    throw new Error('SAYROVE_ENRICHMENT_BASE_URL is required for openai-compatible');
+  const speechProvider = environment.SAYROVE_SPEECH_PROVIDER ?? 'disabled';
+  if (!['disabled', 'deepseek', 'openai-compatible'].includes(speechProvider))
+    throw new Error('SAYROVE_SPEECH_PROVIDER must name a registered provider');
+  const speechKeyName = speechProvider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'SAYROVE_SPEECH_API_KEY';
+  const speechRawKey = speechProvider === 'disabled' ? null : environment[speechKeyName];
+  if (speechRawKey != null && typeof speechRawKey !== 'string') throw new Error(`${speechKeyName} must be an API key`);
+  const speechApiKey = speechRawKey?.trim() || null;
+  const speechRawModel = environment.SAYROVE_SPEECH_MODEL;
+  if (speechRawModel != null && (typeof speechRawModel !== 'string' || speechRawModel.length > 120 || /[\r\n]/.test(speechRawModel)))
+    throw new Error('SAYROVE_SPEECH_MODEL must name a model');
+  const speechModel = speechProvider === 'deepseek' ? null : speechRawModel?.trim() || null;
+  const speechRawVoice = environment.SAYROVE_SPEECH_VOICE;
+  if (speechRawVoice != null && typeof speechRawVoice !== 'string') throw new Error('SAYROVE_SPEECH_VOICE must name a supported voice');
+  const speechVoice = speechRawVoice?.trim() || (speechProvider === 'deepseek' ? 'stella' : 'alloy');
+  if (typeof speechVoice !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(speechVoice)
+      || (speechProvider === 'deepseek' && !['stella', 'tide'].includes(speechVoice)))
+    throw new Error('SAYROVE_SPEECH_VOICE must name a supported voice');
+  const speechRawBaseUrl = environment.SAYROVE_SPEECH_BASE_URL;
+  if (speechRawBaseUrl != null && typeof speechRawBaseUrl !== 'string') throw new Error('SAYROVE_SPEECH_BASE_URL requires HTTPS');
+  let speechBaseUrl = speechRawBaseUrl?.trim() || (speechProvider === 'deepseek' ? 'https://api.deepseek.com' : null);
+  if (speechBaseUrl) speechBaseUrl = absoluteUrl(speechBaseUrl, 'SAYROVE_SPEECH_BASE_URL', false).replace(/\/+$/, '');
+  if (speechProvider === 'openai-compatible' && !speechBaseUrl)
+    throw new Error('SAYROVE_SPEECH_BASE_URL is required for openai-compatible');
+  return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl,
+    speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl,
+    databaseUrl, publicUrl, authIssuer, authAudience, authJwksUrl,
     requiredScopes: Object.freeze(requiredScopes), allowInsecureLocal, webAllowedOrigins,
     host: environment.HOST ?? "0.0.0.0", port: Number(rawPort), resourceUrl: publicUrl + "/mcp" });
 }

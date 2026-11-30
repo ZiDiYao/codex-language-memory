@@ -1,4 +1,4 @@
-# Sayrove 
+# Sayrove
 
 Sayrove is a personal language-learning library for everyday words, expressions,
 grammar and corrections. The public Web entry is
@@ -12,12 +12,129 @@ your signed-in cloud account. The desktop plugin and website share the same libr
 Recording is automatic for every language when enabled. The learning page supports
 English, Chinese, Japanese, Korean, French and Spanish.
 
+## Product direction
+
+Sayrove is being developed as a language-learning assistant covering vocabulary,
+expressions, grammar, listening/speaking practice and personalized review. The
+next priorities are an editable learning profile (explicit goals, interests and
+real-life situations) and short personalized practice based on actual learning
+evidence. Scenario conversations, listening/speaking exercises and progress
+views can build on that foundation. These are planned features, not capabilities
+of the current cloud API. Keep ordinary questions fast; larger personalization
+work must not become a prerequisite for answering a simple vocabulary question.
+
 ## Install the desktop Beta
 
-Beta 44 adds a desktop learning-status filter: All statuses, To Learn and Mastered.
-It combines with language, type, scene and search, and is sent with every page request.
-Changing a card's status refreshes the current filtered list after the save succeeds.
-This desktop-only release leaves the hosted website unchanged.
+The development branch adds [lightweight capture and durable backend enrichment](backend-node/ENRICHMENT.md).
+With a supporting backend, Codex submits only the observed target and necessary context;
+the server records it immediately and prepares the study note asynchronously through its
+selected provider (DeepSeek by default, with model/vendor adapters). This requires
+the Node migration and server-side provider configuration before deployment. See the
+[baseline and measured comparison](docs/capture-performance.md) for scope and limitations.
+
+Beta 92 adds separate missed-review tracking for words and expressions. Wrong
+and “I don't know” answers show the saved meaning and up to two saved examples;
+a later correct answer clears the review item while preserving its history.
+Correct answers show green feedback and a short confirmation sound. Revealed
+answers remain editable for spelling practice, the disabled “I don't know”
+button stays visible, and Quiz progress advances with a brief forward motion.
+Settings now ends with a feedback link whose recipient is configured separately
+on the server; it stays unavailable until the owner supplies an email address.
+
+Beta 91 adds total records, current learning streak and completed quizzes to
+Profile. These account-wide figures stay the same when changing the calendar
+year. Quiz no longer offers Resume: leaving an unfinished round abandons it,
+while its submitted responses remain recorded. Answering the final question
+counts the quiz as completed, even before opening the results screen.
+
+Beta 90 adds an explicit “I don't know” Quiz response. Independent Quiz attempts
+link to the source word and distinguish correct, incorrect and unknown outcomes,
+with unknown ranked below an incorrect attempt and counted separately. Quiz
+setup keeps controls stable while choices refresh. Audio prompts use a centered
+speaker icon with a gentle continuous pulse (static with reduced motion).
+
+Beta 89 keeps the entry pronunciation and delete buttons transparent like the
+bookmark, including hover and pronunciation playback states.
+
+Beta 88 removes the inner focus frame from inline note editing, keeping the
+note's appearance and layout the same when it receives focus.
+
+Beta 87 displays Quiz meaning clues as plain text. Prepared images keep their
+original aspect ratio within the compact dialog, including square, landscape and
+portrait images; unavailable images retain their placeholder and meaning clue.
+
+Beta 86 adds a server-owned vocabulary Quiz. Open the icon to the left of Profile,
+choose Random, Image, Audio, Meaning or Combined prompts, and filter by Saved,
+language, scene and date added. Quiz material is prepared when notes are saved or
+enriched, with a bounded background backfill for older words. Rounds, answer
+checks and resume state live in PostgreSQL. Image prompts currently show an
+explicit placeholder with a meaning clue. See [Quiz implementation](docs/quiz.md)
+for the image limitation and deployment requirements. The icon makes a brief,
+infrequent motion that stops while a dialog is open or reduced motion is enabled.
+
+Beta 85 makes Filters and Export more compact, with smaller type and controls.
+Their calendars use a 300px-wide surface, 24px date cells and tighter spacing,
+so a complete month remains visible in a typical desktop dialog. Filters places
+Date range last, immediately above its actions, matching Export's field order.
+
+Beta 84 keeps Filters and Export calendars inside their parent dialog, with
+internal scrolling when space is limited. Both calendars stop at the user's
+local current date, including keyboard navigation and restored selections;
+future custom ranges are also rejected before count and export requests.
+
+Beta 83 fixes confirmed deletion in the native app by forwarding the validated
+request through the page bridge, retaining account checks. Dropdown counts stay
+on one line and use compact K/M units for large totals, with exact values in
+tooltips and accessible names. This release requires a full native runtime rebuild.
+
+Beta 82 preloads All entries, Saved and Not saved totals in the background as
+the library initializes, including when restoring saved filters. Opening the
+dropdown reuses completed or in-flight totals instead of clearing and requesting
+them again. Changes to entries still refresh the counts.
+
+Beta 81 adds totals beside All entries, Saved and Not saved. Counts cover the
+complete results under the other active filters and refresh after edits, bookmarks,
+deletions and viewing changes. Old filter and account responses cannot replace
+current totals.
+
+Beta 80 shows Delete as an icon and gives the entry’s audio, bookmark, trash and
+expand icons equal spacing through a shared 32px control size and 4px gap.
+
+Beta 79 gives the entry bookmark an icon-only appearance, without a selected
+background or border. The filled bookmark still indicates a saved entry.
+
+Beta 78 makes dropdown menus match their trigger width and edge alignment,
+including the compact Profile year selector. Long option labels wrap within the
+menu, and calendars retain their independent sizing.
+
+Beta 77 simplifies entries to a right-side bookmark and Delete action, with
+Saved / Not saved filters. Deletion removes the entry’s live learning data,
+related activity and cached speech, and scrubs retained import and retry payloads.
+Previously downloaded exports and separate backups remain independent copies.
+Profile uses a compact layout and a relative learning heatmap: each day’s raw
+word/phrase encounters are compared with the average on learning days in the
+preceding 30 calendar days. Idle days do not dilute that baseline; the first
+learning day uses a middle shade. Future dates use faint outlines.
+
+Beta 46 adds a short capture context (`get_settings(for_capture=true)`) that returns
+preferences and scene names in one tool call. The desktop reuses validated OAuth
+metadata for up to five minutes within an account epoch and uses the existing
+authenticated REST routes for hot capture/read operations, avoiding an MCP handshake
+for each. Automatic context/save calls each have a 1.5-second foreground budget
+(plus a small worker cancellation allowance); explicit saves retain the normal
+deadline. Timeouts mean unconfirmed, not saved, and never start a retry loop or
+claim a durable background save. Model generation and host tool orchestration are
+outside that transport budget. Capture responses include safe phase timings.
+The learning Skill skips unsupported cloud profile/history calls and reuses a
+fresh context for short follow-ups. The website and hosted backend are unchanged.
+
+Beta 45 gives the packaged learning Skill the display name **Sayrove** and aligns
+assistant-facing brand guidance, connection messages and onboarding copy with it.
+Legacy integration IDs, account credentials and storage paths remain compatible.
+
+The library filters by Saved: all entries, bookmarked entries or entries not yet
+bookmarked. This replaces the former To Learn / Mastered controls in the page.
+Bookmarks are independent of encounter counts and review metadata.
 
 Beta 43 brings the export calendar into view when expanded, scrolling only inside
 its dialog and respecting reduced-motion preferences. This updates the retained
@@ -30,11 +147,11 @@ This desktop-only release leaves the hosted website unchanged.
 
 The desktop uses cloud accounts exclusively. The header uses an icon-only Profile
 button, optically balanced with Settings while retaining accessible labels. Profile and learning preferences use
-800px desktop dialogs that fit smaller screens. Dialogs dismiss through outside
-clicks or Escape, with an accessible Close action for keyboard and screen-reader
-users. A search clear button appears only while a query is present. Profile is a personal account dialog with
-a neutral Heatmap placeholder for a future activity view. No activity statistics
-are generated by that placeholder. Open **Profile → Sign in** to connect the
+shared 560px-wide desktop dialogs with consistent padding and internal scrolling
+on smaller screens. Dialogs dismiss through outside clicks or Escape; headers have
+no close buttons. Dropdown menus and date calendars float above the dialog without
+resizing it. A search clear button appears only while a query is present. Custom English learning guidance saves automatically, including when its text is manually deleted. Profile is a personal account dialog with
+a Learning activity view that loads reported activity when opened. Open **Profile → Sign in** to connect the
 same account as [Sayrove Web](https://sayrove.up.railway.app). OAuth uses the browser
 and PKCE; tokens stay in the macOS Keychain. The desktop does not collect passwords. Reconnecting uses a fresh Keychain entry
 when the previous entry is blocked; it retains the new entry across process restarts.
@@ -110,7 +227,7 @@ acceptance remain distinct from deployment health; see [Auth0 setup](docs/auth0-
 
 Equivalent requests work in any language; these examples are in English:
 
-1. `$language-memory Enable learning records.`
+1. `Enable learning records in Sayrove.`
 2. `What does approach mean in "The new approach worked"?`
 3. In a new conversation: `Have I asked about approach before?`
 4. `Quiz me on one of my English words.` Codex should ask first, wait for your answer, then explain and record the result.
@@ -129,17 +246,17 @@ Beta 35 gives newly appearing search results a short fade and gentle upward moti
 
 Beta 34 adds a small speaker button beside each record title. Click to hear the word or expression; click the same button again to stop, or another record to switch. Pronunciation uses the Mac's installed system voices through its audio output, including headphones. English uses Samantha (US), with Daniel for en-GB records. Chinese, Japanese, Korean, French and Spanish use their corresponding system voices. No API key is required. Unsupported or unavailable voices show an error. Listening never changes learning encounters, mastery or review state.
 
-Beta 27 also registers **Language memory** as a native sidebar MCP App. On hosts supporting OpenAI's global UI entrypoint, open the plugin from the sidebar (and pin it if the host offers that option). It renders the same page, with the same markup, styles and controls. The native app uses the MCP bridge instead of a localhost connection. Beta 37 routes both views to the signed-in cloud account; the original SQLite engine remains in source for compatibility and isolated tests. The host controls discovery and pinning: local registration alone does not guarantee a sidebar icon in every Codex version. Restart or reload the plugin after upgrading. Desktop sidebar click-through verification is separate from protocol tests.
+The desktop plugin also registers **Sayrove** as a native sidebar MCP App. On hosts supporting OpenAI's global UI entrypoint, open the plugin from the sidebar (and pin it if the host offers that option). It renders the same page, with the same markup, styles and controls. The native app uses the MCP bridge instead of a localhost connection. Beta 37 routes both views to the signed-in cloud account; the original SQLite engine remains in source for compatibility and isolated tests. The host controls discovery and pinning: local registration alone does not guarantee a sidebar icon in every Codex version. Restart or reload the plugin after upgrading. Desktop sidebar click-through verification is separate from protocol tests.
 
 Ask Codex to open the learning page. `open_memory_page` returns a local URL that Codex can open in its browser side panel when that capability is available. Otherwise, open the returned URL in a browser.
 
 - Select a language and an optional **Scene** to see its recent learning history. Use **All**, **Word**, **Expression**, or **Grammar** to narrow the same view. **All** also includes correction records. Scenes overlap: a single record can belong to several, and each can mix words and expressions. The page stays a single compact list.
 - Codex classifies new learning points from their meaning and context, reusing existing scene names or adding suitable new ones. For example, rinse and washing-related rub belong to **Cleaning & hygiene**, turn on/off a device to **Device controls**, and sneeze/cough/fart to **Body reactions**. These are examples rather than a fixed taxonomy. Conservative local defaults also cover a few common cases for older clients and legacy data. The page does not run a background AI service. Ask Codex to organize older notes semantically, or edit their scenes directly in an expanded record; these edits do not add encounters or change review progress.
 - Expand a record into one freely editable note. Its initial text contains the captured title, meaning, explanation, context and examples. Change, add, reorder or remove any text; there are no required sections. The first nonempty line becomes the card title. Edits auto-save quietly after a short pause or on leaving the note. There is no permanent save notice. Failed saves show inline recovery controls; concurrent changes preserve the draft and show a conflict message. Editing does not add encounters or reviews.
-- Choose **To Learn** or **Mastered** in the two-option control in a card header. The current state is highlighted; choosing a state does not open or close the note. The user decides whether they know it; no score or quiz is required. The page has no Delete button; deletion remains available through Codex when requested.
+- Use the bookmark **Save / Saved** action on the right of a card. **Saved** filters all entries, saved entries or not-saved entries without changing review metadata. **Delete** asks for confirmation, then removes the entry and its related live notes, encounters, views, review data, retained payloads and audio cache. Cancelling keeps the entry. Already downloaded files and independent backups are separate copies.
 - Open **Settings** in the top-right corner to change recording, captured types, or interface language. English is the initial interface language. Settings save immediately.
 - Scroll to load more records automatically. The visible page checks for database changes every three seconds and when focused. Active edits are preserved. There are no page numbers or Refresh button.
-- **Export** starts with filters: language, one or more types, search, mastery, and dates. Choose all time, the last 7/30/90 calendar days, or a custom inclusive local date range, based on date added or last encountered. Then choose full notes, terms only, or selected captured sections, with optional learning metadata. Continue to the matching record count and file formats; Back preserves your choices. All matching records are included, even if not loaded on screen.
+- **Export** starts with language, scene, type, Saved and date filters. Confirm an inclusive date range in the floating calendar, then choose the file format. Saved and Not saved retain their distinct scopes. All matching records are included, even if not loaded on screen; Back preserves the choices.
 
 The current note is returned to Codex and used by full-note exports in every format, including JSON. Terms-only export uses the current note title. Selected-section export explicitly uses the structured fields captured by Codex (original title, meaning, explanation, examples and optional translations/context/correction); it does not parse later freeform note edits. This source distinction is shown in the dialog. Excluded fields are removed before rendering every format, including JSON and both Notion views. User edits, including empty notes, survive repeated encounters. Existing records are converted to note text on read without discarding their original data. Older Betas cannot display custom notes, but preserve them for a subsequent upgrade.
 
@@ -157,7 +274,7 @@ The server binds only to loopback and uses a random URL token. The page shares t
 
 ## Export
 
-The export dialog selects groups by language, learning status, type and date added. A collapsible calendar selects an inclusive start/end range in two clicks, with month navigation and keyboard controls. Choosing dates keeps the calendar open; Choose format explicitly advances to the file formats. The page always exports complete editable notes, then asks for the file format. It has no keyword search or content selector and does not inherit the history view's search term.
+The export dialog selects groups by language, Saved, scene, type and date added. A floating calendar selects an inclusive start/end range, with month navigation and keyboard controls. Confirm dates commits the range; Choose format advances to the file formats. The page always exports complete editable notes, then asks for the file format. It has no keyword search or content selector and does not inherit the history view's search term.
 
 A compact message shows the last-export cutoff, stored in SQLite for the same filters and marked on the calendar. It also shows the start date, record count and format, so a partial range is not presented as complete earlier coverage. Previews, empty selections and rendering failures do not advance it. Browser history is recorded after writing the download response; Codex file exports are recorded after writing the file. The browser may still cancel saving a delivered response. Earlier Beta exports were not tracked and are not reconstructed. A future end date is capped at the actual export snapshot time.
 
@@ -192,7 +309,9 @@ Developer requests to improve the extension must not start a lesson. If tools ar
 
 ## Capture decisions
 
-Codex interprets the conversation and generates the contextual definition, explanation, and examples before saving. New captures require an explanation and two to five distinct example sentences. Codex adds common collocations or natural usage, a relevant pitfall when useful, and example translations in the preferred explanation language. Duplicate example originals are rejected. Saved notes omit routine source links and originality footers unless attribution is requested. The backend validates and stores that content; it does not make a second AI call. For older incomplete records, Codex can retrieve `needs_enrichment=true` records and fill a missing explanation or append examples through `update_point` without adding an encounter or changing mastery. Existing examples and user-edited notes are preserved; the quality checks do not restrict freely edited notes. The page itself does not run a background AI worker.
+Codex identifies the actual learning gap. When settings advertise lightweight capture, it submits only kind, target language, title and necessary original context to `capture_points`. The backend performs normalized deduplication and atomically records the encounter with a durable enrichment job. Its server-side AI prepares the definition, explanation, examples, translations and scenes outside the foreground request. Pending content is shown as being prepared and is excluded from quizzes. Backend enrichment never creates another encounter, review result or mastery change, and cannot overwrite a custom note or resurrect a deleted record.
+
+Older backends retain the rich `save_points` contract: Codex generates the contextual definition, explanation and two to five distinct examples before saving. The same content validation is applied to backend-generated notes; freely edited notes remain unrestricted. Legacy incomplete records can be enriched through `update_point`, preserving existing examples and user edits. Do not use that manual enrichment workflow on pending backend jobs. The page displays job state; it does not run an AI worker in the browser.
 
 | Request | What to capture |
 | --- | --- |
@@ -219,6 +338,7 @@ FSRS-6 (`fsrs==6.3.2`) updates each point's memory state after actual unassisted
 | `memory_app_request` | App-only transport for validated page actions and exports; hidden from model tool selection |
 | `list_languages` | List language groups and record counts |
 | `list_scenes` | List overlapping scenes and distinct record counts, optionally scoped by language and type |
+| `capture_points` | Minimal observed targets; supporting cloud backend deduplicates and enriches asynchronously |
 | `save_points` | Batch save with per-item added, merged, skipped, or failed outcomes |
 | `find_points` | Search by scene, keyword, type, language, mastery, or missing generated content; follow `next_cursor` for more |
 | `review_queue` | Due FSRS points, then unassessed; current notes, latest attempts, scope counts, round exclusions and optional early practice |

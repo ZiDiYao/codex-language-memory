@@ -7,6 +7,7 @@ import unittest
 from urllib.request import urlopen
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -56,6 +57,128 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.query(keyword="zzzz")["records"], [])
         self.assertEqual(len(self.store.query(keyword="mi", language="ja")["records"]), 0)
         self.assertEqual(self.store.query()["records"][0]["title"], "approach")
+
+    def test_favorite_filters_are_independent_of_mastery_and_scope_pagination(self):
+        identifiers = []
+        for index, title in enumerate(("saved new", "saved mastered", "plain new", "saved regional")):
+            identifier = self.store.save(f"saved-filter-{index}", [dict(APPROACH, title=title,
+                language="en-us" if index == 3 else "en", scenes=["Work"])])["results"][0]["id"]
+            identifiers.append(identifier)
+            self.store.update(identifier, Patch(favorite=index != 2, status="mastered" if index == 1 else "new"))
+        before = self.store.versions()
+        self.assertEqual({r["id"] for r in self.store.query(favorite=True)["records"]}, {identifiers[0], identifiers[1], identifiers[3]})
+        self.assertEqual([r["id"] for r in self.store.query(favorite=False)["records"]], [identifiers[2]])
+        self.assertEqual(len(self.store.query(favorite=None)["records"]), 4)
+        self.assertEqual([r["id"] for r in self.store.query(favorite=True, status="mastered")["records"]], [identifiers[1]])
+        self.assertEqual({r["id"] for r in self.store.query(favorite=True, language="en", kind="word", scene="Work")["records"]}, set(identifiers[:2]))
+        first = self.store.query(favorite=True, limit=1)
+        seen, page = [], first
+        while True:
+            seen.extend(r["id"] for r in page["records"])
+            if not page["next_cursor"]:
+                break
+            page = self.store.query(favorite=True, limit=1, cursor=page["next_cursor"])
+        self.assertEqual(set(seen), {identifiers[0], identifiers[1], identifiers[3]})
+        for favorite in (False, None):
+            with self.assertRaises(ValueError):
+                self.store.query(favorite=favorite, cursor=first["next_cursor"])
+        for invalid in (1, 0, "true", []):
+            with self.assertRaises(ValueError):
+                self.store.query(favorite=invalid)
+        self.assertEqual(self.store.versions(), before)
+        self.assertTrue(all(r["encounter_count"] == 1 for r in self.store.query()["records"]))
+
+    def test_advanced_filters_use_exact_date_count_and_viewed_boundaries(self):
+        def save_at(index, timestamp, request):
+            with patch("store.now", return_value=timestamp):
+                return self.store.save(request, [dict(APPROACH, title=f"advanced {index}")])["results"][0]["id"]
+        timestamps = ["2026-11-01T00:00:00.000000+00:00", "2026-11-05T00:00:00.000000+00:00",
+                      "2026-11-10T00:00:00.000001+00:00", "2026-11-11T00:00:00.000000+00:00"]
+        ids = [save_at(index, timestamp, f"advanced-seed-{index}") for index, timestamp in enumerate(timestamps)]
+        save_at(0, "2026-11-10T00:00:00.000000+00:00", "advanced-repeat-a")
+        save_at(2, timestamps[2], "advanced-repeat-c1")
+        save_at(2, timestamps[2], "advanced-repeat-c2")
+        self.store.update(ids[0], Patch(favorite=True))
+        self.store.update(ids[1], Patch(favorite=True, status="mastered"))
+        self.store.record_view(ids[0])
+        self.store.record_view(ids[2])
+        bounds = {"start_at": "2026-11-10T00:00:00Z", "end_at": "2026-11-11T00:00:00Z"}
+        found = lambda **filters: {record["id"] for record in self.store.query(**filters)["records"]}
+        self.assertEqual(found(**bounds), {ids[0], ids[2]})
+        self.assertEqual(found(date_field="created_at", **bounds), {ids[2]})
+        self.assertEqual(found(start_at=bounds["start_at"], end_at="2026-11-10T00:00:00.000001Z"), {ids[0]})
+        self.assertEqual(found(min_encounters=2, max_encounters=2), {ids[0]})
+        self.assertEqual(found(viewed=True), {ids[0], ids[2]})
+        self.assertEqual(found(viewed=False), {ids[1], ids[3]})
+        self.assertEqual(found(favorite=True, viewed=True, min_encounters=2, **bounds), {ids[0]})
+        self.assertEqual(found(min_encounters=9007199254740991), set())
+        first = self.store.query(limit=1, min_encounters=2, viewed=True, **bounds)
+        next_page = self.store.query(limit=1, min_encounters=2, viewed=True, cursor=first["next_cursor"],
+                                     start_at="2026-11-10T00:00:00.000000+00:00", end_at=bounds["end_at"])
+        self.assertEqual({r["id"] for r in first["records"] + next_page["records"]}, {ids[0], ids[2]})
+        for changed in ({"viewed": False}, {"min_encounters": 3}, {"max_encounters": 3}, {"date_field": "created_at"},
+                        {"start_at": "2026-11-09T00:00:00Z"}, {"end_at": "2026-11-12T00:00:00Z"}):
+            with self.assertRaises(ValueError):
+                self.store.query(cursor=first["next_cursor"], **{**bounds, "min_encounters": 2, "viewed": True, **changed})
+        for invalid in ({"min_encounters": True}, {"max_encounters": 0}, {"min_encounters": "2"}, {"min_encounters": 9007199254740992},
+                        {"min_encounters": 3, "max_encounters": 2}, {"viewed": 1}, {"date_field": "viewed_at"},
+                        {"start_at": "2026-11-10T00:00:00-05:00"}, {"start_at": "2026-11-10"},
+                        {"start_at": "2026-11-10T00:00:00.1234567Z"}, {"start_at": bounds["end_at"], "end_at": bounds["start_at"]}):
+            with self.assertRaises(ValueError):
+                self.store.query(**invalid)
+
+    def test_record_view_is_idempotent_and_never_mutates_learning_records_or_versions(self):
+        identifier = self.store.save("view-evidence-initial", [APPROACH])["results"][0]["id"]
+        self.store.record_review(identifier, "view-evidence-review", Review(result="correct"))
+        before, versions = self.store.get_point(identifier), self.store.versions()
+        with self.store.connection() as db:
+            evidence = {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in (
+                "knowledge", "encounters", "review_events", "memory_states", "save_requests", "review_requests")}
+        self.assertEqual(self.store.record_view(identifier), {"status": "recorded", "record_id": identifier, "viewed": True})
+        with self.store.connection() as db:
+            viewed_at = db.execute("SELECT viewed_at FROM knowledge_views WHERE point_id = ?", (identifier,)).fetchone()[0]
+        self.store.record_view(identifier)
+        self.assertEqual(self.store.get_point(identifier), before)
+        self.assertEqual(self.store.versions(), versions)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT viewed_at FROM knowledge_views WHERE point_id = ?", (identifier,)).fetchone()[0], viewed_at)
+            self.assertEqual(evidence, {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in evidence})
+        self.assertEqual(self.store.record_view(identifier + 999), {"status": "not_found"})
+        self.store.delete(identifier)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM knowledge_views").fetchone()[0], 0)
+
+    def test_save_count_totals_cover_the_full_other_filter_scope_without_writes(self):
+        points = [dict(APPROACH, title=f"count fixture {index}", scenes=["Count test"]) for index in range(75)]
+        ids = []
+        with patch("store.now", return_value="2026-11-10T00:00:00.000000+00:00"):
+            for start in range(0, len(points), 20):
+                ids.extend(row["id"] for row in self.store.save(f"count-seed-{start}", points[start:start + 20])["results"])
+        with patch("store.now", return_value="2026-11-20T00:00:00.000000+00:00"):
+            self.store.save("count-repeated", points[:12])
+        for index, identifier in enumerate(ids):
+            self.store.update(identifier, Patch(favorite=index % 2 == 0, status="mastered" if index % 3 == 0 else "new"))
+        for identifier in ids[:15]:
+            self.store.record_view(identifier)
+        self.store.update(ids[0], Patch(examples=[{"text": "Straße"}, {"text": "STRASSE"}]))
+        before, versions = self.store.query(limit=50), self.store.versions()
+        self.assertEqual(len(before["records"]), 50)
+        scope = {"keyword": "count fixture", "language": "en", "kind": "word", "scene": "Count test",
+                 "status": "mastered", "favorite": True, "viewed": True}
+        with patch.object(self.store, "query", side_effect=AssertionError("Counts must not sum paginated records")):
+            self.assertEqual(self.store.save_counts(), {"total": 75, "once": 63, "repeated": 12})
+            self.assertEqual(self.store.save_counts(**scope), {"total": 3, "once": 1, "repeated": 2})
+            self.assertEqual(self.store.save_counts(**scope, needs_enrichment=True), {"total": 1, "once": 0, "repeated": 1})
+            self.assertEqual(self.store.save_counts(start_at="2026-11-20T00:00:00Z", end_at="2026-11-21T00:00:00Z"),
+                             {"total": 12, "once": 0, "repeated": 12})
+            self.assertEqual(self.store.save_counts(date_field="created_at", start_at="2026-11-20T00:00:00Z"),
+                             {"total": 0, "once": 0, "repeated": 0})
+        for invalid in ({"min_encounters": 2}, {"max_encounters": None}, {"limit": 20}, {"offset": 0}, {"cursor": "opaque"},
+                        {"favorite": "true"}, {"start_at": "2026-11-20T00:00:00-05:00"}):
+            with self.assertRaises(ValueError):
+                self.store.save_counts(**invalid)
+        self.assertEqual(self.store.query(limit=50), before)
+        self.assertEqual(self.store.versions(), versions)
 
     def test_pause_is_persistent_and_blocks_only_new_saves(self):
         self.assertEqual(self.store.recording(), {"enabled": True})
@@ -160,6 +283,46 @@ class StoreTests(unittest.TestCase):
         recreated = self.store.save("fresh-after-delete", [APPROACH])["results"][0]
         self.assertGreater(recreated["id"], max(ids))
 
+    def test_favorite_is_a_persistent_toggle_separate_from_learning_evidence(self):
+        identifier = self.store.save("favorite-initial", [APPROACH])["results"][0]["id"]
+        self.store.record_review(identifier, "favorite-review", Review(result="correct"))
+        before = self.store.update(identifier, Patch(status="mastered"))["record"]
+        self.assertIs(before["favorite"], False)
+        with self.store.connection() as db:
+            evidence = {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in (
+                "encounters", "review_events", "memory_states", "save_requests", "review_requests")}
+        starred = self.store.update(identifier, Patch(favorite=True), before["revision"])["record"]
+        self.assertIs(starred["favorite"], True)
+        self.assertNotEqual(starred["revision"], before["revision"])
+        self.assertEqual({key: value for key, value in starred.items() if key not in {"favorite", "revision"}},
+                         {key: value for key, value in before.items() if key not in {"favorite", "revision"}})
+        self.assertEqual(self.store.update(identifier, Patch(favorite=False), before["revision"])["error"], "edit_conflict")
+        restarted = Store(self.path)
+        self.assertIs(restarted.query()["records"][0]["favorite"], True)
+        unstarred = restarted.update(identifier, Patch(favorite=False), starred["revision"])["record"]
+        self.assertEqual(unstarred, before)
+        with restarted.connection() as db:
+            self.assertEqual(evidence, {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table}")] for table in evidence})
+        restarted.update(identifier, Patch(favorite=True))
+        restarted.update(identifier, Patch(note="A manual note edit keeps the favorite."))
+        restarted.save("favorite-new-encounter", [APPROACH])
+        captured_again = restarted.get_point(identifier)["record"]
+        self.assertIs(captured_again["favorite"], True)
+        self.assertEqual(captured_again["encounter_count"], before["encounter_count"] + 1)
+        self.assertEqual(captured_again["status"], "mastered")
+
+    def test_existing_sqlite_records_gain_false_favorite_without_new_learning_evidence(self):
+        identifier = self.store.save("favorite-old-row", [APPROACH])["results"][0]["id"]
+        before = self.store.get_point(identifier)["record"]
+        with self.store.connection(write=True) as db:
+            db.execute("ALTER TABLE knowledge DROP COLUMN favorite")
+        upgraded = Store(self.path)
+        self.assertEqual(upgraded.get_point(identifier)["record"], before)
+        self.assertIs(upgraded.get_point(identifier)["record"]["favorite"], False)
+        with upgraded.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM encounters").fetchone()[0], 1)
+        self.assertEqual(Store(self.path).get_point(identifier)["record"], before)
+
 
 class MCPTests(unittest.IsolatedAsyncioTestCase):
     async def call(self, session, name, arguments=None):
@@ -179,7 +342,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                 await session.initialize()
                 tools = await session.list_tools()
                 self.assertEqual({tool.name for tool in tools.tools}, {
-                    "get_recording", "set_recording", "save_points", "find_points",
+                    "get_recording", "set_recording", "save_points", "capture_points", "capture_and_context", "find_points",
                     "review_queue", "update_point", "delete_point",
                     "get_settings", "update_settings", "open_memory_page", "list_languages", "list_scenes", "export_points",
                     "record_review", "get_point_history", "get_learning_profile", "update_learning_preferences",
