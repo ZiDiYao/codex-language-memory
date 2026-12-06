@@ -106,8 +106,8 @@ const pronunciation = new PronunciationController({
   onError(error) {
     if (["cloud_not_connected", "account_changed"].includes(error.message)) localProfile?.session.refresh();
     if (quizDialog?.root?.open && quizAudioButton) { quizDialog.audioError(error); return; }
-    if (error.message === "speechTapToPlay") { notice("speechTapToPlay"); return; }
-    showError(error);
+    if (error.message === "speechTapToPlay") { notice("speechTapToPlay", false, {}, 2000); return; }
+    notice(errorKey(error), true, {}, 2000);
   },
 });
 function speechAvailable() { return available.speech && settings?._capabilities?.cloud_speech === true; }
@@ -530,7 +530,7 @@ function refreshEditorLocales() {
     old.replaceWith(editor.node);
   }
 }
-function notice(key, error = false, params = {}) {
+function notice(key, error = false, params = {}, timeoutMs = error ? null : 3200) {
   clearTimeout(noticeTimer);
   const node = $("#notice");
   node.dataset.i18n = key;
@@ -538,10 +538,10 @@ function notice(key, error = false, params = {}) {
   node.textContent = t(key, params);
   node.className = error ? "error" : "";
   reveal(node);
-  if (!error && !["saving", "exporting"].includes(key))
+  if (timeoutMs !== null && !["saving", "exporting"].includes(key))
     noticeTimer = setTimeout(() => {
       conceal(node);
-    }, 3200);
+    }, timeoutMs);
 }
 function feedback(selector, key, error = false) {
   const node = $(selector);
