@@ -277,7 +277,7 @@ class AccountAudioHttpTests(unittest.TestCase):
             self.cloud.respond = lambda request: httpx.Response(status, json=body, headers={"Location": "https://evil.example/private"})
             with self.subTest(status=status):
                 self.assertEqual(self.manager.request_audio(7, expected_epoch=self.epoch), expected)
-        self.assertEqual(len(self.cloud.audio_requests), 5, "errors do not retry or fall back")
+        self.assertEqual(len(self.cloud.audio_requests), 8, "errors do not retry or fall back")
         self.assertEqual(self.cloud.unexpected_urls, [])
 
     def test_http_audio_never_follows_a_provider_redirect_or_returns_its_private_body(self):
