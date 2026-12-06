@@ -182,6 +182,8 @@ class CloudAudioBridgeTests(unittest.TestCase):
             ({"status": "not_found"}, 404, "not_found"),
             ({"status": "failed", "error": "speech_busy"}, 429, "speech_busy"),
             ({"status": "failed", "error": "speech_language_unavailable"}, 422, "speech_language_unavailable"),
+            *[({"status": "failed", "error": code}, 422, code) for code in
+              ("speech_sandbox_limited", "speech_not_found", "speech_pronunciation_ambiguous")],
             ({"status": "failed", "error": "private upstream credentials"}, 503, "speech_unavailable"),
         ]:
             self.account.result = result
@@ -267,6 +269,8 @@ class AccountAudioHttpTests(unittest.TestCase):
             (404, {}, {"status": "not_found", "error": "not_found"}),
             (429, {"error": "private provider text"}, {"status": "failed", "error": "speech_busy"}),
             (422, {"error": "speech_language_unavailable"}, {"status": "failed", "error": "speech_language_unavailable"}),
+            *[(422, {"error": code}, {"status": "failed", "error": code}) for code in
+              ("speech_sandbox_limited", "speech_not_found", "speech_pronunciation_ambiguous")],
             (422, {"error": "private provider text"}, {"status": "failed", "error": "speech_unavailable"}),
             (503, {"error": "private provider text"}, {"status": "failed", "error": "speech_unavailable"}),
         ]:

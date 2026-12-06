@@ -18,12 +18,12 @@ function wave() {
   return bytes;
 }
 
-async function fixture(t, { enabled = true, fetchImpl } = {}) {
+async function fixture(t, { enabled = true, fetchImpl, provider = 'deepseek' } = {}) {
   const records = new Map([['alice', new Map([[1, { id: 1, title: 'historical', note_title: 'secure', language: 'en' }]])],
     ['bob', new Map([[2, { id: 2, title: 'bank', note_title: 'personal bank', language: 'en' }]])]]);
   let calls = 0;
   const requests = [], logs = [];
-  const speech = createSpeechService({ provider: enabled ? 'deepseek' : 'disabled', apiKey: 'fixture-only-key', voice: 'stella',
+  const speech = createSpeechService({ provider: enabled ? provider : 'disabled', apiKey: 'fixture-only-key', appId: 'fixture-app', voice: provider === 'oxford' ? 'en-gb' : 'stella',
     fetchImpl: fetchImpl ?? (async (url, init) => {
       calls++; requests.push({ url, body: JSON.parse(init.body) });
       return new Response(wave(), { headers: { 'Content-Type': 'audio/wav', 'Content-Length': '48' } });
@@ -163,4 +163,33 @@ test('a disconnected audio client cancels its provider work', async t => {
   await assert.rejects(response, error => error.name === 'AbortError');
   for (let attempt = 0; attempt < 20 && !upstream.aborted; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(upstream.aborted, true);
+});
+
+test('Oxford REST playback uses the authorized original target and reports dictionary source and Sandbox limits', async t => {
+  const requests = [];
+  const f = await fixture(t, { provider: 'oxford', fetchImpl: async (url, init) => {
+    requests.push({ url, init });
+    return url.startsWith('https://audio.')
+      ? new Response('ID3fixture', { headers: { 'Content-Type': 'audio/mpeg' } })
+      : new Response(JSON.stringify({ results: [{ id: 'apple', lexicalEntries: [{ text: 'apple', entries: [{ pronunciations: [{
+        phoneticSpelling: 'apl', audioFile: 'https://audio.oxforddictionaries.com/en/mp3/apple__gb_1.mp3', dialects: ['British English'],
+      }] }] }] }] }), { headers: { 'Content-Type': 'application/json' } });
+  } });
+  f.records.get('alice').set(1, { id: 1, title: 'apple', note_title: '苹果', language: 'en' });
+  const settings = (await (await f.call('/v1/settings')).json())._capabilities;
+  assert.equal(settings.speech_source, 'dictionary'); assert.equal(settings.speech_attribution, 'oxford');
+  assert.equal((await f.call(undefined, { subject: 'bob' })).status, 404);
+  assert.equal(requests.length, 0);
+  const reply = await f.call();
+  assert.equal(reply.status, 200); assert.equal(reply.headers.get('x-sayrove-speech-source'), 'dictionary');
+  assert.equal(reply.headers.get('cache-control'), 'private, no-store');
+  assert.equal(reply.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(Buffer.from(await reply.arrayBuffer()).toString(), 'ID3fixture');
+  assert.equal(requests[0].init.headers.app_key, 'fixture-only-key');
+  assert.equal(requests[1].init.headers.app_key, undefined);
+  assert.ok(!requests[0].url.includes('fixture-only-key'));
+  f.records.get('alice').get(1).title = 'bank';
+  const miss = await f.call();
+  assert.equal(miss.status, 422); assert.deepEqual(await miss.json(), { error: 'speech_sandbox_limited' });
+  assert.equal(requests.length, 2); assert.deepEqual(f.logs, []);
 });

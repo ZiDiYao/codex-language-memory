@@ -111,11 +111,17 @@ const pronunciation = new PronunciationController({
   },
 });
 function speechAvailable() { return available.speech && settings?._capabilities?.cloud_speech === true; }
+function pronunciationDisclosureKey() {
+  return settings?._capabilities?.speech_attribution === "oxford" ? "pronunciationOxfordDisclosure" : "pronunciationDisclosure";
+}
 function renderSpeechAvailability() {
   const enabled = speechAvailable();
   if (!enabled) pronunciation.stop();
   document.querySelectorAll(".entry-listen").forEach((button) => {
     button.hidden = !enabled;
+    button.dataset.tooltip = pronunciationDisclosureKey();
+    button.title = t(pronunciationDisclosureKey());
+    button.setAttribute("aria-label", `${t("listen")} (${t(pronunciationDisclosureKey())})`);
   });
 }
 let selectedLanguage = "";
@@ -491,7 +497,7 @@ function applyLocale() {
     node.title = t(node.dataset.tooltip);
   });
   document.querySelectorAll(".entry-listen").forEach((node) => {
-    node.setAttribute("aria-label", `${t("listen")} (${t("pronunciationDisclosure")})`);
+    node.setAttribute("aria-label", `${t("listen")} (${t(pronunciationDisclosureKey())})`);
   });
   document.querySelectorAll("[data-language]").forEach((node) => {
     node.textContent = languageName(node.dataset.language);
@@ -628,10 +634,10 @@ function card(record, expanded = false) {
   const listenButton = element("button", undefined, "icon-button entry-listen");
   listenButton.type = "button";
   listenButton.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15 8c2 2 2 6 0 8M18 5c4 4 4 10 0 14"/></svg>';
-  listenButton.setAttribute("aria-label", `${t("listen")} (${t("pronunciationDisclosure")})`);
+  listenButton.setAttribute("aria-label", `${t("listen")} (${t(pronunciationDisclosureKey())})`);
   listenButton.setAttribute("aria-pressed", "false");
-  listenButton.dataset.tooltip = "pronunciationDisclosure";
-  listenButton.title = t("pronunciationDisclosure");
+  listenButton.dataset.tooltip = pronunciationDisclosureKey();
+  listenButton.title = t(pronunciationDisclosureKey());
   listenButton.hidden = !speechAvailable();
   listenButton.addEventListener("click", (event) => {
     event.preventDefault();

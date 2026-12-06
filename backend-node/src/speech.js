@@ -1,3 +1,4 @@
+import { createOxfordProvider } from './oxford-speech.js';
 import { createHash } from 'node:crypto';
 
 export class SpeechError extends Error {
@@ -64,7 +65,8 @@ function endpoint(baseUrl, path) {
 }
 
 /** Providers receive only a bounded saved title, never arbitrary client text. */
-export function createSpeechProvider({ provider, apiKey, model, voice, baseUrl, fetchImpl = fetch, maxBytes = 2 * 1024 * 1024 }) {
+export function createSpeechProvider({ provider, apiKey, appId, model, voice, baseUrl, fetchImpl = fetch, maxBytes = 2 * 1024 * 1024 }) {
+  if (provider === 'oxford') return createOxfordProvider({ appId, apiKey, voice, baseUrl, fetchImpl, maxBytes });
   if (provider === 'disabled' || !apiKey || (provider === 'openai-compatible' && !model)) return null;
   const deepseek = provider === 'deepseek';
   if (!deepseek && provider !== 'openai-compatible') throw new Error('invalid_speech_configuration');
@@ -110,10 +112,12 @@ export function createSpeechProvider({ provider, apiKey, model, voice, baseUrl, 
 }
 
 /** Bounded per-process cache and single-flight synthesis; callers still authorize each record. */
-export function createSpeechService({ provider = 'disabled', apiKey = null, model = null, voice = 'stella', baseUrl,
+export function createSpeechService({ provider = 'disabled', apiKey = null, appId = null, model = null, voice, baseUrl,
   fetchImpl, maxBytes = 2 * 1024 * 1024, maxCacheBytes = 16 * 1024 * 1024, maxEntries = 64,
   timeoutMs = 15000, ttlMs = 24 * 60 * 60 * 1000, maxConcurrent = 2, requestsPerMinute = 30, clock = Date.now } = {}) {
-  const synthesize = createSpeechProvider({ provider, apiKey, model, voice, baseUrl, fetchImpl, maxBytes });
+  voice ??= provider === 'oxford' ? 'en-gb' : 'stella';
+  const dictionary = provider === 'oxford';
+  const synthesize = createSpeechProvider({ provider, apiKey, appId, model, voice, baseUrl, fetchImpl, maxBytes });
   for (const number of [maxBytes, maxCacheBytes, maxEntries, timeoutMs, ttlMs, maxConcurrent, requestsPerMinute])
     if (!Number.isSafeInteger(number) || number < 1) throw new Error('invalid_speech_configuration');
   const cache = new Map(), pending = new Map(), activeTenants = new Map(), limits = new Map();
@@ -142,13 +146,17 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
   }
   return {
     enabled: synthesize !== null,
-    supportedLanguages: synthesize === null ? [] : provider === 'deepseek' ? Object.freeze([...DEEPSEEK_LANGUAGES]) : null,
+    source: !synthesize ? 'disabled' : dictionary ? 'dictionary' : 'ai',
+    attribution: synthesize && dictionary ? 'oxford' : null,
+    supportedLanguages: synthesize === null ? [] : dictionary ? Object.freeze(['en']) : provider === 'deepseek' ? Object.freeze([...DEEPSEEK_LANGUAGES]) : null,
     async audio({ principal, record, signal }) {
       if (!synthesize) throw new SpeechError();
       if (signal?.aborted) throw new SpeechError('speech_cancelled', 499);
       if (provider === 'deepseek' && !DEEPSEEK_LANGUAGES.has(record.language?.toLowerCase().split('-')[0]))
         throw new SpeechError('speech_language_unavailable', 422);
-      const title = typeof record.note_title === 'string' ? record.note_title : record.title;
+      if (dictionary && record.language?.toLowerCase().split('-')[0] !== 'en')
+        throw new SpeechError('speech_language_unavailable', 422);
+      const title = dictionary ? record.title : typeof record.note_title === 'string' ? record.note_title : record.title;
       if (typeof title !== 'string' || !title.trim() || [...title.trim()].length > MAX_TEXT || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(title))
         throw new SpeechError('speech_text_unavailable', 422);
       const text = title.trim();
@@ -175,9 +183,11 @@ export function createSpeechService({ provider = 'disabled', apiKey = null, mode
         abortJob = () => reject(new SpeechError());
         controller.signal.addEventListener('abort', abortJob, { once: true });
       });
-      job.promise = Promise.race([Promise.resolve().then(() => synthesize({ text, signal: controller.signal })), expired]).then((value) => {
-        controller.signal.throwIfAborted(); cacheValue(key, { ...value, tenant, recordId: record.id }); return value;
-      }).catch(() => { throw new SpeechError(); }).finally(() => {
+      job.promise = Promise.race([Promise.resolve().then(() => synthesize({ text, language: record.language, signal: controller.signal })), expired]).then((value) => {
+        controller.signal.throwIfAborted();
+        if (!dictionary) cacheValue(key, { ...value, tenant, recordId: record.id });
+        return value;
+      }).catch((error) => { throw error instanceof SpeechError ? error : new SpeechError(); }).finally(() => {
         job.done = true; clearTimeout(timer); controller.signal.removeEventListener('abort', abortJob);
         pending.delete(key); active--; activeTenants.delete(tenant);
       });

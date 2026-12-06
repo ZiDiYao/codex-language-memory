@@ -153,7 +153,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       if (path === "/mcp") {
         // No shared MCP server, session map, global principal or user-controlled user_id.
         const body = request.method === "POST" ? await readJson(request) : undefined;
-        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger,
+        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, speech, logger,
           onDeleted: (recordId) => speech?.forget?.({ principal, recordId }) });
       }
       async function call(method, ...arguments_) {
@@ -174,7 +174,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call("import_desktop", await readJson(request, MAX_DESKTOP_IMPORT_BODY));
       }
-      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, activity: true, quiz: true } };
+      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
       else if (path === '/v1/feedback/contact' && request.method === 'GET') {
         if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
@@ -209,7 +209,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
             return send(response, checked.status === 'not_found' ? 404 : 409, { error: checked.status === 'not_found' ? 'not_found' : 'stale_question' });
           }
           response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
-            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Sayrove-Speech-Source': 'ai' });
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Sayrove-Speech-Source': speech.source === 'dictionary' ? 'dictionary' : 'ai' });
           return response.end(audio.bytes);
         } finally { response.off('close', disconnected); }
       }
@@ -279,7 +279,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
           }
           response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
-            'X-Sayrove-Speech-Source': 'ai' });
+            'X-Sayrove-Speech-Source': speech.source === 'dictionary' ? 'dictionary' : 'ai' });
           return response.end(audio.bytes);
         } finally { response.off('close', disconnected); }
       } else if (/^\/v1\/points\/\d+\/view$/.test(path)) {

@@ -45,6 +45,8 @@ async function responseError(response) {
   try { code = (await response.json()).error; } catch { /* A proxy may return a non-JSON error. */ }
   const known = {
     speech_busy: "speechBusy", speech_unavailable: "speechUnavailable",
+    speech_sandbox_limited: "speechSandboxLimited", speech_not_found: "speechNotFound",
+    speech_pronunciation_ambiguous: "speechPronunciationAmbiguous",
     speech_language_unavailable: "speechLanguageUnavailable",
     cloud_not_connected: "cloud_not_connected", account_changed: "account_changed",
     not_found: "notFound",
@@ -66,7 +68,7 @@ function audioContext() {
 }
 const errorNames = new Set(["Error", "TypeError", "NotAllowedError", "NotSupportedError", "InvalidStateError",
   "AbortError", "EncodingError", "SecurityError", "NetworkError", "TimeoutError"]);
-const publicErrors = new Set(["speechBusy", "speechUnavailable", "speechLanguageUnavailable", "notFound",
+const publicErrors = new Set(["speechSandboxLimited", "speechNotFound", "speechPronunciationAmbiguous", "speechBusy", "speechUnavailable", "speechLanguageUnavailable", "notFound",
   "cloud_not_connected", "account_changed", "accountSuperseded", "authenticationRequired", "accountChanged", "disconnected"]);
 const diagnosticStages = new Set(["context", "request", "read", "decode", "start", "playing", "ended", "media"]);
 function gestureError() { return new DOMException("", "NotAllowedError"); }

@@ -832,7 +832,8 @@ class AccountManager:
                         code = json.loads(b"".join(chunks)).get("error")
                     except (ValueError, UnicodeError, AttributeError):
                         code = None
-                    return {"status": "failed", "error": "speech_language_unavailable" if code == "speech_language_unavailable" else "speech_unavailable"}
+                    return {"status": "failed", "error": code if code in ("speech_language_unavailable",
+                        "speech_sandbox_limited", "speech_not_found", "speech_pronunciation_ambiguous") else "speech_unavailable"}
                 return {"status": "failed", "error": "speech_unavailable"}
             mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if mime not in ("audio/wav", "audio/mpeg"):

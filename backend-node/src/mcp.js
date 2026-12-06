@@ -10,7 +10,7 @@ const read = { readOnlyHint: true, openWorldHint: false };
 const write = { destructiveHint: false, openWorldHint: false };
 
 /** Every transport and tool closure belongs to exactly one verified principal. */
-export function createMcpServer({ repositoryFactory, principal, onDeleted, logger = console }) {
+export function createMcpServer({ repositoryFactory, principal, onDeleted, speech, logger = console }) {
   const server = new McpServer({ name: "language_memory_cloud", version: "0.1.0-beta.1" }, {
     instructions: "Authenticated cloud language memory. Every operation is isolated to the authenticated learner. " +
       "Supported features are captures, notes, scenes, settings and actual reviews. " +
@@ -35,7 +35,8 @@ export function createMcpServer({ repositoryFactory, principal, onDeleted, logge
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     });
   }
-  tool("get_settings", "Read this learner's recording, language and supplementary English teaching preferences.", empty, async () => ({ ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, quiz: true } }));
+  tool("get_settings", "Read this learner's recording, language and supplementary English teaching preferences.", empty, async () => ({ ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true,
+    speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, quiz: true } }));
   tool("update_settings", "Update only supplied preferences for this learner.", z.object({ patch: schemas.settingsPatch }).strict(),
     ({ patch }) => call("settings", patch), write);
   tool("get_recording", "Read whether new language-learning captures are enabled.", empty, async () => {

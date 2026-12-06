@@ -1,21 +1,80 @@
 # Backend pronunciation
 
 `GET /v1/points/:id/audio` authorizes the caller using the normal REST JWT and
-retrieves the point through that verified tenant. It speaks only the current
+retrieves the point through that verified tenant. AI providers speak only the current
 editable `note_title` (or original title when the field is absent), never a text
 or URL supplied in the audio request. Empty or excessively long titles are
 rejected. No query parameters or request body are accepted.
 
 A successful response is audio bytes with `audio/wav` (DeepSeek) or `audio/mpeg`
 (compatible providers), `Cache-Control: private, no-store`, `nosniff`, and
-`X-Sayrove-Speech-Source: ai`. The client fetches with its bearer token and plays
+`X-Sayrove-Speech-Source: ai` (synthesis) or `dictionary` (Oxford recordings). The client fetches with its bearer token and plays
 the returned bytes using Web Audio, activating its reusable audio context in the
 original speaker click before waiting for the backend. On browsers without Web
 Audio, standalone pages use a Blob URL and native MCP Apps use a bounded
 `data:audio` source explicitly declared in the resource CSP. A blocked playback
 keeps its prepared audio for a second click rather than fetching it again.
 No public audio URL, provider credential, or local operating-system voice is needed.
-The listening UI should identify the pronunciation as AI-generated.
+The listening UI identifies the active source as AI-generated or Oxford human-recorded pronunciation.
+
+## Oxford human recordings (Sandbox)
+
+```sh
+SAYROVE_SPEECH_PROVIDER=oxford
+OXFORD_APP_ID=your-server-side-app-id
+OXFORD_APP_KEY=your-server-side-app-key
+SAYROVE_SPEECH_BASE_URL=https://od-api-sandbox.oxforddictionaries.com/api/v2
+SAYROVE_SPEECH_VOICE=en-gb
+```
+
+`en-gb` and `en-us` are supported defaults. An explicit `en-GB` or `en-US`
+record language selects its corresponding dialect; plain `en` uses the configured
+voice. Dictionary playback queries the original saved English `title`, rather
+than a translated or descriptive `note_title`. Only exact headwords with audio
+are accepted. Other languages return `speech_language_unavailable`.
+
+The backend calls `GET /entries/{dialect}/{word}?fields=pronunciations` with
+`app_id` and `app_key` headers, then retrieves the MP3 from the fixed Oxford
+HTTPS audio host **without credentials**. Only the official Sandbox and
+production API roots are accepted; redirects are rejected for both requests.
+Responses retain the existing tenant authorization, rate limits, cancellation,
+15-second deadline and 2-MiB audio bound. Dictionary JSON is limited to 1 MiB.
+Oxford JSON and audio bypass the service cache entirely; no disk or database
+cache is used. Temporary bytes exist only during request/playback processing.
+The settings response exposes only the source and publisher, never credentials.
+
+Sandbox supports only A-initial headwords. Other targets return
+`speech_sandbox_limited` (422); missing clips return `speech_not_found` (422),
+and distinct homograph readings return `speech_pronunciation_ambiguous` (422).
+There is no synthesized fallback. These errors have localized UI messages.
+The default voice is an installation setting, not a saved learner preference.
+
+Local credentials are in the ignored, owner-readable server file
+`backend-node/.env.oxford-sandbox.local`. Do not add it to a frontend env file,
+source control or Docker image. Run the isolated live check from the repository
+root (requires network and loopback access):
+
+```sh
+node --env-file=backend-node/.env.oxford-sandbox.local backend-node/scripts/check-oxford-speech.js
+```
+
+This checks the actual authenticated REST path with ephemeral in-memory fixtures
+and live British/American recordings. It does not write learner records, audio
+files or keys. To start the real backend locally, load its normal database/Auth0
+configuration first and add this env file:
+
+```sh
+cd backend-node
+node --env-file=.env.oxford-sandbox.local src/main.js
+```
+
+For hosting, supply the same variables through the **backend** service secret
+settings and deploy the reviewed source. The local file does not configure an
+already running hosted service. Production uses
+`https://od-api.oxforddictionaries.com/api/v2` and requires the corresponding
+Oxford plan and authorization. Do not enable persistent caching without the
+required license. See [Oxford FAQ](https://developer.oxforddictionaries.com/faq)
+and [authentication](https://developer.oxforddictionaries.com/documentation/making-requests-to-the-api).
 
 ## DeepSeek
 
@@ -59,7 +118,7 @@ cannot contain credentials, a query or fragment; redirects are rejected.
 
 ## Bounds and caching
 
-The per-process cache is bounded to 64 entries / 16 MiB with a 24-hour TTL.
+For AI providers, the per-process cache is bounded to 64 entries / 16 MiB with a 24-hour TTL.
 Keys include the verified tenant, provider, model, voice, API root, record
 language and current title. Every request still reauthorizes and rereads the
 record, so another tenant or a deleted record cannot obtain a cached result.

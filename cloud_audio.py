@@ -25,9 +25,11 @@ def audio_response(store, payload):
         return 404, {"error": "not_found"}, "application/json"
     if result.get("status") != "ok":
         code = result.get("error")
-        if code not in ("speech_busy", "speech_language_unavailable", "speech_unavailable"):
+        if code not in ("speech_busy", "speech_language_unavailable", "speech_unavailable",
+                        "speech_sandbox_limited", "speech_not_found", "speech_pronunciation_ambiguous"):
             code = "speech_unavailable"
-        return {"speech_busy": 429, "speech_language_unavailable": 422}.get(code, 503), {"error": code}, "application/json"
+        return {"speech_busy": 429, "speech_language_unavailable": 422, "speech_sandbox_limited": 422,
+                "speech_not_found": 422, "speech_pronunciation_ambiguous": 422}.get(code, 503), {"error": code}, "application/json"
     body, mime = result.get("audio"), result.get("mime_type")
     if not isinstance(body, bytes) or not 0 < len(body) <= 2 * 1024 * 1024 or mime not in ("audio/wav", "audio/mpeg"):
         raise ValueError("Invalid audio response")
