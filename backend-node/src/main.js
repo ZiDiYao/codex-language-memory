@@ -15,7 +15,7 @@ export async function start(environment = process.env) {
     model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined });
   const pool = createPool(config.databaseUrl);
   const speech = createSpeechService({ provider: config.speechProvider, apiKey: config.speechApiKey, appId: config.speechAppId,
-    model: config.speechModel, voice: config.speechVoice, baseUrl: config.speechBaseUrl ?? undefined });
+    model: config.speechModel, voice: config.speechVoice, region: config.speechRegion, baseUrl: config.speechBaseUrl ?? undefined });
   const handler = createApp({ config, repositoryFactory: (principal) => new Repository(pool, principal), readiness: () => checkSchema(pool), speech });
   const server = createServer(handler);
   server.requestTimeout = 30000;

@@ -23,7 +23,8 @@ async function fixture(t, { enabled = true, fetchImpl, provider = 'deepseek' } =
     ['bob', new Map([[2, { id: 2, title: 'bank', note_title: 'personal bank', language: 'en' }]])]]);
   let calls = 0;
   const requests = [], logs = [];
-  const speech = createSpeechService({ provider: enabled ? provider : 'disabled', apiKey: 'fixture-only-key', appId: 'fixture-app', voice: provider === 'oxford' ? 'en-gb' : 'stella',
+  const speech = createSpeechService({ provider: enabled ? provider : 'disabled', apiKey: 'fixture-only-key', appId: 'fixture-app',
+    region: provider === 'azure' ? 'eastus' : null, voice: provider === 'azure' ? 'en-US-JennyNeural' : provider === 'oxford' ? 'en-gb' : 'stella',
     fetchImpl: fetchImpl ?? (async (url, init) => {
       calls++; requests.push({ url, body: JSON.parse(init.body) });
       return new Response(wave(), { headers: { 'Content-Type': 'audio/wav', 'Content-Length': '48' } });
@@ -192,4 +193,29 @@ test('Oxford REST playback uses the authorized original target and reports dicti
   const miss = await f.call();
   assert.equal(miss.status, 422); assert.deepEqual(await miss.json(), { error: 'speech_sandbox_limited' });
   assert.equal(requests.length, 2); assert.deepEqual(f.logs, []);
+});
+
+test('Azure REST playback keeps saved-point authorization and never exposes the provider key', async t => {
+  const requests = [];
+  const f = await fixture(t, { provider: 'azure', fetchImpl: async (url, init) => {
+    requests.push({ url, init }); return new Response('ID3fixture', { headers: { 'Content-Type': 'audio/mpeg' } });
+  } });
+  const settings = (await (await f.call('/v1/settings')).json())._capabilities;
+  assert.equal(settings.cloud_speech, true); assert.equal(settings.speech_source, 'ai'); assert.equal(settings.speech_attribution, null);
+  assert.equal(JSON.stringify(settings).includes('fixture-only-key'), false);
+  assert.equal((await f.call(undefined, { subject: 'bob' })).status, 404); assert.equal(requests.length, 0);
+  const response = await f.call();
+  assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'audio/mpeg');
+  assert.equal(response.headers.get('x-sayrove-speech-source'), 'ai');
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal(Buffer.from(await response.arrayBuffer()).toString(), 'ID3fixture');
+  assert.equal(requests[0].url, 'https://eastus.tts.speech.microsoft.com/cognitiveservices/v1');
+  assert.ok(requests[0].init.body.includes('>secure</voice>'));
+  assert.equal(requests[0].init.headers['Ocp-Apim-Subscription-Key'], 'fixture-only-key');
+  assert.equal((await f.call('/v1/points/1/audio?text=untrusted')).status, 422);
+  await (await f.call()).arrayBuffer(); assert.equal(requests.length, 1);
+  f.records.get('alice').get(1).language = 'fr';
+  const unavailable = await f.call();
+  assert.equal(unavailable.status, 422); assert.deepEqual(await unavailable.json(), { error: 'speech_language_unavailable' });
+  assert.equal(requests.length, 1); assert.deepEqual(f.logs, []);
 });

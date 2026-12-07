@@ -17,6 +17,32 @@ keeps its prepared audio for a second click rather than fetching it again.
 No public audio URL, provider credential, or local operating-system voice is needed.
 The listening UI identifies the active source as AI-generated or Oxford human-recorded pronunciation.
 
+## Azure Speech
+
+Configure these values in the hosted **backend service variables**, keeping the
+key out of frontend configuration, source control and Docker images:
+
+```sh
+SAYROVE_SPEECH_PROVIDER=azure
+AZURE_SPEECH_KEY=your-server-side-secret
+AZURE_SPEECH_REGION=eastus
+SAYROVE_SPEECH_VOICE=en-US-JennyNeural
+```
+
+Remove any previous `SAYROVE_SPEECH_BASE_URL`; Azure uses the fixed regional
+Microsoft TTS host and rejects custom endpoints. Existing wordbook and Quiz
+speaker buttons use the same authenticated audio routes. English words and
+sentences are supported; no database migration is needed. The standard neural
+voices are `en-US-JennyNeural` and `en-GB-SoniaNeural`. Plain `en` uses the
+configured voice; explicit `en-US` or `en-GB` selects its corresponding voice.
+Other languages return `speech_language_unavailable`.
+
+The provider sends escaped SSML and the key in a request header to
+`https://<region>.tts.speech.microsoft.com/cognitiveservices/v1`. It returns
+validated, bounded MP3 audio under the existing cancellation, rate and cache
+limits. Provider errors never expose upstream bodies or credentials.
+See [Azure text-to-speech REST documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech).
+
 ## Oxford human recordings (Sandbox)
 
 ```sh
@@ -119,7 +145,7 @@ cannot contain credentials, a query or fragment; redirects are rejected.
 ## Bounds and caching
 
 For AI providers, the per-process cache is bounded to 64 entries / 16 MiB with a 24-hour TTL.
-Keys include the verified tenant, provider, model, voice, API root, record
+Keys include the verified tenant, provider, model, voice, API root, Azure region, record
 language and current title. Every request still reauthorizes and rereads the
 record, so another tenant or a deleted record cannot obtain a cached result.
 Editing a title selects a new cache key. Identical simultaneous requests share

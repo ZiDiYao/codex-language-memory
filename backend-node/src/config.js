@@ -1,4 +1,5 @@
 import { OXFORD_SANDBOX, validateOxford } from './oxford-speech.js';
+import { AZURE_DEFAULT_VOICE, validateAzure } from './azure-speech.js';
 import { PROVIDER_FACTORIES } from './providers/index.js';
 
 /** Fail-closed configuration shared by the Node HTTP and MCP transports. */
@@ -75,19 +76,20 @@ export function loadConfig(environment = process.env) {
   if (enrichmentProvider === 'openai-compatible' && !enrichmentBaseUrl)
     throw new Error('SAYROVE_ENRICHMENT_BASE_URL is required for openai-compatible');
   const speechProvider = environment.SAYROVE_SPEECH_PROVIDER ?? 'disabled';
-  if (!['disabled', 'deepseek', 'openai-compatible', 'oxford'].includes(speechProvider))
+  if (!['disabled', 'deepseek', 'openai-compatible', 'oxford', 'azure'].includes(speechProvider))
     throw new Error('SAYROVE_SPEECH_PROVIDER must name a registered provider');
-  const speechKeyName = speechProvider === 'oxford' ? 'OXFORD_APP_KEY' : speechProvider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'SAYROVE_SPEECH_API_KEY';
+  const speechKeyName = speechProvider === 'azure' ? 'AZURE_SPEECH_KEY' : speechProvider === 'oxford' ? 'OXFORD_APP_KEY' : speechProvider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'SAYROVE_SPEECH_API_KEY';
   const speechRawKey = speechProvider === 'disabled' ? null : environment[speechKeyName];
   if (speechRawKey != null && typeof speechRawKey !== 'string') throw new Error(`${speechKeyName} must be an API key`);
+  if (speechProvider === 'azure' && speechRawKey != null && /[\r\n]/.test(speechRawKey)) throw new Error('AZURE_SPEECH_KEY must be an API key');
   const speechApiKey = speechRawKey?.trim() || null;
   const speechRawModel = environment.SAYROVE_SPEECH_MODEL;
   if (speechRawModel != null && (typeof speechRawModel !== 'string' || speechRawModel.length > 120 || /[\r\n]/.test(speechRawModel)))
     throw new Error('SAYROVE_SPEECH_MODEL must name a model');
-  const speechModel = ['deepseek', 'oxford'].includes(speechProvider) ? null : speechRawModel?.trim() || null;
+  const speechModel = ['deepseek', 'oxford', 'azure'].includes(speechProvider) ? null : speechRawModel?.trim() || null;
   const speechRawVoice = environment.SAYROVE_SPEECH_VOICE;
   if (speechRawVoice != null && typeof speechRawVoice !== 'string') throw new Error('SAYROVE_SPEECH_VOICE must name a supported voice');
-  const speechVoice = speechRawVoice?.trim() || (speechProvider === 'oxford' ? 'en-gb' : speechProvider === 'deepseek' ? 'stella' : 'alloy');
+  const speechVoice = speechRawVoice?.trim() || (speechProvider === 'azure' ? AZURE_DEFAULT_VOICE : speechProvider === 'oxford' ? 'en-gb' : speechProvider === 'deepseek' ? 'stella' : 'alloy');
   if (typeof speechVoice !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(speechVoice)
       || (speechProvider === 'deepseek' && !['stella', 'tide'].includes(speechVoice)))
     throw new Error('SAYROVE_SPEECH_VOICE must name a supported voice');
@@ -99,8 +101,12 @@ export function loadConfig(environment = process.env) {
     throw new Error('SAYROVE_SPEECH_BASE_URL is required for openai-compatible');
   const speechAppId = speechProvider === 'oxford' ? environment.OXFORD_APP_ID ?? null : null;
   if (speechProvider === 'oxford') validateOxford({ baseUrl: speechBaseUrl, voice: speechVoice, appId: speechAppId, apiKey: speechApiKey });
+  const speechRawRegion = speechProvider === 'azure' ? environment.AZURE_SPEECH_REGION : null;
+  if (speechRawRegion != null && typeof speechRawRegion !== 'string') throw new Error('AZURE_SPEECH_REGION must name a region');
+  const speechRegion = speechRawRegion?.trim() || null;
+  if (speechProvider === 'azure') validateAzure({ apiKey: speechApiKey, region: speechRegion, voice: speechVoice, baseUrl: speechBaseUrl });
   return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl,
-    speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl, speechAppId,
+    speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl, speechAppId, speechRegion,
     databaseUrl, publicUrl, authIssuer, authAudience, authJwksUrl,
     requiredScopes: Object.freeze(requiredScopes), allowInsecureLocal, webAllowedOrigins,
     host: environment.HOST ?? "0.0.0.0", port: Number(rawPort), resourceUrl: publicUrl + "/mcp" });
