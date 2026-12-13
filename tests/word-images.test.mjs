@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WordImageView, WordImageRetry, wordImageRetryDelay, wordImageSource, createWordImageView, WORD_IMAGES_RELEASE_ENABLED, wordImagesAvailable } from "../web/word-images.js";
+import { WordImageView, WordImageRetry, wordImageRetryDelay, wordImageSource, createWordImageView, WORD_IMAGES_RELEASE_ENABLED, wordImagesAvailable, wordImageFormat } from "../web/word-images.js";
 import { createCloudTransport } from "../web/cloud-transport.js";
 
 class Node {
-  constructor(tag = "div") { this.tag = tag; this.children = []; this.hidden = false; this.textContent = ""; }
+  constructor(tag = "div") { this.tag = tag; this.children = []; this.hidden = false; this.textContent = ""; this.dataset = {}; }
   replaceChildren(...children) { this.children = children; }
   append(...children) { this.children.push(...children); }
   removeAttribute(key) { delete this[key]; }
@@ -259,4 +259,38 @@ test("default paused retries never arm timers or visibility listeners even for s
   assert.equal(listeners, 0);
   assert.equal(requests, 0);
   assert.equal(retry.active, false);
+});
+
+
+test("shared image frames permit only square or wide formats, including portrait and unknown dimensions", () => {
+  for (const [width, height, expected] of [[600, 600, "square"], [300, 900, "square"], [1920, 1080, "landscape"],
+    [2000, 300, "landscape"], [undefined, undefined, "landscape"], [0, 900, "landscape"], [Infinity, 100, "landscape"]]) {
+    assert.equal(wordImageFormat(width, height), expected);
+    const { view } = fixture();
+    assert.equal(view.root.children[0], view.stage);
+    assert.equal(view.stage.children[0], view.frame);
+    assert.equal(view.frame.children[0], view.image);
+    assert.equal(view.root.children[1], view.credit);
+    assert.equal(view.frame.dataset.format, "landscape");
+    view.image.naturalWidth = width;
+    view.image.naturalHeight = height;
+    view.render(ready());
+    assert.equal(view.frame.dataset.format, "landscape", "loading uses the default wide frame");
+    view.image.onload();
+    assert.equal(view.frame.dataset.format, expected);
+    view.setFormat("portrait");
+    assert.equal(view.frame.dataset.format, "landscape", "an unsupported format cannot enter the DOM");
+    view.clear();
+    assert.equal(view.frame.dataset.format, "landscape");
+  }
+});
+
+test("the paused shared frame stays wide without inspecting or loading image dimensions", () => {
+  globalThis.document = { createElement: tag => new Node(tag) };
+  const view = createWordImageView();
+  Object.defineProperty(view.image, "naturalWidth", { get() { throw new Error("paused images are not inspected"); } });
+  view.render(ready(), { enabled: true });
+  assert.equal(view.frame.dataset.format, "landscape");
+  assert.equal(view.root.hidden, true);
+  assert.equal(view.image.src, undefined);
 });

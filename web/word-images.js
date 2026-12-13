@@ -29,6 +29,12 @@ export function wordImageSource(image) {
     && /\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname) ? source : null;
 }
 
+/** Portrait and near-square media fit a square; all other media use the wide frame. */
+export function wordImageFormat(width, height) {
+  return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 && width / height <= 1.2
+    ? "square" : "landscape";
+}
+
 function label(t, key, fallback) {
   const value = t?.(key);
   return typeof value === "string" && value && value !== key ? value : fallback;
@@ -36,13 +42,17 @@ function label(t, key, fallback) {
 
 /** Shared loaded-image and credit rendering for Quiz and expanded records. */
 export class WordImageView {
-  constructor({ root, image, credit, placeholder, t, quiz = false, onVisibilityChange = () => {},
+  constructor({ root, image, credit, placeholder, frame = image.parentElement, stage = frame?.parentElement, t, quiz = false, onVisibilityChange = () => {},
     releaseEnabled = WORD_IMAGES_RELEASE_ENABLED }) {
-    Object.assign(this, { root, image, credit, placeholder, t, quiz, onVisibilityChange, releaseEnabled });
+    Object.assign(this, { root, image, credit, placeholder, frame, stage, t, quiz, onVisibilityChange, releaseEnabled });
     this.version = 0;
     this.source = null;
     this.loaded = false;
     this.clear();
+  }
+
+  setFormat(format) {
+    if (this.frame) this.frame.dataset.format = format === "square" ? "square" : "landscape";
   }
 
   visible(visible) {
@@ -58,6 +68,7 @@ export class WordImageView {
 
   clear({ placeholder = false } = {}) {
     this.showPlaceholder = this.quiz && placeholder;
+    this.setFormat("landscape");
     ++this.version;
     this.source = null;
     this.image.onload = this.image.onerror = null;
@@ -82,10 +93,12 @@ export class WordImageView {
       return true;
     }
     const version = ++this.version;
+    this.setFormat("landscape");
     this.source = source;
     this.visible(false);
     this.image.onload = () => {
       if (version !== this.version || this.source !== source) return;
+      this.setFormat(wordImageFormat(this.image.naturalWidth, this.image.naturalHeight));
       this.visible(true);
     };
     this.image.onerror = () => {
@@ -93,6 +106,7 @@ export class WordImageView {
       ++this.version;
       this.image.onload = this.image.onerror = null;
       this.image.removeAttribute("src");
+      this.setFormat("landscape");
       this.visible(false);
     };
     this.image.src = source;
@@ -130,11 +144,17 @@ export class WordImageView {
 export function createWordImageView({ t, className = "entry-word-image", quiz = false, onVisibilityChange,
   releaseEnabled = WORD_IMAGES_RELEASE_ENABLED } = {}) {
   const root = document.createElement("figure"), image = document.createElement("img"), credit = document.createElement("figcaption");
+  const stage = document.createElement("div"), frame = document.createElement("div");
   root.className = className;
+  stage.className = "word-image-stage";
+  frame.className = "word-image-frame";
+  frame.dataset.format = "landscape";
   image.className = "word-image-content";
   credit.className = "word-image-credit";
-  root.append(image, credit);
-  return new WordImageView({ root, image, credit, t, quiz, onVisibilityChange, releaseEnabled });
+  frame.append(image);
+  stage.append(frame);
+  root.append(stage, credit);
+  return new WordImageView({ root, image, credit, stage, frame, t, quiz, onVisibilityChange, releaseEnabled });
 }
 
 export function wordImageRetryDelay(image, now = Date.now()) {

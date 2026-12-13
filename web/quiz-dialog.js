@@ -696,7 +696,7 @@ export class QuizDialog {
       credit: this.pick("image-credit"), placeholder: this.pick("image-placeholder"), t: this.t, quiz: true,
       releaseEnabled: this.imageFeatureEnabled(), onVisibilityChange: () => this.renderQuestionMode() });
     const session = this.run.session, question = session?.question;
-    const showPlaceholder = !this.imageFeatureEnabled() && this.view === "round" && session?.status === "active"
+    const showPlaceholder = this.view === "round" && session?.status === "active"
       && (question?.modes || [question?.mode]).includes("image");
     this.imageView.render(image, { enabled: this.imageFeatureEnabled() && this.imagesEnabled?.() !== false, showPlaceholder });
     this.renderQuestionMode();
