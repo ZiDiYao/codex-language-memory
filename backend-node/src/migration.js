@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createPool, checkSchema, SUPPORTED_BASE_REVISIONS, NODE_SCHEMA_REVISION } from './database.js';
+import { loadDatabaseConfig } from './database-config.js';
 
 const tables = ['lm_tenants', 'lm_points', 'lm_scenes', 'lm_point_scenes', 'lm_save_requests',
   'lm_encounters', 'lm_memory_states', 'lm_review_events', 'lm_review_requests'];
@@ -138,7 +139,7 @@ export async function migrate(pool, { baseOnly = false } = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let pool;
   try {
-    pool = createPool(process.env.DATABASE_URL);
+    pool = createPool(loadDatabaseConfig());
     const result = await migrate(pool);
     console.log(`Database ${result.status}: ${result.revision}`);
   } catch {

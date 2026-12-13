@@ -1,4 +1,4 @@
-/** Account boundary for the Web UI. Tokens stay in the Auth0 SDK's memory cache. */
+/** Account boundary for the Web UI. Bearer tokens stay in SDK memory. */
 export class CloudAuthError extends Error {
   constructor(code = "authenticationRequired") { super(code); this.code = code; }
 }
@@ -67,8 +67,9 @@ export class CloudSession {
     try { token = await this.client.getTokenSilently(); }
     catch (error) {
       if (interactiveErrors.has(error?.error) || error instanceof CloudAuthError) {
-        this.pause();
-        throw new CloudAuthError();
+        const reason = error instanceof CloudAuthError ? error.code : "authenticationRequired";
+        this.pause(reason);
+        throw new CloudAuthError(reason);
       }
       throw new Error("disconnected");
     }
@@ -79,6 +80,7 @@ export class CloudSession {
       const payload = claims(token);
       // This comparison only prevents stale UI drafts crossing accounts. The API
       // remains responsible for cryptographic JWT and permission verification.
+      if (this.client.assertAccount) this.client.assertAccount(payload);
       if (typeof user?.sub !== "string" || !user.sub || payload.sub !== user.sub || payload.iss !== this.issuer)
         throw new CloudAuthError("accountChanged");
       const identity = JSON.stringify([payload.iss, payload.sub]);

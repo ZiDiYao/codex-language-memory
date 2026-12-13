@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { schemas, ValidationError } from "./schemas.js";
+import { speechLanguages } from "./speech.js";
 
 const empty = z.object({}).strict();
 const recordId = z.number().int().positive();
@@ -36,7 +37,7 @@ export function createMcpServer({ repositoryFactory, principal, onDeleted, speec
     });
   }
   tool("get_settings", "Read this learner's recording, language and supplementary English teaching preferences.", empty, async () => ({ ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true,
-    speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, word_images: Boolean(wordImages), quiz: true } }));
+    speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, speech_languages: speechLanguages(speech), word_images: Boolean(wordImages), quiz: true } }));
   tool("update_settings", "Update only supplied preferences for this learner.", z.object({ patch: schemas.settingsPatch }).strict(),
     ({ patch }) => call("settings", patch), write);
   tool("get_recording", "Read whether new language-learning captures are enabled.", empty, async () => {

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { speechSupportsLanguage } from "../web/speech-capabilities.js";
 import { PronunciationController, MAX_AUDIO_BYTES } from "../web/pronunciation.js";
 
 function deferred() {
@@ -396,4 +397,31 @@ test("media playback failures release the URL and show a generic pronunciation e
   after.audio[0].emit("error");
   assert.deepEqual(after.errors, ["speechUnavailable"]);
   assert.deepEqual(after.revoked, ["blob:test/1"]);
+});
+
+
+test("per-record capability checks block programmatic unsupported playback and revoke in-flight authorization", async () => {
+  let capabilities = { cloud_speech: true, speech_languages: ["en"] };
+  const languages = new Map([[1, "en-US"], [2, "ko-KR"]]);
+  const pending = deferred();
+  const requests = [];
+  const f = fixture({
+    canPlay: (id) => speechSupportsLanguage(capabilities, languages.get(id)),
+    requestAudio: (id) => { requests.push(id); return pending.promise; },
+  });
+  await f.controller.toggle(2);
+  assert.deepEqual(requests, [], "a stale or programmatically activated Korean button cannot request audio");
+  assert.deepEqual(f.states, []);
+  const english = f.controller.toggle(1);
+  assert.deepEqual(requests, [1]);
+  capabilities = undefined;
+  pending.resolve(audioResponse());
+  await english;
+  assert.equal(f.audio.length, 0, "lost capabilities cannot finish a prior playback request");
+  assert.equal(f.controller.current, null);
+  assert.deepEqual(f.errors, []);
+  capabilities = { cloud_speech: true, speech_languages: ["en"] };
+  languages.set(1, "ko");
+  await f.controller.toggle(1);
+  assert.deepEqual(requests, [1], "record language edits are checked at playback, independently of DOM state");
 });

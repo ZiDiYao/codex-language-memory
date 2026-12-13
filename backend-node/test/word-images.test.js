@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWordImageClassifier, createWordImageService } from '../src/word-images.js';
+import { createWordImageClassifier, createWordImageCandidateVerifier, createWordImageService,
+  WORD_IMAGE_VERIFICATION_POLICY } from '../src/word-images.js';
 
 const point = { kind: 'word', language: 'en', title: 'apple', sense_key: 'fruit', meaning: 'A round fruit.' };
 const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
@@ -42,8 +43,38 @@ test('a concrete sense retrieves a Commons raster with credit and no browser-sid
   assert.match(search.searchParams.get('gsrsearch'), /^apple fruit filetype:bitmap/u);
   for (const { url, init } of calls) {
     assert.equal(init.redirect, 'error'); assert.equal(init.headers.Authorization, undefined);
+    assert.equal(init.headers['Accept-Encoding'], 'identity');
     assert.equal(url.includes('private'), false);
   }
+});
+
+test('transparently decoded metadata does not use its compressed transfer length as its body length', async () => {
+  const { fetchImpl } = source({ search: () => Response.json({ query: { pages: [page()] } }, {
+    headers: { 'content-encoding': 'gzip', 'content-length': '180' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'ready');
+});
+
+test('transparently decoded raster bytes retain their signature check without requiring encoded length equality', async () => {
+  const { fetchImpl } = source({ media: () => new Response(jpg, {
+    headers: { 'content-type': 'image/jpeg', 'content-encoding': 'gzip', 'content-length': '5' },
+  }) });
+  const result = await createWordImageService({ fetchImpl }).lookup(point);
+  assert.equal(result.status, 'ready'); assert.equal(result.data_url, `data:image/jpeg;base64,${jpg.toString('base64')}`);
+});
+
+test('decoded metadata remains byte-bounded even if its compressed transfer length is small', async () => {
+  const { fetchImpl } = source({ search: () => Response.json({ padding: 'x'.repeat(512 * 1024 + 1) }, {
+    headers: { 'content-encoding': 'br', 'content-length': '100' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'unavailable');
+});
+
+test('decoded raster remains byte-bounded even if its compressed transfer length is small', async () => {
+  const { fetchImpl } = source({ media: () => new Response(Buffer.alloc(1024 * 1024 + 1), {
+    headers: { 'content-type': 'image/jpeg', 'content-encoding': 'gzip', 'content-length': '100' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'unavailable');
 });
 
 test('abstract, figurative and non-lexical items never reach image search', async () => {
@@ -201,4 +232,141 @@ test('a missing model disables semantic classification; provider refusal and tru
     const classifier = createWordImageClassifier({ apiKey: 'test-only-key', model: 'test-model', fetchImpl: async () => Response.json(result) });
     await assert.rejects(classifier(point));
   }
+});
+
+function subjectPage(name, description, categories = '') {
+  return page({ title: `File:${name}.jpg`, info: {
+    thumburl: `https://upload.wikimedia.org/wikipedia/commons/a/a0/${encodeURIComponent(name)}.jpg`,
+    descriptionurl: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(name)}.jpg`,
+  }, meta: { ImageDescription: { value: description }, Categories: { value: categories } } });
+}
+const grape = { kind: 'word', language: 'en', title: 'grape', sense_key: 'fruit', meaning: '（名词）葡萄，常作水果或酿酒原料。' };
+
+test('grape means the pictured fruit, never a pub named The Bunch of Grapes', async () => {
+  const pub = subjectPage('The Bunch of Grapes London', 'The Bunch of Grapes, a pub building in London. Its sign depicts grapes.', 'Grapes fruit in art');
+  const fruit = subjectPage('Green grapes fruit', 'A bunch of fresh green grape fruit on a plain background.');
+  const { calls, fetchImpl } = source({ pages: [pub, fruit] });
+  const image = await createWordImageService({ fetchImpl }).lookup(grape);
+  assert.equal(image.status, 'ready'); assert.match(image.source_url, /Green%20grapes%20fruit/u);
+  assert.equal(image.verification_policy, WORD_IMAGE_VERIFICATION_POLICY);
+  assert.equal(calls.length, 2); assert.equal(calls[1].url.includes('Bunch'), false);
+  assert.match(new URL(calls[0].url).searchParams.get('gsrsearch'), /^grapes fruit /u);
+});
+
+test('fruit in a category or caption does not make a building an illustration of fruit', async () => {
+  const { calls, fetchImpl } = source({ pages: [subjectPage('Bunch of Grapes',
+    'A London public house with a grape sign on its facade.', 'Grape fruit')] });
+  let verified = false;
+  const image = await createWordImageService({ fetchImpl, candidateVerifier: async () => { verified = true; return ['candidate-1']; } }).lookup(grape);
+  assert.equal(image.status, 'unavailable'); assert.equal(calls.length, 1); assert.equal(verified, false);
+});
+
+test('category membership alone cannot validate a subject without semantic verification', async () => {
+  const { calls, fetchImpl } = source({ pages: [subjectPage('Orchard in winter',
+    'Bare branches against the sky.', 'Apple fruit')] });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'unavailable');
+  assert.equal(calls.length, 1);
+});
+
+test('literal fruit rejects company logos even when every query token is present', async () => {
+  const { calls, fetchImpl } = source({ pages: [subjectPage('Apple fruit logo',
+    'Apple company logo in the shape of an apple fruit.')] });
+  assert.equal((await createWordImageService({ fetchImpl, candidateVerifier: async () => ['candidate-1'] }).lookup(point)).status, 'unavailable');
+  assert.equal(calls.length, 1);
+});
+
+test('river bank accepts the verified river edge and rejects a financial bank near a river', async () => {
+  const river = { ...point, title: 'bank', sense_key: 'river-edge', meaning: 'Land along the edge of a river.' };
+  const { calls, fetchImpl } = source({ pages: [
+    subjectPage('Bank by river', 'A financial bank building beside a river.'),
+    subjectPage('River edge', 'The sloping earth at the edge of a stream.'),
+  ] });
+  const image = await createWordImageService({ fetchImpl, classifier: async () => ({ imageable: true, queries: ['river bank'] }),
+    candidateVerifier: async (target, candidates) => {
+      assert.equal(target.sense_key, 'river-edge'); assert.equal(candidates.length, 1);
+      assert.equal(candidates[0].title, 'File:River edge.jpg'); return [candidates[0].id];
+    } }).lookup(river);
+  assert.equal(image.status, 'ready'); assert.match(image.source_url, /River%20edge/u); assert.equal(calls.length, 2);
+});
+
+test('a genuine pub target can still use a verified picture of a pub', async () => {
+  const { fetchImpl } = source({ pages: [subjectPage('Traditional pub', 'A traditional pub exterior and entrance.')] });
+  const image = await createWordImageService({ fetchImpl, classifier: async () => ({ imageable: true, queries: ['traditional pub'] }),
+    candidateVerifier: async (_target, candidates) => [candidates[0].id] }).lookup({ ...point, title: 'pub', meaning: 'A place where people buy and drink beer.' });
+  assert.equal(image.status, 'ready');
+});
+
+test('two searches are verified in one deduplicated batch and only the ranked approved subject is downloaded', async () => {
+  const paper = subjectPage('Creased sheet', 'A heavily creased sheet of paper, showing its folds.');
+  const shirt = subjectPage('Rumpled shirt', 'A rumpled shirt showing wrinkles in the fabric.');
+  const { calls, fetchImpl } = source({ pages: [paper, shirt] }); let verifications = 0;
+  const target = { ...point, title: 'wrinkled', sense_key: 'creased', meaning: '有皱纹的，纸张或布料不平整。' };
+  const image = await createWordImageService({ fetchImpl,
+    classifier: async () => ({ imageable: true, queries: ['wrinkled paper', 'wrinkled shirt'] }),
+    candidateVerifier: async (received, candidates) => {
+      verifications++; assert.equal(received.title, 'wrinkled'); assert.equal(candidates.length, 2);
+      return [candidates[1].id];
+    } }).lookup(target);
+  assert.equal(image.status, 'ready'); assert.equal(verifications, 1);
+  assert.equal(calls.length, 3); assert.match(calls[2].url, /Rumpled%20shirt/u);
+});
+
+test('uncertain semantic verification never falls back to keyword matching', async () => {
+  for (const candidateVerifier of [async () => [], async () => { throw new Error('uncertain'); },
+    async () => ['candidate-999'], async () => ['candidate-1', 'candidate-1']]) {
+    const { calls, fetchImpl } = source();
+    assert.equal((await createWordImageService({ fetchImpl, candidateVerifier }).lookup(point)).status, 'unavailable');
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('one total deadline also bounds a verifier that never resolves', async () => {
+  const { calls, fetchImpl } = source(); const started = Date.now();
+  const image = await createWordImageService({ fetchImpl, timeoutMs: 25, candidateVerifier: async () => new Promise(() => {}) }).lookup(point);
+  assert.equal(image.status, 'unavailable'); assert.equal(calls.length, 1); assert.ok(Date.now() - started < 500);
+});
+
+test('late semantic approval after the deadline cannot download or cache a ready image', async () => {
+  const { calls, fetchImpl } = source(); let approve;
+  const service = createWordImageService({ fetchImpl, timeoutMs: 25,
+    candidateVerifier: async () => new Promise(resolve => { approve = resolve; }) });
+  assert.equal((await service.lookup(point)).status, 'unavailable');
+  approve(['candidate-1']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await service.lookup(point)).status, 'unavailable'); assert.equal(calls.length, 1);
+});
+
+test('the semantic verifier receives only bounded public metadata and the exact meaning, never notes or media URLs', async () => {
+  let request;
+  const verifier = createWordImageCandidateVerifier({ provider: 'deepseek', apiKey: 'test-only-key', model: 'test-model',
+    fetchImpl: async (url, init) => { request = { url, body: JSON.parse(init.body) }; return Response.json(modelResponse({ candidate_ids: ['candidate-2'] })); } });
+  const result = await verifier({ ...grape, note: 'private note', context: 'private chat' }, [
+    { id: 'candidate-1', title: '<b>The Bunch of Grapes</b>', description: '<script>secret script</script>A pub named Grapes.', categories: 'Pubs' },
+    { id: 'candidate-2', title: 'Grapes fruit', description: 'Fresh grapes on a table.', categories: 'Fruit', url: 'https://private.example' },
+  ]);
+  assert.deepEqual(result, ['candidate-2']);
+  assert.equal(request.url, 'https://api.deepseek.com/chat/completions');
+  assert.deepEqual(request.body.thinking, { type: 'disabled' }); assert.equal(request.body.max_tokens, 180);
+  const data = JSON.parse(request.body.messages[1].content);
+  assert.deepEqual(Object.keys(data.target).sort(), ['kind','language','meaning','sense_key','title']);
+  assert.equal(data.candidates[0].title, 'The Bunch of Grapes'); assert.equal(data.candidates[0].description, 'A pub named Grapes.');
+  assert.equal(JSON.stringify(data).includes('private'), false); assert.equal(JSON.stringify(data).includes('secret script'), false);
+  assert.match(request.body.messages[0].content, /principal depicted subject/u);
+});
+
+test('semantic output accepts only supplied unique IDs and rejects refusals or extra fields', async () => {
+  assert.equal(createWordImageCandidateVerifier({ provider: 'deepseek' }), null);
+  const candidates = [{ id: 'candidate-1', title: 'Apple fruit', description: 'An apple.', categories: '' }];
+  for (const value of [{ candidate_ids: ['invented'] }, { candidate_ids: ['candidate-1','candidate-1'] },
+    { candidate_ids: ['candidate-1'], reason: 'extra' }, { candidate_ids: 'candidate-1' }]) {
+    const verifier = createWordImageCandidateVerifier({ apiKey: 'test-only-key', model: 'test-model', fetchImpl: async () => Response.json(modelResponse(value)) });
+    await assert.rejects(verifier(point, candidates), /invalid_image_verification/u);
+  }
+  const verifier = createWordImageCandidateVerifier({ provider: 'openai', apiKey: 'test-only-key', model: 'test-model',
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body); assert.equal(body.text.format.strict, true);
+      assert.equal(body.text.format.name, 'word_image_subjects'); assert.equal(body.store, false);
+      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '{"candidate_ids":["candidate-1"]}' }] }] });
+    } });
+  assert.deepEqual(await verifier(point, candidates), ['candidate-1']);
 });

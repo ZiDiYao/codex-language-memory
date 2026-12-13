@@ -138,7 +138,9 @@ test('speech errors remain authenticated, origin restricted, and cannot accept a
 test('unconfigured speech is visibly unavailable without a local voice or a fabricated audio response', async t => {
   const f = await fixture(t, { enabled: false });
   const settings = await f.call('/v1/settings');
-  assert.equal((await settings.json())._capabilities.cloud_speech, false);
+  const capabilities = (await settings.json())._capabilities;
+  assert.equal(capabilities.cloud_speech, false);
+  assert.deepEqual(capabilities.speech_languages, []);
   const response = await f.call();
   assert.equal(response.status, 503); assert.deepEqual(await response.json(), { error: 'speech_unavailable' });
   assert.equal(f.calls, 0);
@@ -179,6 +181,7 @@ test('Oxford REST playback uses the authorized original target and reports dicti
   f.records.get('alice').set(1, { id: 1, title: 'apple', note_title: '苹果', language: 'en' });
   const settings = (await (await f.call('/v1/settings')).json())._capabilities;
   assert.equal(settings.speech_source, 'dictionary'); assert.equal(settings.speech_attribution, 'oxford');
+  assert.deepEqual(settings.speech_languages, ['en']);
   assert.equal((await f.call(undefined, { subject: 'bob' })).status, 404);
   assert.equal(requests.length, 0);
   const reply = await f.call();
@@ -202,6 +205,7 @@ test('Azure REST playback keeps saved-point authorization and never exposes the 
   } });
   const settings = (await (await f.call('/v1/settings')).json())._capabilities;
   assert.equal(settings.cloud_speech, true); assert.equal(settings.speech_source, 'ai'); assert.equal(settings.speech_attribution, null);
+  assert.deepEqual(settings.speech_languages, ['en']);
   assert.equal(JSON.stringify(settings).includes('fixture-only-key'), false);
   assert.equal((await f.call(undefined, { subject: 'bob' })).status, 404); assert.equal(requests.length, 0);
   const response = await f.call();
@@ -214,7 +218,7 @@ test('Azure REST playback keeps saved-point authorization and never exposes the 
   assert.equal(requests[0].init.headers['Ocp-Apim-Subscription-Key'], 'fixture-only-key');
   assert.equal((await f.call('/v1/points/1/audio?text=untrusted')).status, 422);
   await (await f.call()).arrayBuffer(); assert.equal(requests.length, 1);
-  f.records.get('alice').get(1).language = 'fr';
+  f.records.get('alice').get(1).language = 'ko-KR';
   const unavailable = await f.call();
   assert.equal(unavailable.status, 422); assert.deepEqual(await unavailable.json(), { error: 'speech_language_unavailable' });
   assert.equal(requests.length, 1); assert.deepEqual(f.logs, []);

@@ -1,0 +1,123 @@
+name: Azure frontend
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-frontend-${{ github.ref == 'refs/heads/main' && 'dev' || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'push' && github.ref_type == 'branch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Resolve the branch deployment target
+        id: target
+        run: node .github/scripts/azure-environment.mjs --github-target
+      - run: npm ci --ignore-scripts
+      - name: Test the frontend and deployment boundary
+        run: npm test
+      - run: git diff --check
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'branch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ needs.test.outputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DEPLOY_ENVIRONMENT: ${{ needs.test.outputs.environment }}
+      AZURE_DEPLOYMENT_CONFIG: ${{ secrets.AZURE_DEPLOYMENT_CONFIG }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - id: target
+        name: Recheck the branch and environment
+        run: node .github/scripts/azure-environment.mjs --github-output
+      - run: npm ci --ignore-scripts
+      - name: Build the independent static frontend
+        run: npm run build:web:azure
+        env:
+          PUBLIC_URL: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).webOrigin }}
+          API_BASE_URL: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).apiOrigin }}
+          AUTH_PROVIDER: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.provider }}
+          ENTRA_AUTHORITY: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.authority }}
+          ENTRA_CLIENT_ID: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.clientId }}
+          ENTRA_ISSUER: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.issuer }}
+          ENTRA_API_SCOPES: ${{ join(fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.scopes, ' ') }}
+      - name: Sign in to the selected Azure environment
+        uses: azure/login@v2
+        with:
+          client-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).clientId }}
+          tenant-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).tenantId }}
+          subscription-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).subscriptionId }}
+      - name: Obtain this site's deployment token for this job only
+        id: site-token
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { resolveEnvironment } from './.github/scripts/azure-environment.mjs';
+          const config = resolveEnvironment();
+          let token;
+          try { token = execFileSync('az', ['staticwebapp', 'secrets', 'list',
+            '--name', config.staticApp, '--resource-group', config.resourceGroup,
+            '--subscription', config.subscriptionId, '--query', 'properties.apiKey',
+            '--output', 'tsv', '--only-show-errors'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+          catch { throw new Error('Cannot obtain this static site deployment token'); }
+          if (!token || /[\r\n]/.test(token)) throw new Error('Static site deployment token is unavailable');
+          console.log('::add-mask::' + token.replace(/%/g, '%25'));
+          appendFileSync(process.env.GITHUB_OUTPUT, `token=${token}\n`);
+          NODE
+      - name: Deploy to this site's production environment
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          action: upload
+          azure_static_web_apps_api_token: ${{ steps.site-token.outputs.token }}
+          app_location: build/cloud-web
+          output_location: ''
+          skip_app_build: true
+          skip_api_build: true
+          production_branch: ${{ github.ref_name }}
+      - name: Check the deployed public configuration
+        run: |
+          node --input-type=module <<'NODE'
+          import { resolveEnvironment } from './.github/scripts/azure-environment.mjs';
+          const config = resolveEnvironment();
+          let ready = false;
+          for (let attempt = 0; attempt < 10; attempt++) {
+            try {
+              const response = await fetch(config.webOrigin + '/config.json', { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+              const actual = response.ok ? await response.json() : null;
+              if (actual?.apiBaseUrl === config.apiOrigin && actual.authProvider === config.auth.provider &&
+                  actual.entraClientId === config.auth.clientId && actual.entraAuthority === config.auth.authority &&
+                  actual.entraIssuer === config.auth.issuer && JSON.stringify(actual.entraScopes) === JSON.stringify(config.auth.scopes)) {
+                ready = true;
+                break;
+              }
+            } catch { /* Allow the edge configuration to propagate. */ }
+            await new Promise(resolve => setTimeout(resolve, 3000));
+          }
+          if (!ready) throw new Error('Deployed frontend configuration is unavailable or points to the wrong environment');
+          NODE

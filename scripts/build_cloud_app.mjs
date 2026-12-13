@@ -45,3 +45,10 @@ await copyFile(new URL("web/cloud-layout.css", root), new URL("assets/cloud-layo
 await copyFile(new URL("web/assets/sayrove-mark.svg", root), new URL("assets/sayrove-mark.svg", output));
 await copyFile(new URL("node_modules/@auth0/auth0-spa-js/dist/auth0-spa-js.worker.production.js", root), new URL("assets/auth0-worker.js", output));
 console.log("Built public learning library in build/cloud-web (external scripts and styles). ");
+
+// A dedicated bridge handles MSAL popup/iframe responses without booting the app.
+await mkdir(new URL('auth/', output), { recursive: true });
+await build({ absWorkingDir: root.pathname, entryPoints: ['web/entra-callback.js'],
+  outfile: new URL('assets/entra-callback.js', output).pathname, bundle: true,
+  format: 'esm', target: 'es2022', minify: true, legalComments: 'inline' });
+await writeFile(new URL('auth/callback.html', output), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Sayrove sign-in</title></head><body><script type="module" src="/assets/entra-callback.js"></script></body></html>');
