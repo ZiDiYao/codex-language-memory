@@ -348,6 +348,9 @@ test("backend speech errors use localized keys without retrying or falling back 
   for (const [status, code, expected] of [
     [503, "speech_unavailable", "speechUnavailable"], [429, "speech_busy", "speechBusy"],
     [422, "speech_language_unavailable", "speechLanguageUnavailable"],
+    [422, "speech_sandbox_limited", "speechSandboxLimited"],
+    [422, "speech_not_found", "speechNotFound"],
+    [422, "speech_pronunciation_ambiguous", "speechPronunciationAmbiguous"],
     [409, "account_changed", "account_changed"], [403, "cloud_not_connected", "cloud_not_connected"],
     [404, "unknown_private_detail", "notFound"], [502, "private_provider_error", "speechUnavailable"],
   ]) {

@@ -280,6 +280,26 @@ class RoutingStore:
             self._account.request_api("POST", f"/v1/points/{_remote_id(record_id)}/view", expected_epoch=epoch)),
             migrate=False)
 
+    def point_image(self, record_id):
+        snapshot = self._snapshot()
+        if snapshot["mode"] != "cloud":
+            raise CloudFeatureUnavailable("word_images")
+        identifier = _remote_id(record_id)
+        with self.expect_epoch(snapshot["epoch"], require_cloud=True):
+            return self._dispatch("point_image", cloud=lambda epoch: self._response(
+                self._account.request_api("GET", f"/v1/points/{identifier}/image", expected_epoch=epoch)), migrate=False)
+
+    def quiz_image(self, arguments):
+        from quiz_models import QuizImage
+        request = QuizImage.model_validate(arguments)
+        snapshot = self._snapshot()
+        if snapshot["mode"] != "cloud":
+            raise CloudFeatureUnavailable("word_images")
+        path = f"/v1/quiz/sessions/{request.session_id}/questions/{request.question_id}/image"
+        with self.expect_epoch(snapshot["epoch"], require_cloud=True):
+            return self._dispatch("quiz_image", cloud=lambda epoch: self._response(
+                self._account.request_api("GET", path, expected_epoch=epoch)), migrate=False)
+
     def audio(self, record_id, *, quiz_session_id=None, quiz_question_id=None):
         from quiz_models import QuizAudioContext
         context = QuizAudioContext(quiz_session_id=quiz_session_id, quiz_question_id=quiz_question_id).model_dump(exclude_none=True)

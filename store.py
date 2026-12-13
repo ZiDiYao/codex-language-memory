@@ -196,6 +196,7 @@ EnglishLearningInstructions = Annotated[str, StringConstraints(
 
 class LearningSettings(StrictModel):
     enabled: bool = True
+    word_images_enabled: bool = True
     ui_language: UILanguage = "en"
     first_language: Language | None = None
     explanation_language: Language | None = None
@@ -213,6 +214,7 @@ class LearningSettings(StrictModel):
 
 class SettingsPatch(StrictModel):
     enabled: bool | None = None
+    word_images_enabled: bool | None = None
     ui_language: UILanguage | None = None
     first_language: Language | None = None
     explanation_language: Language | None = None

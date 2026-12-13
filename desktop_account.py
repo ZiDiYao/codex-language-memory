@@ -832,7 +832,8 @@ class AccountManager:
                         code = json.loads(b"".join(chunks)).get("error")
                     except (ValueError, UnicodeError, AttributeError):
                         code = None
-                    return {"status": "failed", "error": "speech_language_unavailable" if code == "speech_language_unavailable" else "speech_unavailable"}
+                    return {"status": "failed", "error": code if code in ("speech_language_unavailable",
+                        "speech_sandbox_limited", "speech_not_found", "speech_pronunciation_ambiguous") else "speech_unavailable"}
                 return {"status": "failed", "error": "speech_unavailable"}
             mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if mime not in ("audio/wav", "audio/mpeg"):
@@ -1172,7 +1173,16 @@ class AccountManager:
                 raise AccountError("connection_epoch_required")
             return self._call(path=path, method=method, expected_epoch=expected_epoch)
         import re
-        from quiz_models import QuizAbandonBody, QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
+        from quiz_models import QUIZ_UUID_PATTERN, QuizAbandonBody, QuizAnswerBody, QuizNextBody, QuizPreview, QuizStart, quiz_route
+        point_image = re.fullmatch(r"/v1/points/([1-9][0-9]{0,15})/image", path) if isinstance(path, str) else None
+        quiz_image = re.fullmatch(r"/v1/quiz/sessions/(" + QUIZ_UUID_PATTERN + r")/questions/(" + QUIZ_UUID_PATTERN + r")/image", path) if isinstance(path, str) else None
+        if point_image is not None or quiz_image is not None:
+            if (method != "GET" or params is not None or json is not None
+                    or (point_image is not None and int(point_image[1]) > 9007199254740991)):
+                raise AccountError("unsupported_cloud_operation")
+            if type(expected_epoch) is not int or expected_epoch < 0:
+                raise AccountError("connection_epoch_required")
+            return self._call(path=path, method=method, expected_epoch=expected_epoch)
         quiz = quiz_route(method, path)
         if quiz is not None:
             if params is not None:

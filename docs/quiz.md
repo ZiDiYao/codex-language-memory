@@ -112,32 +112,39 @@ page forwards a fixed allowlist through its account-bound app bridge.
 
 ## Images
 
-This release uses an explicit image placeholder and a meaning clue. It does not
-present an unverified URL or a generic illustration as a verified picture of the
-word. Abstract words can retain an image context plus a definition when verified
-images are added later.
+The backend classifies the saved meaning before searching Wikimedia Commons for
+an attributed picture. It skips abstract or nonvisual uses. Pictures are retrieved
+from the internet; no image-generation provider is used. Quiz and expanded word
+details share the same sense-specific image service and cache.
 
-Meaning clues are plain text below the image. The image renderer preserves each
-image's intrinsic aspect ratio, with a 180px / 24vh maximum height (150px / 22vh
-on short windows) and the dialog's available width. It supports square, landscape and portrait media without
-stretching or cropping. A future prepared image can use
-`{status: "ready", data_url: "data:image/png;base64,..."}` (PNG, JPEG, WebP or GIF,
-at most 8 MiB of encoded data), accompanied by an answer-safe meaning clue.
-Only a successfully decoded image replaces the placeholder. Remote URLs and SVG
-are not loaded, and old image sources are cleared when the question disappears
-or the account changes. The current backend still returns placeholders.
+The account setting **Word images** defaults on and controls both surfaces.
+The authenticated image endpoints accept only saved record or current question
+identifiers. The page loads pictures asynchronously, retains plain-text sentence
+and meaning cues, and shows no empty image frame when a picture is unnecessary,
+unavailable, still loading, or disabled. A missing picture uses the Meaning label.
 
-DeepSeek's current [Web Tools](https://api-docs.deepseek.com/guides/web_tools/)
-support web search, but the documented image-search workflow describes searching
-from an input image and does not establish reliable word-to-image retrieval.
-Its separate [Search API](https://api-docs.deepseek.com/guides/search/) does not
-support image search. [Vision](https://api-docs.deepseek.com/guides/vision/)
-can verify a candidate against a specific meaning, once a trustworthy image
-source is available. The current note-generation adapter uses strict JSON and
-rejects server tool calls, so media lookup needs a separate adapter rather than
-silently changing note generation. No production image search was performed.
+Only decoded raster images become visible, with source, author and license
+credits. The backend downloads bounded JPEG, PNG or WebP thumbnails and returns
+embedded data so host image policies do not need remote-domain access. The Quiz
+keeps the intrinsic aspect ratio within its compact height limit and uses generic
+alt/source labels. Account and question changes clear old pictures. Submitting
+an answer prevents a delayed picture from first appearing during feedback.
+
+Image retrieval creates no encounters, reviews or Quiz answers. The current
+question stores only supplied image-cue availability for assessment history,
+without storing thumbnail bytes in each round. See
+[Vocabulary images](../backend-node/WORD_IMAGES.md) for provider contracts,
+fallback behavior, cache limits and verification.
 
 ## Deployment
+
+Word images use the separate `word-images.v1` schema marker, leaving the
+normal Node schema at `0012_quiz_context`. Run `node src/word-image-jobs.js migrate`
+after the normal pre-deploy migration, then deploy the image worker before the
+Web UI. Image retrieval failures
+are retried by the backend; active word details and Quiz questions recheck their
+picture automatically without blocking answers or requiring a page reload.
+
 
 Beta 92 includes feedback, missed review, editable spelling practice and animated
 progress. Apply migrations through `0011_feedback_contact` before updating clients.

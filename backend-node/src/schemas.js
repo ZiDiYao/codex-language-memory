@@ -79,7 +79,7 @@ const review = z.object({ result: reviewResult, assisted: z.boolean().default(fa
   effort: z.enum(['standard', 'hard', 'easy']).default('standard'),
   prompt: defaultNull(text), answer: defaultNull(text),
 }).strict().refine(value => value.effort === 'standard' || (value.result === 'correct' && !value.assisted), { message: 'invalid_request' });
-const settingsFields = { enabled: z.boolean(), ui_language: uiLanguage,
+const settingsFields = { enabled: z.boolean(), word_images_enabled: z.boolean(), ui_language: uiLanguage,
   first_language: language.nullable(), explanation_language: language.nullable(), enabled_types: z.array(kind).max(4),
   english_learning_instructions: englishLearningInstructions };
 const settings = z.preprocess(value => {
@@ -87,7 +87,7 @@ const settings = z.preprocess(value => {
     const result = { ...value }; for (const name of ['capture_mode','target_language','target_languages']) delete result[name]; return result;
   }
   return value;
-}, z.object({ enabled: z.boolean().default(true), ui_language: uiLanguage.default('en'),
+}, z.object({ enabled: z.boolean().default(true), word_images_enabled: z.boolean().default(true), ui_language: uiLanguage.default('en'),
   first_language: language.nullable().default(null), explanation_language: language.nullable().default(null),
   enabled_types: z.array(kind).max(4).default(['word','expression','grammar','correction']),
   english_learning_instructions: englishLearningInstructions.default(''),

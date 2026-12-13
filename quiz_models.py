@@ -81,6 +81,10 @@ class QuizRead(StrictModel):
     session_id: QuizId
 
 
+class QuizImage(QuizRead):
+    question_id: QuizId
+
+
 class QuizAnswerBody(StrictModel):
     question_id: QuizId
     answer: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None

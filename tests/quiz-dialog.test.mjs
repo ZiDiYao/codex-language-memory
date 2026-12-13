@@ -20,6 +20,8 @@ class Node {
   focus(options) { this.focused = options; document.activeElement = this; }
 }
 
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+
 function fixture() {
   const nodes = new Map(), dialog = Object.create(QuizDialog.prototype);
   const pick = (name) => { if (!nodes.has(name)) nodes.set(name, new Node()); return nodes.get(name); };
@@ -306,11 +308,12 @@ test("accessible progress follows confirmed backend totals immediately while dec
   assert.equal(visual.at(-1), "reset");
 });
 
-test("image placeholders show their meaning clue and no correct answer appears before a server-confirmed attempt", () => {
+test("missing images hide their frame and keep the meaning clue without revealing an unconfirmed answer", () => {
   const { dialog, pick } = fixture();
   dialog.run.session = session({ feedback: { correct: true, answer: "not submitted", expected_answer: "Hidden expected answer" } });
   dialog.renderRun();
-  assert.equal(pick("image").hidden, false);
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("question-mode").textContent, messages.en.quizMeaning);
   assert.equal(pick("meaning").textContent, "A server-prepared clue.");
   assert.equal(pick("meaning").hidden, false);
   assert.equal(pick("feedback").children.length, 0);
@@ -544,7 +547,7 @@ test("late accepted feedback cannot play a success sound after a close or accoun
   }
 });
 
-test("prepared images replace the placeholder only after loading and restore the clue on failure", () => {
+test("prepared images reveal only after loading and failures leave the meaning clue without an empty frame", () => {
   const { dialog, pick } = fixture();
   const data = "data:image/png;base64,aGVsbG8=";
   dialog.run.session = session();
@@ -552,15 +555,19 @@ test("prepared images replace the placeholder only after loading and restore the
   dialog.renderRun();
   assert.equal(pick("image-content").src, data);
   assert.equal(pick("image-content").hidden, true);
-  assert.equal(pick("image-placeholder").hidden, false);
-  assert.equal(pick("image-content").alt, undefined);
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("image-placeholder").hidden, true);
+  assert.equal(pick("image-content").alt, "Image clue");
   pick("image-content").onload();
   assert.equal(pick("image-content").hidden, false);
   assert.equal(pick("image-placeholder").hidden, true);
+  assert.equal(pick("question-mode").textContent, messages.en.quizImage);
   pick("image-content").onerror();
   assert.equal(pick("image-content").src, undefined);
   assert.equal(pick("image-content").hidden, true);
-  assert.equal(pick("image-placeholder").hidden, false);
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("image-placeholder").hidden, true);
+  assert.equal(pick("question-mode").textContent, messages.en.quizMeaning);
   assert.equal(pick("meaning").hidden, false);
 });
 
@@ -580,8 +587,193 @@ test("images clear between questions and stale load events cannot reveal an old 
   for (const data_url of ["https://example.com/answer.jpg", "data:image/svg+xml;base64,aGVsbG8="]) {
     dialog.renderImage({ status: "ready", data_url });
     assert.equal(pick("image-content").src, undefined);
-    assert.equal(pick("image-placeholder").hidden, false);
+    assert.equal(pick("image").hidden, true);
+    assert.equal(pick("image-placeholder").hidden, true);
   }
+});
+
+test("Quiz retrieves each current image once without blocking answers and ignores late images across question changes", async () => {
+  const { dialog, pick } = fixture(), pending = [], calls = [];
+  dialog.api = (action, args) => { calls.push({ action, args }); const response = deferred(); pending.push(response); return response.promise; };
+  dialog.run.session = session();
+  dialog.renderRun();
+  dialog.renderRun();
+  const first = dialog.imageRequest;
+  await Promise.resolve();
+  assert.deepEqual(calls, [{ action: "quiz/image", args: { session_id: "round", question_id: "question" } }]);
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("meaning").hidden, false);
+  assert.equal(dialog.run.busy, false);
+  dialog.run.session = session({ question: { id: "next-question", mode: "image", modes: ["image"], prompt: { meaning: "Another clue" } } });
+  dialog.renderRun();
+  const second = dialog.imageRequest;
+  await Promise.resolve();
+  pending[0].resolve({ status: "ok", image: { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+  await first;
+  assert.equal(pick("image-content").src, undefined);
+  pending[1].resolve({ status: "ok", image: { status: "not_needed" } });
+  await second;
+  dialog.renderRun();
+  assert.equal(calls.length, 2);
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("question-mode").textContent, messages.en.quizMeaning);
+});
+
+test("turning images off suppresses new requests, clears loaded images and invalidates pending responses", async () => {
+  const { dialog, pick } = fixture(), pending = deferred();
+  let enabled = true, calls = 0;
+  dialog.imagesEnabled = () => enabled;
+  dialog.api = () => { calls++; return pending.promise; };
+  dialog.run.session = session();
+  dialog.renderRun();
+  const first = dialog.imageRequest;
+  await Promise.resolve();
+  enabled = false;
+  dialog.renderRun();
+  pending.resolve({ status: "ok", image: { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+  await first;
+  assert.equal(calls, 1);
+  assert.equal(pick("image-content").src, undefined);
+  assert.equal(pick("image").hidden, true);
+  enabled = true;
+  dialog.renderRun();
+  await dialog.imageRequest;
+  assert.equal(calls, 2);
+  pick("image-content").onload();
+  assert.equal(pick("image").hidden, false);
+  enabled = false;
+  dialog.renderRun();
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("image-content").src, undefined);
+});
+
+test("image responses cannot cross account changes, closed dialogs or setup transitions", async () => {
+  for (const change of ["account", "close", "setup"]) {
+    const { dialog, pick, source } = fixture(), pending = deferred();
+    dialog.api = () => pending.promise;
+    dialog.run.session = session();
+    dialog.renderRun();
+    const request = dialog.imageRequest;
+    await Promise.resolve();
+    if (change === "account") source(2);
+    else if (change === "close") dialog.root.open = false;
+    else { dialog.view = "setup"; dialog.renderRun(); }
+    pending.resolve({ status: "ok", image: { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+    await request;
+    assert.equal(pick("image-content").src, undefined, change);
+    assert.equal(pick("image").hidden, true, change);
+  }
+});
+
+test("submitted feedback never requests or first reveals a late picture, while already loaded clues stay visible", async () => {
+  const { dialog, pick } = fixture(), pending = deferred();
+  let calls = 0;
+  dialog.api = () => { calls++; return pending.promise; };
+  dialog.run.session = session();
+  dialog.renderRun();
+  const request = dialog.imageRequest;
+  await Promise.resolve();
+  dialog.run.session = session({ phase: "feedback", answered: 1,
+    feedback: { correct: true, answer: "cat", expected_answer: "cat" } });
+  dialog.renderRun();
+  pending.resolve({ status: "ok", image: { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+  await request;
+  assert.equal(calls, 1);
+  assert.equal(pick("image-content").src, undefined);
+  assert.equal(pick("image").hidden, true);
+
+  const restored = fixture();
+  restored.dialog.api = () => { throw new Error("feedback cannot request a picture"); };
+  restored.dialog.run.session = session({ phase: "feedback", answered: 1,
+    feedback: { correct: true, answer: "cat", expected_answer: "cat" } });
+  restored.dialog.renderRun();
+  assert.equal(restored.dialog.imageRequest, null);
+  assert.equal(restored.pick("image").hidden, true);
+
+  const decoding = fixture();
+  decoding.dialog.run.session = session();
+  decoding.dialog.run.session.question.prompt.image = { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" };
+  decoding.dialog.renderRun();
+  const lateDecode = decoding.pick("image-content").onload;
+  decoding.dialog.run.session.phase = "feedback";
+  decoding.dialog.run.session.feedback = { correct: true, answer: "cat", expected_answer: "cat" };
+  decoding.dialog.renderRun();
+  lateDecode();
+  assert.equal(decoding.pick("image").hidden, true);
+  assert.equal(decoding.pick("image-content").src, undefined);
+
+  const loaded = fixture();
+  loaded.dialog.run.session = session();
+  loaded.dialog.run.session.question.prompt.image = { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" };
+  loaded.dialog.renderRun();
+  loaded.pick("image-content").onload();
+  loaded.dialog.run.session.phase = "feedback";
+  loaded.dialog.run.session.feedback = { correct: true, answer: "cat", expected_answer: "cat" };
+  loaded.dialog.renderRun();
+  assert.equal(loaded.pick("image").hidden, false);
+  assert.equal(loaded.pick("question-mode").textContent, messages.en.quizImage);
+});
+
+test("Quiz automatically rechecks a failed current image and cancels polling after answer or preference changes", async () => {
+  const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let sequence = 0;
+  globalThis.setTimeout = (callback, delay) => { timers.set(++sequence, { callback, delay }); return sequence; };
+  globalThis.clearTimeout = timer => timers.delete(timer);
+  try {
+    const { dialog, pick } = fixture();
+    let calls = 0;
+    dialog.api = async () => ({ status: "ok", image: ++calls === 1 ? { status: "unavailable" }
+      : { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+    dialog.run.session = session();
+    dialog.renderRun();
+    await dialog.imageRequest;
+    assert.equal(calls, 1);
+    assert.equal(timers.size, 1);
+    const [timerId, timer] = [...timers][0];
+    assert.equal(timer.delay, 60_000);
+    timers.delete(timerId);
+    timer.callback();
+    await dialog.imageRequest;
+    assert.equal(calls, 2);
+    assert.equal(timers.size, 0);
+    pick("image-content").onload();
+    assert.equal(pick("image").hidden, false);
+
+    dialog.questionImage = { status: "unavailable" };
+    dialog.scheduleQuestionImageRetry(dialog.questionImage);
+    const stale = [...timers.values()][0].callback;
+    dialog.run.session.phase = "feedback";
+    dialog.run.session.feedback = { correct: true, answer: "cat", expected_answer: "cat" };
+    dialog.renderRun();
+    assert.equal(timers.size, 0);
+    stale();
+    assert.equal(calls, 2);
+
+    dialog.run.session.phase = "question";
+    dialog.scheduleQuestionImageRetry({ status: "unavailable" });
+    assert.equal(timers.size, 1);
+    dialog.imagesEnabled = () => false;
+    dialog.renderRun();
+    assert.equal(timers.size, 0);
+    assert.equal(pick("image").hidden, true);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
+test("a Quiz opened in a hidden page waits for visibility before requesting an image", () => {
+  const { dialog } = fixture();
+  document.visibilityState = "hidden";
+  let calls = 0;
+  dialog.api = () => { calls++; return Promise.resolve({ status: "ok", image: { status: "unavailable" } }); };
+  dialog.run.session = session();
+  dialog.renderRun();
+  assert.equal(calls, 0);
+  assert.equal(dialog.imageRequest, null);
+  assert.equal(dialog.imageRetry.active, true);
+  dialog.clearQuestionImage();
 });
 
 test("only the newest matching preview can replace totals or expose a resumable round", async () => {

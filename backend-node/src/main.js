@@ -8,15 +8,23 @@ import { createEnricher } from "./providers/index.js";
 import { Repository } from "./repository.js";
 import { createSpeechService } from "./speech.js";
 import { startQuizWorker } from "./quiz.js";
+import { createWordImageClassifier, createWordImageService } from './word-images.js';
+import { createPersistentWordImageService, checkWordImageSchema } from './word-image-jobs.js';
 
 export async function start(environment = process.env) {
   const config = loadConfig(environment);
   const provider = createEnricher({ provider: config.enrichmentProvider, apiKey: config.enrichmentApiKey,
     model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined });
   const pool = createPool(config.databaseUrl);
-  const speech = createSpeechService({ provider: config.speechProvider, apiKey: config.speechApiKey,
-    model: config.speechModel, voice: config.speechVoice, baseUrl: config.speechBaseUrl ?? undefined });
-  const handler = createApp({ config, repositoryFactory: (principal) => new Repository(pool, principal), readiness: () => checkSchema(pool), speech });
+  const wordImages = createPersistentWordImageService({ pool, service: createWordImageService({
+    classifier: createWordImageClassifier({ provider: config.enrichmentProvider, apiKey: config.enrichmentApiKey,
+      model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined }) }) });
+  const speech = createSpeechService({ provider: config.speechProvider, apiKey: config.speechApiKey, appId: config.speechAppId,
+    model: config.speechModel, voice: config.speechVoice, region: config.speechRegion, baseUrl: config.speechBaseUrl ?? undefined });
+  const readiness = async () => await checkSchema(pool) && await checkWordImageSchema(pool);
+  try { if (!await readiness()) throw new Error('schema_required'); }
+  catch { speech.close(); await wordImages.close(); await pool.end(); throw new Error('Application schema startup unavailable'); }
+  const handler = createApp({ config, repositoryFactory: (principal) => new Repository(pool, principal), readiness, speech, wordImages });
   const server = createServer(handler);
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
@@ -29,6 +37,8 @@ export async function start(environment = process.env) {
   }
   const worker = startEnrichmentWorker({ pool, provider });
   const quizWorker = startQuizWorker({ pool });
+  wordImages.start();
+  console.info('word_image_retry_started');
   let closing;
   function close() {
     closing ??= (async () => {
@@ -36,7 +46,7 @@ export async function start(environment = process.env) {
       const forceClose = setTimeout(() => server.closeAllConnections(), 5000);
       forceClose.unref();
       try { await new Promise((resolve) => server.close(resolve)); }
-      finally { clearTimeout(forceClose); speech.close(); await worker.close(); await quizWorker.close(); await pool.end(); }
+      finally { clearTimeout(forceClose); speech.close(); await wordImages.close(); await worker.close(); await quizWorker.close(); await pool.end(); }
     })();
     return closing;
   }

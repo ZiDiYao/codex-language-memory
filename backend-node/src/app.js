@@ -19,10 +19,11 @@ const REST_METHODS = Object.freeze({
 });
 const QUIZ_SESSION_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})(?:\/(answers|next|abandon))?$/;
 const QUIZ_AUDIO_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})\/questions\/([a-fA-F0-9-]{36})\/audio$/;
+const QUIZ_IMAGE_PATH = /^\/v1\/quiz\/sessions\/([a-fA-F0-9-]{36})\/questions\/([a-fA-F0-9-]{36})\/image$/;
 const restMethods = (path) => REST_METHODS[path] ?? (/^\/v1\/points\/\d+$/.test(path) ? ["GET", "PATCH", "DELETE"]
-  : /^\/v1\/points\/\d+\/audio$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"]
+  : /^\/v1\/points\/\d+\/(?:audio|image)$/.test(path) ? ["GET"] : /^\/v1\/points\/\d+\/view$/.test(path) ? ["POST"]
     : QUIZ_SESSION_PATH.test(path) ? [path.endsWith('/answers') || path.endsWith('/next') || path.endsWith('/abandon') ? 'POST' : 'GET']
-      : QUIZ_AUDIO_PATH.test(path) ? ['GET'] : null);
+      : QUIZ_AUDIO_PATH.test(path) || QUIZ_IMAGE_PATH.test(path) ? ['GET'] : null);
 
 export class APIError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
@@ -118,7 +119,7 @@ function resultStatus(result) {
 }
 
 /** Native Node HTTP handler; authentication is shared by every data operation. */
-export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, logger = console }) {
+export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, wordImages, logger = console }) {
   const verify = verifyToken ?? createTokenVerifier(config);
   const writeConfig = { ...config, requiredScopes: ["memory:write"] };
   const verifyWrite = verifyToken ?? createTokenVerifier(writeConfig);
@@ -153,7 +154,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       if (path === "/mcp") {
         // No shared MCP server, session map, global principal or user-controlled user_id.
         const body = request.method === "POST" ? await readJson(request) : undefined;
-        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, logger,
+        return await handleMcpRequest(request, response, body, { config, repositoryFactory, principal, speech, wordImages, logger,
           onDeleted: (recordId) => speech?.forget?.({ principal, recordId }) });
       }
       async function call(method, ...arguments_) {
@@ -174,7 +175,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call("import_desktop", await readJson(request, MAX_DESKTOP_IMPORT_BODY));
       }
-      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, cloud_speech: speech?.enabled === true, activity: true, quiz: true } };
+      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, word_images: Boolean(wordImages), cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
       else if (path === '/v1/feedback/contact' && request.method === 'GET') {
         if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
@@ -186,6 +187,43 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         const preview = path.endsWith('/preview');
         result = await call(preview ? 'quiz_preview' : 'quiz_start', parse(preview ? 'quizPreview' : 'quizStart', await readJson(request, 8192)),
           { audioAvailable: speech?.enabled === true, audioLanguages: speech?.supportedLanguages ?? null });
+      }
+      else if (QUIZ_IMAGE_PATH.test(path) || /^\/v1\/points\/\d+\/image$/.test(path)) {
+        if (request.method !== 'GET') throw new APIError(405, 'method_not_allowed');
+        if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
+          throw new APIError(422, 'invalid_request');
+        const quiz = QUIZ_IMAGE_PATH.exec(path);
+        const id = quiz ? parse('quizSessionId', quiz[1]) : Number(path.split('/').at(-2));
+        const questionId = quiz ? parse('quizSessionId', quiz[2]) : null;
+        if (!quiz && (!Number.isSafeInteger(id) || id < 1)) throw new APIError(422, 'invalid_request');
+        const authorize = (...args) => quiz ? call('quiz_image_point', id, questionId, ...args) : call('get_point', id);
+        const point = await authorize();
+        if (point.status === 'not_found') return send(response, 404, { error: 'not_found' });
+        if (point.status !== 'found') throw new APIError(409, 'stale_question');
+        if ((await call('settings')).word_images_enabled === false)
+          return send(response, 200, { status: 'ok', image: { status: 'disabled' } });
+        const controller = new AbortController();
+        const disconnected = () => { if (!response.writableEnded) controller.abort(); };
+        response.once('close', disconnected);
+        try {
+          let image = { status: 'unavailable' };
+          try { if (wordImages) image = await wordImages.lookup(principal, point.record, { signal: controller.signal }); }
+          catch { /* Images are optional; keep the word and quiz usable. */ }
+          if (response.destroyed) return;
+          const checked = await authorize();
+          if (checked.status === 'not_found') return send(response, 404, { error: 'not_found' });
+          const source = record => JSON.stringify(['kind', 'language', 'title', 'sense_key', 'meaning', 'explanation', 'note']
+            .map(key => record?.[key] ?? null));
+          if (checked.status !== 'found' || source(point.record) !== source(checked.record))
+            throw new APIError(409, 'stale_question');
+          if ((await call('settings')).word_images_enabled === false) image = { status: 'disabled' };
+          if (quiz) {
+            const marked = await authorize(image.status);
+            if (marked.status !== 'found') throw new APIError(marked.status === 'not_found' ? 404 : 409,
+              marked.status === 'not_found' ? 'not_found' : 'stale_question');
+          }
+          result = { status: 'ok', image };
+        } finally { response.off('close', disconnected); }
       }
       else if (QUIZ_AUDIO_PATH.test(path)) {
         if (request.method !== 'GET') throw new APIError(405, 'method_not_allowed');
@@ -209,7 +247,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
             return send(response, checked.status === 'not_found' ? 404 : 409, { error: checked.status === 'not_found' ? 'not_found' : 'stale_question' });
           }
           response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
-            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Sayrove-Speech-Source': 'ai' });
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'X-Sayrove-Speech-Source': speech.source === 'dictionary' ? 'dictionary' : 'ai' });
           return response.end(audio.bytes);
         } finally { response.off('close', disconnected); }
       }
@@ -279,7 +317,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
           }
           response.writeHead(200, { 'Content-Type': audio.mimeType, 'Content-Length': audio.bytes.length,
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
-            'X-Sayrove-Speech-Source': 'ai' });
+            'X-Sayrove-Speech-Source': speech.source === 'dictionary' ? 'dictionary' : 'ai' });
           return response.end(audio.bytes);
         } finally { response.off('close', disconnected); }
       } else if (/^\/v1\/points\/\d+\/view$/.test(path)) {

@@ -40,7 +40,10 @@ test('strict schemas preserve Python defaults and patch omission semantics', () 
   for (const favorite of [null, 0, 1, 'true', 'false'])
     assert.throws(() => validatePatch({ favorite }), /invalid_request/u);
   assert.deepEqual(validateReview({ result: 'correct' }), { result: 'correct', assisted: false, effort: 'standard', prompt: null, answer: null });
-  assert.deepEqual(settingsWithDefaults({}), { enabled: true, ui_language: 'en', first_language: null, explanation_language: null, enabled_types: ['word','expression','grammar','correction'], english_learning_instructions: '' });
+  assert.deepEqual(settingsWithDefaults({}), { enabled: true, word_images_enabled: true, ui_language: 'en', first_language: null, explanation_language: null, enabled_types: ['word','expression','grammar','correction'], english_learning_instructions: '' });
+  assert.equal(settingsWithDefaults({ word_images_enabled: false }).word_images_enabled, false);
+  assert.deepEqual(validateSettingsPatch({ word_images_enabled: false }), { word_images_enabled: false });
+  for (const value of [0, 1, 'true', 'false']) assert.throws(() => validateSettingsPatch({ word_images_enabled: value }), /invalid_request/u);
   assert.equal(validatePoint({ ...point, title: '😀'.repeat(350) }).title.length, 700);
   for (const invalid of [
     { ...point, title: '😀'.repeat(351) }, { ...point, title: '\u0000' }, { ...point, title: '\ud800' },

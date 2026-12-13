@@ -9,7 +9,7 @@ from activity import ActivityEvents, ActivityScope
 from exports import ExportSelection, export_history, preview_export
 from desktop_actions import ACCOUNT_ACTIONS, account_action
 from ui_state import HistoryViewRead, HistoryViewWrite
-from quiz_models import QuizAbandon, QuizAnswer, QuizNext, QuizPreview, QuizRead, QuizStart
+from quiz_models import QuizAbandon, QuizAnswer, QuizImage, QuizNext, QuizPreview, QuizRead, QuizStart
 import speech
 from store import (AdvancedFilters, Kind, Language, Patch, RecordId, Revision, SaveCountScope, SceneName, SettingsPatch,
                    Status, Store, StrictModel, Title)
@@ -78,6 +78,14 @@ def _feedback_contact(store):
     return operation()
 
 
+def _point_image(store, request):
+    operation = getattr(store, "point_image", None)
+    if not callable(operation):
+        from desktop_store import CloudFeatureUnavailable
+        raise CloudFeatureUnavailable("word_images")
+    return operation(request.record_id)
+
+
 # Keep the allowlist, argument schema and operation together. No arbitrary Store
 # method names or paths from a client are ever executed.
 ACTIONS = {
@@ -85,6 +93,7 @@ ACTIONS = {
     "quiz/preview": Action(QuizPreview, lambda store, request: _quiz_call(store, "quiz_preview", request)),
     "quiz/start": Action(QuizStart, lambda store, request: _quiz_call(store, "quiz_start", request)),
     "quiz/read": Action(QuizRead, lambda store, request: _quiz_call(store, "quiz_read", request)),
+    "quiz/image": Action(QuizImage, lambda store, request: _quiz_call(store, "quiz_image", request)),
     "quiz/answer": Action(QuizAnswer, lambda store, request: _quiz_call(store, "quiz_answer", request)),
     "quiz/next": Action(QuizNext, lambda store, request: _quiz_call(store, "quiz_next", request)),
     "quiz/abandon": Action(QuizAbandon, lambda store, request: _quiz_call(store, "quiz_abandon", request)),
@@ -106,6 +115,7 @@ ACTIONS = {
     "points/query": Action(Query, lambda store, query: store.query(**query.model_dump())),
     "points/save-counts": Action(SaveCountScope, lambda store, scope: store.save_counts(**scope.model_dump())),
     "points/read": Action(PointReference, lambda store, point: store.get_point(point.record_id)),
+    "points/image": Action(PointReference, _point_image),
     "points/view": Action(PointReference, lambda store, point: store.record_view(point.record_id)),
     "points/update": Action(PointUpdate, lambda store, update: store.update(
         update.record_id, update.patch, update.expected_revision)),
@@ -127,6 +137,6 @@ def dispatch(store: Store, request):
         raise ValueError("Invalid account epoch")
     binder = getattr(store, "expect_epoch", None)
     if binder is not None:
-        with binder(expected, require_cloud=name in {"feedback/contact", "settings/update", "points/update", "points/delete", "points/view", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write", "quiz/preview", "quiz/start", "quiz/read", "quiz/answer", "quiz/next", "quiz/abandon"}):
+        with binder(expected, require_cloud=name in {"feedback/contact", "settings/update", "points/update", "points/delete", "points/view", "points/image", "activity/read", "activity/events", "exports/preview", "exports/history", "history/view/read", "history/view/write", "quiz/preview", "quiz/start", "quiz/read", "quiz/image", "quiz/answer", "quiz/next", "quiz/abandon"}):
             return ACTIONS[name].call(store, request["arguments"])
     return ACTIONS[name].call(store, request["arguments"])
