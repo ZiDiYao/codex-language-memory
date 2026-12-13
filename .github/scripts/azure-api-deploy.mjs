@@ -47,6 +47,12 @@ export function validateImage(image, owner) {
   return image;
 }
 
+export function validateBuiltPlatform(platform) {
+  if (platform !== 'linux/amd64')
+    throw new Error('The API runtime image must be a runnable linux/amd64 image');
+  return platform;
+}
+
 export function runnerAddress(value) {
   const ip = value.trim();
   const parts = ip.split('.').map(Number);
@@ -63,7 +69,8 @@ export function commandFailure(file, args, error, env = process.env) {
   // Azure and migration stderr can contain application settings or credentials.
   let stage;
   if (file === 'docker') {
-    if (args[0] === 'build' || args[0] === 'push') stage = `docker ${args[0]}`;
+    if (args[0] === 'buildx' && args[1] === 'build') stage = 'docker buildx build';
+    else if (args[0] === 'build' || args[0] === 'push') stage = `docker ${args[0]}`;
     else if (args[0] === 'image' && args[1] === 'inspect') stage = 'docker image inspect';
     else if (args[0] === '--config' && args[2] === 'manifest' && args[3] === 'inspect') stage = 'docker manifest inspect';
   }
@@ -131,11 +138,15 @@ async function publish(config, env) {
     throw new Error('Missing commit revision or ephemeral registry publishing token');
   const owner = env.GITHUB_REPOSITORY.split('/')[0];
   const image = `ghcr.io/${owner.toLowerCase()}/sayrove-api:${env.GITHUB_SHA}`;
-  await command('docker', ['build', '--file', 'backend-node/Dockerfile',
+  // Azure Linux B1 runs amd64. Load one runnable image into the daemon,
+  // without an attached attestation/index that an ordinary push may omit.
+  await command('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--provenance=false', '--load',
+    '--file', 'backend-node/Dockerfile',
     '--build-arg', `SAYROVE_BUILD_REVISION=${env.GITHUB_SHA}`,
     '--label', `org.opencontainers.image.source=https://github.com/${env.GITHUB_REPOSITORY}`,
     '--label', `org.opencontainers.image.revision=${env.GITHUB_SHA}`,
     '--tag', image, 'backend-node'], { print: true });
+  validateBuiltPlatform(await command('docker', ['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image]));
   // Pass the short-lived GitHub token through stdin, never a command argument.
   await new Promise((resolve, reject) => {
     const child = execFile('docker', ['login', 'ghcr.io', '--username', owner, '--password-stdin'],

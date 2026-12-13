@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { configurationMasks, deploymentEnvironment, httpsOrigin, prepareGithubEnvironment,
   resolveEnvironment, writeGithubTarget } from '../.github/scripts/azure-environment.mjs';
-import { commandFailure, runnerAddress, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
+import { commandFailure, runnerAddress, validateBuiltPlatform, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
 
 const tenant = '11111111-1111-4111-8111-111111111111';
 const api = '22222222-2222-4222-8222-222222222222';
@@ -118,6 +118,7 @@ test('Docker failure diagnostics identify the stage and redact registry credenti
   const detail = `denied: permission to publish ${exactToken} ${githubTokens.join(' ')}\n::error::untrusted command`;
   for (const [args, stage] of [[['build', '--file', 'backend-node/Dockerfile'], 'docker build'],
     [['push', 'ghcr.io/example/api:revision'], 'docker push'],
+    [['buildx', 'build', '--platform', 'linux/amd64'], 'docker buildx build'],
     [['image', 'inspect', '--format', 'template'], 'docker image inspect'],
     [['--config', '/tmp/anonymous', 'manifest', 'inspect', 'digest'], 'docker manifest inspect']]) {
     const message = commandFailure('docker', args, { code: 1, stderr: detail }, { GHCR_TOKEN: exactToken });
@@ -131,7 +132,8 @@ test('Docker failure diagnostics identify the stage and redact registry credenti
 test('failure diagnostics are bounded and exclude Azure, migration, login and stdout output', () => {
   const error = { code: 23, stderr: 'private-setting-value', stdout: 'private-stdout-value' };
   for (const [file, args] of [['az', ['webapp', 'config', 'appsettings', 'list']],
-    ['node', ['src/deploy-migrate.js']], ['docker', ['login', 'ghcr.io']]]) {
+    ['node', ['src/deploy-migrate.js']], ['docker', ['login', 'ghcr.io']],
+    ['docker', ['buildx', 'create']]]) {
     const message = commandFailure(file, args, error, {});
     assert.match(message, /failed \(exit 23\)/);
     assert.ok(!message.includes('private-'));
@@ -186,4 +188,10 @@ test('temporary database firewall must target one valid public runner IPv4', () 
   for (const ip of ['0.0.0.0', '10.0.0.1', '127.0.0.1', '169.254.1.1', '172.31.2.3',
     '192.168.1.1', '::1', '20.1.2.3/32', '20.1.2.3 20.2.3.4'])
     assert.throws(() => runnerAddress(ip));
+});
+
+test('API publication rejects non-runnable attestations and non-Azure image platforms', () => {
+  assert.equal(validateBuiltPlatform('linux/amd64'), 'linux/amd64');
+  for (const platform of ['unknown/unknown', 'linux/arm64', 'windows/amd64', '', 'linux/amd64\n'])
+    assert.throws(() => validateBuiltPlatform(platform));
 });
