@@ -154,6 +154,9 @@ function candidate(page, query) {
 async function readBounded(response, maxBytes, signal) {
   if (!response.ok || response.redirected || !response.body) throw new Error('image_source_unavailable');
   const declared = response.headers.get('content-length');
+  // Fetch transparently decodes gzip/br responses; Content-Length still names
+  // the encoded transfer size, so only compare it with identity body bytes.
+  const encoding = (response.headers.get('content-encoding') ?? 'identity').trim().toLowerCase();
   if (declared != null && (!/^\d+$/u.test(declared) || Number(declared) > maxBytes)) {
     await response.body.cancel().catch(() => {}); throw new Error('image_source_too_large');
   }
@@ -168,7 +171,7 @@ async function readBounded(response, maxBytes, signal) {
       chunks.push(Buffer.from(value));
     }
     signal.throwIfAborted();
-    if (!length || (declared != null && length !== Number(declared))) throw new Error('image_source_invalid');
+    if (!length || (declared != null && encoding === 'identity' && length !== Number(declared))) throw new Error('image_source_invalid');
     return Buffer.concat(chunks);
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
@@ -208,7 +211,7 @@ export function createWordImageService({ classifier = null, fetchImpl = fetch, t
         prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '640',
         iiextmetadatafilter: 'Artist|LicenseShortName|LicenseUrl|ImageDescription|Categories' }).toString();
       const response = await fetchImpl(url.href, { method: 'GET', redirect: 'error', signal,
-        headers: { Accept: 'application/json', 'User-Agent': USER_AGENT } });
+        headers: { Accept: 'application/json', 'Accept-Encoding': 'identity', 'User-Agent': USER_AGENT } });
       const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
       if (type !== 'application/json') { await response.body?.cancel().catch(() => {}); throw new Error('image_source_invalid'); }
       const body = JSON.parse((await readBounded(response, MAX_JSON_BYTES, signal)).toString('utf8'));
@@ -219,7 +222,7 @@ export function createWordImageService({ classifier = null, fetchImpl = fetch, t
         const selected = candidate(page, query);
         if (!selected) continue;
         const media = await fetchImpl(selected.url, { method: 'GET', redirect: 'error', signal,
-          headers: { Accept: 'image/jpeg,image/png,image/webp', 'User-Agent': USER_AGENT } });
+          headers: { Accept: 'image/jpeg,image/png,image/webp', 'Accept-Encoding': 'identity', 'User-Agent': USER_AGENT } });
         const mime = (media.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
           await media.body?.cancel().catch(() => {}); continue;
