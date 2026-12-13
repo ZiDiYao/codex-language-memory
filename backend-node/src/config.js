@@ -1,6 +1,7 @@
 import { OXFORD_SANDBOX, validateOxford } from './oxford-speech.js';
 import { AZURE_DEFAULT_VOICE, validateAzure } from './azure-speech.js';
 import { PROVIDER_FACTORIES } from './providers/index.js';
+import { loadDatabaseConfig } from './database-config.js';
 
 /** Fail-closed configuration shared by the Node HTTP and MCP transports. */
 function absoluteUrl(value, name, allowLocal) {
@@ -32,17 +33,31 @@ function webOrigins(value, allowLocal) {
   return Object.freeze([...new Set(origins)]);
 }
 
+/** Global image retrieval stays paused until explicitly enabled after review. */
+export function loadWordImagesEnabled(environment = process.env) {
+  const value = environment.SAYROVE_WORD_IMAGES_ENABLED;
+  if (value === undefined) return false;
+  if (value !== 'true' && value !== 'false') throw new Error('SAYROVE_WORD_IMAGES_ENABLED must be true or false');
+  return value === 'true';
+}
+
 export function loadConfig(environment = process.env) {
-  const required = ["DATABASE_URL", "PUBLIC_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "AUTH_JWKS_URL"];
+  if (environment.DATABASE_AUTH_MODE === 'azure-cli')
+    throw new Error('Azure CLI database authentication is available only to migration commands');
+  const required = ["PUBLIC_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "AUTH_JWKS_URL"];
+  if (environment.DATABASE_AUTH_MODE !== 'azure-managed-identity') required.unshift('DATABASE_URL');
   const missing = required.filter((key) => !environment[key]);
   if (missing.length) throw new Error(`Missing required configuration: ${missing.join(", ")}`);
   const insecure = (environment.CLOUD_ALLOW_INSECURE_LOCAL ?? "false").toLowerCase();
   if (!["true", "false"].includes(insecure)) throw new Error("CLOUD_ALLOW_INSECURE_LOCAL must be true or false");
   const allowInsecureLocal = insecure === "true";
+  const wordImagesEnabled = loadWordImagesEnabled(environment);
   const webAllowedOrigins = webOrigins(environment.WEB_ALLOWED_ORIGINS ?? "", allowInsecureLocal);
-  const databaseUrl = environment.DATABASE_URL;
-  if (typeof databaseUrl !== "string" || !/^(?:postgres|postgresql|postgresql\+psycopg):\/\//.test(databaseUrl))
-    throw new Error("DATABASE_URL must use PostgreSQL");
+  const database = loadDatabaseConfig(environment);
+  const databaseUrl = database.connectionString ?? null;
+  const buildRevision = environment.SAYROVE_BUILD_REVISION || null;
+  if (buildRevision !== null && (typeof buildRevision !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(buildRevision)))
+    throw new Error('SAYROVE_BUILD_REVISION must be a full Git commit SHA');
   let publicUrl = absoluteUrl(environment.PUBLIC_URL, "PUBLIC_URL", allowInsecureLocal);
   if (new URL(publicUrl).pathname !== "/") throw new Error("PUBLIC_URL must be the service root URL");
   publicUrl = publicUrl.replace(/\/+$/, "");
@@ -52,6 +67,9 @@ export function loadConfig(environment = process.env) {
   if (typeof authAudience !== "string" || !authAudience.trim()) throw new Error("AUTH_AUDIENCE is required");
   const requiredScopes = [...new Set((environment.AUTH_REQUIRED_SCOPES ?? "memory:read memory:write").split(/\s+/).filter(Boolean))];
   if (!requiredScopes.length) throw new Error("AUTH_REQUIRED_SCOPES must contain at least one scope");
+  const writeScope = environment.AUTH_WRITE_SCOPE ?? 'memory:write';
+  if (typeof writeScope !== 'string' || !writeScope || /\s|[\u0000-\u001f\u007f]/u.test(writeScope))
+    throw new Error('AUTH_WRITE_SCOPE must name one delegated permission');
   const rawPort = environment.PORT ?? "8080";
   if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error("PORT must be between 1 and 65535");
   const enrichmentProvider = environment.SAYROVE_ENRICHMENT_PROVIDER ?? 'deepseek';
@@ -105,9 +123,9 @@ export function loadConfig(environment = process.env) {
   if (speechRawRegion != null && typeof speechRawRegion !== 'string') throw new Error('AZURE_SPEECH_REGION must name a region');
   const speechRegion = speechRawRegion?.trim() || null;
   if (speechProvider === 'azure') validateAzure({ apiKey: speechApiKey, region: speechRegion, voice: speechVoice, baseUrl: speechBaseUrl });
-  return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl,
+  return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl, wordImagesEnabled,
     speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl, speechAppId, speechRegion,
-    databaseUrl, publicUrl, authIssuer, authAudience, authJwksUrl,
-    requiredScopes: Object.freeze(requiredScopes), allowInsecureLocal, webAllowedOrigins,
+    databaseUrl, database, buildRevision, publicUrl, authIssuer, authAudience, authJwksUrl,
+    requiredScopes: Object.freeze(requiredScopes), writeScope, allowInsecureLocal, webAllowedOrigins,
     host: environment.HOST ?? "0.0.0.0", port: Number(rawPort), resourceUrl: publicUrl + "/mcp" });
 }

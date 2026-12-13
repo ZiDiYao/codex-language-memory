@@ -1,23 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createPool } from '../src/database.js';
 import { migrate } from '../src/migration.js';
 import { Repository } from '../src/repository.js';
 import { createPersistentWordImageService, installWordImageSchema, checkWordImageSchema,
   runWordImageRetryOnce, wordImageSourceHash, wordImageRetryDelay } from '../src/word-image-jobs.js';
+import { WORD_IMAGE_VERIFICATION_POLICY } from '../src/word-images.js';
 
 const url = process.env.TEST_DATABASE_URL;
 const dbtest = (name, run) => test(name, { skip: !url, timeout: 20000 }, run);
-const image = Object.freeze({ status: 'ready', data_url: 'data:image/jpeg;base64,/9j/4AAQ/9k=',
+const image = Object.freeze({ status: 'ready', verification_policy: WORD_IMAGE_VERIFICATION_POLICY, data_url: 'data:image/jpeg;base64,/9j/4AAQ/9k=',
   url: 'https://upload.wikimedia.org/wikipedia/commons/a/a0/Apple.jpg', alt: 'Visual clue',
   source_url: 'https://commons.wikimedia.org/wiki/File:Apple.jpg', source_name: 'Wikimedia Commons',
   author: 'A photographer', license: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0/', width: 640, height: 480 });
-async function fixture(t) {
+async function fixture(t, { legacySchema = false } = {}) {
   const schema = `images_${randomUUID().replaceAll('-', '')}`, admin = createPool(url);
   await admin.query(`CREATE SCHEMA ${schema}`);
   const pool = createPool(url, { options: `-c search_path=${schema}` });
-  await migrate(pool); await installWordImageSchema(pool);
+  await migrate(pool);
+  if (legacySchema) await pool.query(await readFile(new URL('./fixtures/word-images-v1.sql', import.meta.url), 'utf8'));
+  else await installWordImageSchema(pool);
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); });
   const principal = { issuer: 'https://images.example/', subject: 'alice' }, repo = new Repository(pool, principal);
   const saved = await repo.save(randomUUID(), [{ kind: 'word', language: 'en', title: 'apple', sense_key: 'fruit',
@@ -55,6 +59,71 @@ dbtest('partial image schema is rejected rather than silently stamped', async t 
   await pool.query('DROP TABLE lm_word_images');
   assert.equal(await checkWordImageSchema(pool), false);
   await assert.rejects(installWordImageSchema(pool), /word_image_schema_incomplete/u);
+});
+
+dbtest('policy upgrade clears old images and leases, queues recovery, and keeps nonvisual decisions and learning evidence', async t => {
+  const { pool, principal, repo, point, row } = await fixture(t, { legacySchema: true });
+  const legacyImage = { ...image, source_url: 'https://commons.wikimedia.org/wiki/File:The_Bunch_of_Grapes.jpg' };
+  delete legacyImage.verification_policy;
+  const oldToken = randomUUID();
+  const extra = async title => {
+    const saved = await repo.save(randomUUID(), [{ kind: 'word', language: 'en', title, sense_key: 'literal',
+      meaning: 'A literal use.', explanation: 'A saved word.', examples: [{ text: `This is ${title}.` }, { text: `Look at ${title}.` }] }]);
+    return (await repo.get_point(saved.results[0].id)).record;
+  };
+  const failed = await extra('pear'), processing = await extra('banana'), nonvisual = await extra('although');
+  for (const [target,state,token] of [[point,'ready',null],[failed,'unavailable',null],[processing,'processing',oldToken],[nonvisual,'not_needed',null]]) {
+    await pool.query(`INSERT INTO lm_word_images(tenant_id,point_id,source_hash,state,image,attempts,next_attempt_at,lease_token,lease_until)
+      VALUES($1,$2,$3,$4,$5::jsonb,4,CURRENT_TIMESTAMP+INTERVAL '1 day',$6,$7)`,
+    [repo.tenantId,target.id,wordImageSourceHash(target),state,state === 'ready' ? JSON.stringify(legacyImage) : null,
+      token,token ? new Date(Date.now() + 60000) : null]);
+  }
+  const before = await repo.versions(), beforePoint = (await repo.get_point(point.id)).record;
+  assert.equal(await checkWordImageSchema(pool), false, 'old schema cannot pass new readiness');
+  assert.deepEqual(await installWordImageSchema(pool), { status: 'migrated', schema_version: 'word-images.v1' });
+  assert.equal(await checkWordImageSchema(pool), true);
+  const rows = (await pool.query('SELECT * FROM lm_word_images ORDER BY point_id')).rows;
+  for (const job of rows) {
+    assert.equal(job.policy_version, WORD_IMAGE_VERIFICATION_POLICY); assert.equal(job.image, null);
+    assert.equal(job.lease_token, null); assert.equal(job.lease_until, null);
+    if (job.point_id === nonvisual.id) { assert.equal(job.state, 'not_needed'); assert.equal(job.attempts, 4); }
+    else { assert.equal(job.state, 'pending'); assert.equal(job.attempts, 0); assert.ok(new Date(job.next_attempt_at).getTime() <= Date.now()); }
+  }
+  assert.equal((await pool.query(`UPDATE lm_word_images SET state='ready',image=$2::jsonb,lease_token=NULL,lease_until=NULL
+    WHERE lease_token=$1`, [oldToken,JSON.stringify(legacyImage)])).rowCount, 0, 'pre-upgrade completion cannot restore bytes');
+  assert.deepEqual(await repo.versions(), before); assert.deepEqual((await repo.get_point(point.id)).record, beforePoint);
+  assert.equal((await pool.query('SELECT COUNT(*)::int n FROM lm_encounters')).rows[0].n, 4);
+  assert.equal((await pool.query('SELECT COUNT(*)::int n FROM lm_review_events')).rows[0].n, 0);
+  let calls = 0;
+  assert.equal(await runWordImageRetryOnce(pool, { lookup: async () => { calls++; return image; } }), true);
+  assert.equal(calls, 1); assert.equal((await row()).state, 'ready'); assert.deepEqual((await row()).image, image);
+  const reader = createPersistentWordImageService({ pool, service: { lookup: async () => { throw new Error('cache must be used'); } } });
+  t.after(() => reader.close()); assert.deepEqual(await reader.lookup(principal, point), image);
+  const readyBefore = await row();
+  assert.equal((await installWordImageSchema(pool)).status, 'current'); assert.deepEqual(await row(), readyBefore, 'rerunning the installer keeps verified results');
+});
+
+dbtest('ready policy constraint blocks old or unverified writers and foreground reads reject unverified provider bytes', async t => {
+  const { pool, principal, repo, point, row } = await fixture(t);
+  const unverified = { ...image }; delete unverified.verification_policy;
+  await pool.query(`INSERT INTO lm_word_images(tenant_id,point_id,source_hash) VALUES($1,$2,$3)`,
+    [repo.tenantId,point.id,wordImageSourceHash(point)]);
+  await assert.rejects(pool.query(`UPDATE lm_word_images SET state='ready',image=$1::jsonb`, [JSON.stringify(unverified)]), { code: '23514' });
+  await assert.rejects(pool.query(`UPDATE lm_word_images SET state='ready',image=$1::jsonb`, [JSON.stringify(image)]), { code: '23514' }, 'legacy default cannot label an old writer current');
+  const wrapper = createPersistentWordImageService({ pool, service: { lookup: async () => unverified } }); t.after(() => wrapper.close());
+  assert.equal((await wrapper.lookup(principal, point)).status, 'unavailable');
+  assert.equal((await row()).state, 'unavailable'); assert.equal((await row()).image, null);
+  assert.equal((await row()).policy_version, WORD_IMAGE_VERIFICATION_POLICY);
+});
+
+dbtest('a partial policy upgrade is rejected without dropping cached jobs', async t => {
+  const { pool, principal, point, row } = await fixture(t);
+  const wrapper = createPersistentWordImageService({ pool, service: { lookup: async () => image } }); t.after(() => wrapper.close());
+  await wrapper.lookup(principal, point); const before = await row();
+  await pool.query('ALTER TABLE lm_word_images DROP CONSTRAINT ck_lm_word_image_verified_subject');
+  assert.equal(await checkWordImageSchema(pool), false);
+  await assert.rejects(installWordImageSchema(pool), /word_image_schema_incomplete/u);
+  assert.deepEqual(await row(), before);
 });
 
 dbtest('ready results persist across wrapper restarts without new learning evidence or provider calls', async t => {

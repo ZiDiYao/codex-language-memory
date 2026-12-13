@@ -266,7 +266,7 @@ async function sessionResponse(repository, client, session, { newlyAccepted = fa
     ...await totals(repository, client, session.id), question: null, feedback: null };
   if (question) {
     result.question = { id: question.id, mode: question.mode, modes: question.modes, prompt: question.prompt,
-      ...(question.modes.includes('audio') ? { record_id: question.point_id } : {}) };
+      ...(question.modes.includes('audio') ? { record_id: question.point_id, language: question.source?.language ?? null } : {}) };
     if (question.answered_at) {
       const attempt = (await client.query(`SELECT answer_kind,answer,outcome,knowledge_rank FROM lm_quiz_attempts
         WHERE tenant_id=$1 AND question_id=$2`, [repository.tenantId, question.id])).rows[0];

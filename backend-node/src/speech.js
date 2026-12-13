@@ -6,6 +6,13 @@ export class SpeechError extends Error {
   constructor(code = 'speech_unavailable', status = 503) { super(code); this.code = code; this.status = status; }
 }
 
+/** null means unrestricted; absent metadata never grants playback. */
+export function speechLanguages(speech) {
+  if (speech?.enabled !== true) return [];
+  if (speech.supportedLanguages === null) return null;
+  return Array.isArray(speech.supportedLanguages) ? [...speech.supportedLanguages] : [];
+}
+
 const MAX_TEXT = 500;
 const AUDIO_TYPES = new Set(['audio/wav', 'audio/x-wav', 'audio/mpeg', 'audio/mp3']);
 const DEEPSEEK_LANGUAGES = new Set(['zh', 'yue', 'en', 'ja', 'ko', 'ms', 'ar', 'id', 'th', 'vi']);

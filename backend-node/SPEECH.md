@@ -167,3 +167,16 @@ never copied to error messages or logs.
 
 Tests use fake audio and isolated signed JWT / HTTP fixtures. They do not
 contact a paid speech endpoint or create production learning records.
+
+
+## Client language availability
+
+`GET /v1/settings` and MCP `get_settings` advertise `_capabilities.speech_languages`
+from the configured speech service: an array of supported language families,
+`[]` when disabled, or explicit `null` for a provider without a language restriction.
+Missing metadata is not an unrestricted grant. The current Azure and Oxford adapters
+advertise `["en"]`; Azure's wider voice catalog does not imply that this adapter has
+configured voices for those languages. Cards and Quiz playback hide and disable
+unsupported controls, including regional codes such as `ko-KR`, and recheck the
+saved record's language before requesting audio. Audio questions carry their saved
+source language so existing rounds honor current provider capabilities too.

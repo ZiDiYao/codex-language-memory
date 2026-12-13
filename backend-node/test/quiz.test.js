@@ -193,6 +193,7 @@ dbtest('audio authorization is bound to the owned current question and its uncha
   const { repo, other, save } = await fixture(t), id = await save();
   await repo.update(id, { note: '# An editable heading that is not the word\n\nA custom study note.' });
   const session = (await repo.quiz_start(request({ mode: 'audio' }))).session;
+  assert.equal(session.question.language, 'en');
   const allowed = await repo.quiz_audio_point(session.id, session.question.id);
   assert.equal(allowed.status, 'found'); assert.equal(allowed.record.id, id);
   assert.equal(allowed.record.note_title, 'celery', 'Quiz audio must ignore an editable note heading');

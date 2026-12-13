@@ -1,4 +1,5 @@
 import { CloudAuthError } from "./cloud-auth.js";
+import { validateEntraConfig } from "./entra-config.js";
 
 function identifier(value) {
   if (!Number.isSafeInteger(value) || value < 1) throw new Error("invalid");
@@ -141,15 +142,19 @@ export function createCloudTransport({ apiBaseUrl, session, fetchImpl = globalTh
 
 export function validateCloudConfig(value, origin) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("unavailable");
-  for (const key of ["appName", "auth0Domain", "auth0ClientId", "apiBaseUrl", "audience"])
+  const provider = value.authProvider ?? "auth0";
+  if (!["auth0", "entra"].includes(provider)) throw new Error("unavailable");
+  for (const key of ["appName", "apiBaseUrl", ...(provider === "auth0" ? ["auth0Domain", "auth0ClientId", "audience"] : [])])
     if (typeof value[key] !== "string" || !value[key].trim()) throw new Error("unavailable");
-  if (value.appName.length > 80 || !/^[a-zA-Z0-9.-]+(?::\d+)?$/.test(value.auth0Domain) || value.auth0Domain.includes(".."))
+  if (value.appName.length > 80 || /[\x00-\x1f\x7f]/.test(value.appName) || (provider === "auth0" &&
+      (!/^[a-zA-Z0-9.-]+(?::\d+)?$/.test(value.auth0Domain) || value.auth0Domain.includes(".."))))
     throw new Error("unavailable");
   const api = new URL(value.apiBaseUrl);
   const page = new URL(origin);
   const local = (hostname) => ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
   if (api.username || api.password || api.search || api.hash || api.pathname !== "/" ||
       (api.protocol !== "https:" && !(api.protocol === "http:" && local(api.hostname) && local(page.hostname)))) throw new Error("unavailable");
+  if (provider === "entra") return Object.freeze({ appName: value.appName, apiBaseUrl: api.origin, ...validateEntraConfig(value) });
   const audience = new URL(value.audience);
   if (audience.username || audience.password || audience.hash || audience.search ||
       (audience.protocol !== "https:" && !(audience.protocol === "http:" && local(audience.hostname) && local(page.hostname)))) throw new Error("unavailable");

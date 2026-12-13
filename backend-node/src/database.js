@@ -1,4 +1,6 @@
 import pg from 'pg';
+import { AzureCliCredential, ManagedIdentityCredential } from '@azure/identity';
+import { AZURE_POSTGRESQL_SCOPE, loadDatabaseConfig } from './database-config.js';
 
 export const SCHEMA_REVISION = '0003_point_views';
 export const SUPPORTED_BASE_REVISIONS = Object.freeze(['0001_remote_storage', '0002_point_favorite', SCHEMA_REVISION]);
@@ -16,18 +18,56 @@ export function timestamp(value) {
   return `${date.toISOString().slice(0, 19)}.${fraction}+00:00`;
 }
 
-export function createPool(url, options = {}) {
-  if (typeof url !== 'string') throw new TypeError('DATABASE_URL is required');
-  const connectionString = url.replace(/^postgresql\+psycopg:\/\//, 'postgresql://');
-  const parsed = new URL(connectionString);
-  if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) throw new TypeError('PostgreSQL is required');
+function databaseConfig(input) {
+  if (typeof input === 'string') return loadDatabaseConfig({ DATABASE_URL: input });
+  if (!input || typeof input !== 'object') throw new TypeError('Database configuration is required');
+  // Revalidate objects as well as environment input before creating any credential.
+  return loadDatabaseConfig({ DATABASE_AUTH_MODE: input.authMode, DATABASE_URL: input.connectionString,
+    PGHOST: input.host, PGDATABASE: input.database, PGUSER: input.user,
+    PGPORT: input.port === undefined ? undefined : String(input.port),
+    AZURE_POSTGRESQL_CLIENT_ID: input.clientId });
+}
+
+function createCredential(config) {
+  if (config.authMode === 'azure-cli') return new AzureCliCredential({ processTimeoutInMs: 10_000 });
+  // Do not use DefaultAzureCredential: runtime must never silently fall back to a
+  // deployment service principal, local CLI login, or password credential.
+  return new ManagedIdentityCredential(config.clientId ? { clientId: config.clientId } : {});
+}
+
+export function createPool(input, options = {}, { credentialFactory = createCredential,
+  poolFactory = (settings) => new pg.Pool(settings) } = {}) {
+  const config = databaseConfig(input);
+  let authentication;
+  if (config.authMode === 'connection-string') {
+    authentication = { connectionString: config.connectionString.replace(/^postgresql\+psycopg:\/\//u, 'postgresql://') };
+  } else {
+    for (const key of ['connectionString', 'host', 'port', 'database', 'user', 'password', 'ssl']) {
+      if (Object.hasOwn(options, key)) throw new Error('Azure database connection settings cannot be overridden');
+    }
+    let credential;
+    try { credential = credentialFactory(config); }
+    catch { throw new Error('database_identity_credential_unavailable'); }
+    authentication = { host: config.host, port: config.port, database: config.database, user: config.user,
+      ssl: { rejectUnauthorized: true, minVersion: 'TLSv1.2', servername: config.host },
+      // pg calls this for every new physical connection, so reconnects never
+      // reuse a token captured when the process started. The SDK refreshes it.
+      password: async () => {
+        try {
+          const token = await credential.getToken(AZURE_POSTGRESQL_SCOPE);
+          if (typeof token?.token !== 'string' || !token.token || !Number.isFinite(token.expiresOnTimestamp)
+              || token.expiresOnTimestamp <= Date.now() + 60_000) throw new Error();
+          return token.token;
+        } catch { throw new Error('database_identity_token_unavailable'); }
+      } };
+  }
   const types = {
     getTypeParser(oid, format) {
       if (format !== 'binary' && [1184, 1114].includes(oid)) return timestamp;
       return pg.types.getTypeParser(oid, format);
     },
   };
-  const pool = new pg.Pool({ connectionString, max: 10, connectionTimeoutMillis: 10_000,
+  const pool = poolFactory({ ...authentication, max: 10, connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 30_000, types, ...options });
   pool.on('error', (error) => {
     // Never log database messages, SQL bind values, connection strings or notes.

@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { validateEntraConfig } from '../web/entra-config.js';
 
 function checkedUrl(value, name, allowLocal, rootOnly = true) {
   let url;
@@ -17,23 +18,34 @@ export function loadWebConfig(env = process.env) {
   const allowLocal = env.WEB_ALLOW_INSECURE_LOCAL === 'true';
   if (env.WEB_ALLOW_INSECURE_LOCAL && !['true', 'false'].includes(env.WEB_ALLOW_INSECURE_LOCAL))
     throw new Error('Invalid WEB_ALLOW_INSECURE_LOCAL');
-  for (const key of ['PUBLIC_URL', 'AUTH0_DOMAIN', 'AUTH0_CLIENT_ID', 'API_BASE_URL', 'AUTH0_AUDIENCE'])
+  const provider = env.AUTH_PROVIDER ?? 'auth0';
+  if (!['auth0', 'entra'].includes(provider)) throw new Error('Invalid AUTH_PROVIDER');
+  for (const key of ['PUBLIC_URL', 'API_BASE_URL', ...(provider === 'auth0' ? ['AUTH0_DOMAIN', 'AUTH0_CLIENT_ID', 'AUTH0_AUDIENCE'] :
+    ['ENTRA_AUTHORITY', 'ENTRA_CLIENT_ID', 'ENTRA_ISSUER', 'ENTRA_API_SCOPES'])])
     if (!env[key]) throw new Error(`Missing ${key}`);
   const publicUrl = checkedUrl(env.PUBLIC_URL, 'PUBLIC_URL', allowLocal);
   const api = checkedUrl(env.API_BASE_URL, 'API_BASE_URL', allowLocal);
-  const auth = checkedUrl(env.AUTH0_DOMAIN.includes('://') ? env.AUTH0_DOMAIN : `https://${env.AUTH0_DOMAIN}`,
-    'AUTH0_DOMAIN', allowLocal);
-  const audience = checkedUrl(env.AUTH0_AUDIENCE, 'AUTH0_AUDIENCE', allowLocal, false);
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(env.AUTH0_CLIENT_ID)) throw new Error('Invalid AUTH0_CLIENT_ID');
+  let authOrigin, authConfig;
+  if (provider === 'entra') {
+    authConfig = validateEntraConfig({ entraAuthority: env.ENTRA_AUTHORITY, entraClientId: env.ENTRA_CLIENT_ID,
+      entraIssuer: env.ENTRA_ISSUER, entraScopes: env.ENTRA_API_SCOPES.split(/\s+/).filter(Boolean) });
+    authOrigin = new URL(authConfig.entraAuthority).origin;
+  } else {
+    const auth = checkedUrl(env.AUTH0_DOMAIN.includes('://') ? env.AUTH0_DOMAIN : `https://${env.AUTH0_DOMAIN}`,
+      'AUTH0_DOMAIN', allowLocal);
+    const audience = checkedUrl(env.AUTH0_AUDIENCE, 'AUTH0_AUDIENCE', allowLocal, false);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(env.AUTH0_CLIENT_ID)) throw new Error('Invalid AUTH0_CLIENT_ID');
+    authOrigin = auth.origin;
+    authConfig = { auth0Domain: auth.host, auth0ClientId: env.AUTH0_CLIENT_ID, audience: audience.href };
+  }
   const appName = (env.APP_NAME || 'Sayrove').trim();
   if (!appName || appName.length > 80 || /[\x00-\x1f\x7f]/.test(appName)) throw new Error('Invalid APP_NAME');
   const port = env.PORT || '8080';
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid PORT');
   return Object.freeze({
-    publicUrl: publicUrl.origin, authOrigin: auth.origin, apiOrigin: api.origin,
+    publicUrl: publicUrl.origin, authOrigin, apiOrigin: api.origin,
     port: Number(port), host: env.HOST || '0.0.0.0',
-    publicConfig: Object.freeze({ appName, auth0Domain: auth.host,
-      auth0ClientId: env.AUTH0_CLIENT_ID, apiBaseUrl: api.origin, audience: audience.href }),
+    publicConfig: Object.freeze({ appName, apiBaseUrl: api.origin, ...authConfig }),
   });
 }
 
@@ -59,17 +71,21 @@ export async function readPublicFiles(root) {
   return files;
 }
 
-export function createWebHandler({ config, files }) {
-  const publicHost = new URL(config.publicUrl).host;
+export function webResponseHeaders(config) {
   const csp = ["default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:", "media-src 'self' blob:", "font-src 'self'", "worker-src 'self'",
     `connect-src 'self' ${config.authOrigin} ${config.apiOrigin}`,
-    `frame-src ${config.authOrigin}`, "object-src 'none'", "base-uri 'none'",
+    `frame-src ${config.publicConfig.authProvider === 'entra' ? "'self' " : ''}${config.authOrigin}`, "object-src 'none'", "base-uri 'none'",
     "frame-ancestors 'none'", "form-action 'self'"].join('; ');
-  return (request, response) => {
-    const headers = { 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff',
+  return { 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
       'Strict-Transport-Security': 'max-age=31536000', 'Cache-Control': 'no-store' };
+}
+
+export function createWebHandler({ config, files }) {
+  const publicHost = new URL(config.publicUrl).host;
+  const headers = webResponseHeaders(config);
+  return (request, response) => {
     const reply = (status, body, type = 'application/json', extra = {}) => {
       const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
       response.writeHead(status, { ...headers, 'Content-Type': type, 'Content-Length': bytes.length, ...extra });
@@ -89,11 +105,13 @@ export function createWebHandler({ config, files }) {
       }
       if (health) return reply(200, '{"status":"ok"}');
       if (url.pathname === '/config.json') return reply(200, JSON.stringify(config.publicConfig));
-      const path = ['/', '/auth/callback'].includes(url.pathname) ? '/index.html' : url.pathname;
+      const entraCallback = url.pathname === '/auth/callback' && config.publicConfig.authProvider === 'entra';
+      const path = entraCallback ? '/auth/callback.html' : ['/', '/auth/callback'].includes(url.pathname) ? '/index.html' : url.pathname;
       const file = files.get(path);
       if (!file) return reply(404, '{"error":"not_found"}');
       return reply(200, file.bytes, file.type, { 'Cache-Control': path.endsWith('.html')
-        ? 'no-store' : 'public, max-age=0, must-revalidate' });
+        ? 'no-store' : 'public, max-age=0, must-revalidate',
+        ...(entraCallback ? { 'Content-Security-Policy': headers['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'") } : {}) });
     } catch { return reply(400, '{"error":"invalid_request"}'); }
   };
 }

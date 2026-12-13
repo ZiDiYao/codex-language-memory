@@ -2,7 +2,7 @@ import { AuthenticationError, authenticate, createTokenVerifier } from "./auth.j
 import { handleMcpRequest } from "./mcp.js";
 import { parse, ValidationError } from "./schemas.js";
 import { MAX_DESKTOP_IMPORT_BODY } from "./desktop-import.js";
-import { SpeechError } from "./speech.js";
+import { SpeechError, speechLanguages } from "./speech.js";
 import { ACTIVITY_MAX_BODY } from "./activity.js";
 
 export const MAX_BODY = 1024 * 1024;
@@ -121,7 +121,7 @@ function resultStatus(result) {
 /** Native Node HTTP handler; authentication is shared by every data operation. */
 export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, wordImages, logger = console }) {
   const verify = verifyToken ?? createTokenVerifier(config);
-  const writeConfig = { ...config, requiredScopes: ["memory:write"] };
+  const writeConfig = { ...config, requiredScopes: [config.writeScope ?? 'memory:write'] };
   const verifyWrite = verifyToken ?? createTokenVerifier(writeConfig);
   const metadata = { resource: config.resourceUrl, authorization_servers: [config.authIssuer],
     scopes_supported: [...config.requiredScopes], bearer_methods_supported: ["header"] };
@@ -144,7 +144,8 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
       if (request.method === "GET" && path === "/readyz") {
         let ready = false;
         try { ready = !!(readiness && await readiness()); } catch { /* No database details in health responses. */ }
-        return send(response, ready ? 200 : 503, { status: ready ? "ok" : "unavailable" });
+        return send(response, ready ? 200 : 503, { status: ready ? "ok" : "unavailable",
+          ...(config.buildRevision ? { revision: config.buildRevision } : {}) });
       }
       if (request.method === "GET" && path === "/.well-known/oauth-protected-resource/mcp") return send(response, 200, metadata);
       if (path !== "/mcp" && !path.startsWith("/v1/")) throw new APIError(404, "not_found");
@@ -175,7 +176,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call("import_desktop", await readJson(request, MAX_DESKTOP_IMPORT_BODY));
       }
-      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, word_images: Boolean(wordImages), cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, activity: true, quiz: true } };
+      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, word_images: Boolean(wordImages), cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, speech_languages: speechLanguages(speech), activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
       else if (path === '/v1/feedback/contact' && request.method === 'GET') {
         if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))
@@ -200,6 +201,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         const point = await authorize();
         if (point.status === 'not_found') return send(response, 404, { error: 'not_found' });
         if (point.status !== 'found') throw new APIError(409, 'stale_question');
+        if (!wordImages) return send(response, 200, { status: 'ok', image: { status: 'disabled' } });
         if ((await call('settings')).word_images_enabled === false)
           return send(response, 200, { status: 'ok', image: { status: 'disabled' } });
         const controller = new AbortController();

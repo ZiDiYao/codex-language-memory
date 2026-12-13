@@ -4,6 +4,8 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+ARG SAYROVE_BUILD_REVISION=""
+ENV SAYROVE_BUILD_REVISION=${SAYROVE_BUILD_REVISION}
 COPY --chown=node:node src ./src
 COPY --chown=node:node migrations ./migrations
 USER node

@@ -18,7 +18,7 @@ async function fixture(t, lookup = async () => READY) {
     requiredScopes: ['memory:read'], webAllowedOrigins: ['https://learn.example'] };
   handler = createApp({ config, verifyToken: async token => ({ issuer: config.authIssuer, subject: token, scopes: ['memory:read', 'memory:write'] }),
     repositoryFactory: principal => ({
-      async settings() { return { word_images_enabled: state.enabled }; },
+      async settings() { calls.push(['settings']); return { word_images_enabled: state.enabled }; },
       async get_point(id) { calls.push(['point', principal.subject, id]); return principal.subject === 'alice' && state.record && id === 1
         ? { status: 'found', record: structuredClone(state.record) } : { status: 'not_found' }; },
       async quiz_image_point(id, qid, status) {
@@ -27,7 +27,7 @@ async function fixture(t, lookup = async () => READY) {
         if (!state.current || qid !== question) return { status: 'failed', error: 'stale_question' };
         return { status: 'found', record: structuredClone(state.record) };
       },
-    }), wordImages: { async lookup(principal, record, options) { calls.push(['lookup', record.id, principal.subject]); return lookup(record, options); } },
+    }), wordImages: lookup === null ? undefined : { async lookup(principal, record, options) { calls.push(['lookup', record.id, principal.subject]); return lookup(record, options); } },
     logger: { error(message) { logs.push(message); } } });
   const call = (path, options = {}) => fetch(base + path, { ...options,
     headers: { Authorization: 'Bearer alice', ...options.headers } });
@@ -50,6 +50,29 @@ test('disabled pictures do not invoke classification/search, including Quiz', as
     assert.deepEqual(await (await f.call(path)).json(), { status: 'ok', image: { status: 'disabled' } });
   }
   assert.equal(f.calls.some(([op]) => op === 'lookup'), false);
+});
+
+test('global pause returns no cached media and checks ownership once without image settings or Quiz cue writes', async t => {
+  const f = await fixture(t, null);
+  for (const path of ['/v1/points/1/image', f.quizPath]) {
+    const response = await f.call(path);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'ok', image: { status: 'disabled' } });
+  }
+  assert.deepEqual(f.calls.map(([operation]) => operation), ['point', 'quiz']);
+  assert.equal(f.calls.at(-1).at(-1), undefined, 'no cue availability is recorded while paused');
+  assert.equal((await (await f.call('/v1/settings')).json())._capabilities.word_images, false);
+});
+
+test('global pause still rejects foreign records and stale Quiz questions before returning disabled', async t => {
+  const f = await fixture(t, null);
+  for (const path of ['/v1/points/1/image', f.quizPath]) {
+    assert.equal((await f.call(path, { headers: { Authorization: 'Bearer bob' } })).status, 404);
+    assert.equal((await f.call(path, { headers: { Authorization: '' } })).status, 401);
+  }
+  f.state.current = false;
+  assert.equal((await f.call(f.quizPath)).status, 409);
+  assert.equal(f.calls.some(([operation]) => operation === 'settings' || operation === 'lookup'), false);
 });
 
 test('image routes reject caller text, wrong methods, absent authorization and foreign records before lookup', async t => {

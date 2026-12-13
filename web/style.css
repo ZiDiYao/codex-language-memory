@@ -957,14 +957,28 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .quiz-progress-streak { position: absolute; inset: 0 0 0 auto; width: 40%; background: linear-gradient(90deg, transparent, #fff, transparent); opacity: 0; }
 .quiz-progress-head { position: absolute; top: 50%; left: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--text); box-shadow: 0 0 8px 2px var(--text); transform: translate(-50%, -50%); opacity: 0; pointer-events: none; }
 #quiz-question-instruction { margin: 4px 0 12px; font-size: 16px; font-weight: 550; }
+.quiz-image, .entry-word-image {
+  --word-image-stage-height: 168px;
+  display: grid;
+  grid-template-rows: var(--word-image-stage-height) 24px;
+  row-gap: 8px;
+  height: calc(var(--word-image-stage-height) + 32px);
+  min-height: calc(var(--word-image-stage-height) + 32px);
+  max-height: calc(var(--word-image-stage-height) + 32px);
+}
 .quiz-image { margin: 0 0 12px; }
 .entry-word-image { margin: 16px; }
-.entry-word-image img { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; margin-inline: auto; border-radius: 10px; object-fit: contain; }
-.word-image-credit { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.word-image-stage { display: flex; align-items: center; justify-content: center; height: var(--word-image-stage-height); min-width: 0; min-height: 0; overflow: hidden; }
+.word-image-frame { position: relative; width: min(100%, calc(var(--word-image-stage-height) * 16 / 9)); aspect-ratio: 16 / 9; min-width: 0; flex: none; overflow: hidden; border-radius: 10px; background: var(--surface); }
+.word-image-frame[data-format="square"] { width: min(100%, var(--word-image-stage-height)); aspect-ratio: 1; }
+.word-image-frame > img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border-radius: inherit; object-fit: contain; }
+.word-image-credit { display: flex; flex-wrap: nowrap; align-items: center; justify-content: center; gap: 10px; height: 24px; min-height: 0; margin: 0; overflow: hidden; color: var(--muted); font-size: 10px; line-height: 1.5; white-space: nowrap; }
+.word-image-credit > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .word-image-credit a { color: inherit; text-underline-offset: 2px; }
-.quiz-image-content { display: block; width: auto; height: auto; max-width: 100%; max-height: min(180px, 24dvh); margin-inline: auto; border-radius: 10px; object-fit: contain; }
-.quiz-image-placeholder { display: flex; min-height: 72px; align-items: center; justify-content: center; gap: 12px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); background: var(--surface); text-align: center; font-size: 11px; }
+.quiz-image-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 12px; overflow: hidden; border: 1px dashed var(--line); border-radius: inherit; color: var(--muted); background: var(--surface); text-align: center; font-size: 11px; line-height: 1.5; }
 .quiz-image-placeholder > svg { flex: none; }
+.quiz-image-placeholder > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+@media (max-width: 520px), (max-height: 720px) { .quiz-image, .entry-word-image { --word-image-stage-height: 128px; } }
 .quiz-meaning { margin: 0 0 12px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
 .quiz-context { margin: 0 0 10px; font-size: 18px; font-weight: 500; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
 .quiz-meaning-secondary { font-size: 12px; color: var(--muted); }
@@ -1002,6 +1016,5 @@ body:has(dialog[open]) #quiz-open > svg, #quiz-open:hover > svg, #quiz-open:focu
   .quiz-dialog .dialog-heading { margin-bottom: 4px; }
   .quiz-progress-track { margin: 6px 0 10px; }
   #quiz-question-instruction { margin-bottom: 8px; }
-  .quiz-image-content { max-height: min(150px, 22dvh); }
 }
 @media (max-width: 520px) { .quiz-dialog { padding: 16px; } .quiz-grid { grid-template-columns: 1fr; gap: 0; } .quiz-grid > div + div .field-label { margin-top: 12px; } }

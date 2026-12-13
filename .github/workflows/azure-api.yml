@@ -1,0 +1,115 @@
+name: Azure API
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-api-${{ github.ref == 'refs/heads/main' && 'dev' || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'push' && github.ref_type == 'branch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: language_memory
+          POSTGRES_PASSWORD: node_ci_only
+          POSTGRES_DB: node_backend_tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U language_memory -d node_backend_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql://language_memory:node_ci_only@127.0.0.1:5432/node_backend_tests
+      PYTHON_EXECUTABLE: python
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend-node/package-lock.json
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - id: target
+        name: Resolve the branch deployment target
+        run: node .github/scripts/azure-environment.mjs --github-target
+      - run: npm ci --ignore-scripts
+        working-directory: backend-node
+      - run: python -m pip install -r requirements-cloud-dev.txt
+      - name: Test the API against a disposable PostgreSQL database
+        run: npm test
+        working-directory: backend-node
+      - name: Test deployment routing and preflight rejection
+        run: node --test tests/azure-deployment.test.mjs
+      - name: Verify the independent runtime image builds
+        run: docker build -f backend-node/Dockerfile -t sayrove-api:ci backend-node
+      - run: git diff --check
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'branch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ needs.test.outputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    env:
+      DEPLOY_ENVIRONMENT: ${{ needs.test.outputs.environment }}
+      AZURE_DEPLOYMENT_CONFIG: ${{ secrets.AZURE_DEPLOYMENT_CONFIG }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend-node/package-lock.json
+      - id: target
+        name: Recheck the branch and environment
+        run: node .github/scripts/azure-environment.mjs --github-output
+      - run: npm ci --omit=dev --ignore-scripts
+        working-directory: backend-node
+      - name: Sign in to the selected Azure environment
+        uses: azure/login@v2
+        with:
+          client-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).clientId }}
+          tenant-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).tenantId }}
+          subscription-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).subscriptionId }}
+      - name: Preflight and publish the immutable API image
+        id: image
+        run: node .github/scripts/azure-api-deploy.mjs --publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refresh Azure sign-in before the database migration
+        uses: azure/login@v2
+        with:
+          client-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).clientId }}
+          tenant-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).tenantId }}
+          subscription-id: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).subscriptionId }}
+      - name: Migrate with Entra and deploy the API image
+        run: node .github/scripts/azure-api-deploy.mjs --deploy
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.image }}
+      - name: Remove this runner's temporary PostgreSQL firewall rule
+        if: always()
+        run: node .github/scripts/azure-api-deploy.mjs --cleanup-firewall

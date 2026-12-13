@@ -89,7 +89,7 @@ export class PronunciationController {
   }
 
   active(operation) {
-    return this.current === operation && operation.generation === this.generation && this.canPlay();
+    return this.current === operation && operation.generation === this.generation && this.canPlay(operation.recordId);
   }
 
   state(operation, phase) {
@@ -166,7 +166,7 @@ export class PronunciationController {
 
   fail(operation, error) {
     if (this.current !== operation) return;
-    if (!this.canPlay()) { this.stop(); return; }
+    if (!this.canPlay(operation.recordId)) { this.stop(); return; }
     this.diagnostic(operation, operation.stage || "start", error);
     if (error?.name === "NotAllowedError" && (operation.buffer || operation.audio)) {
       this.state(operation, "ready");
@@ -216,7 +216,7 @@ export class PronunciationController {
       return;
     }
     this.stop();
-    if (!this.canPlay()) return;
+    if (!this.canPlay(recordId)) return;
     const operation = { recordId, generation: this.generation };
     this.current = operation;
     this.state(operation, "loading");

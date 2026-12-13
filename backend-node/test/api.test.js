@@ -87,7 +87,8 @@ function isolatedStorage() {
   };
 }
 
-async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = async () => true, webAllowedOrigins = "" } = {}) {
+async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = async () => true, webAllowedOrigins = "", speech, buildRevision,
+  authRequiredScopes, authWriteScope } = {}) {
   let jwksRequests = 0;
   const jwks = createServer((request, response) => {
     jwksRequests++;
@@ -102,9 +103,10 @@ async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = a
   t.after(() => close(service));
   const config = loadConfig({ DATABASE_URL: "postgresql://unused/transport-tests", PUBLIC_URL: base,
     AUTH_ISSUER: issuer, AUTH_AUDIENCE: base + "/mcp", AUTH_JWKS_URL: issuer + "jwks.json", CLOUD_ALLOW_INSECURE_LOCAL: "true",
-    WEB_ALLOWED_ORIGINS: webAllowedOrigins });
+    WEB_ALLOWED_ORIGINS: webAllowedOrigins, SAYROVE_BUILD_REVISION: buildRevision,
+    AUTH_REQUIRED_SCOPES: authRequiredScopes, AUTH_WRITE_SCOPE: authWriteScope });
   const logs = [];
-  handler = createApp({ config, repositoryFactory, readiness, logger: { error: (code) => logs.push(code) } });
+  handler = createApp({ config, repositoryFactory, readiness, speech, logger: { error: (code) => logs.push(code) } });
   async function token(subject = "alice", overrides = {}, { privateKey = keyPair.privateKey, header = {} } = {}) {
     return new SignJWT({ iss: issuer, sub: subject, aud: config.authAudience, exp: Math.floor(Date.now() / 1000) + 300,
       iat: Math.floor(Date.now() / 1000) - 1, scope: "memory:read memory:write", ...overrides })
@@ -315,6 +317,42 @@ test("real JWKS/RSA authentication, metadata, health and scope enforcement", asy
   assert.ok(service.jwksRequests >= 1, "the real key endpoint was requested");
   const insufficient = await service.call("/v1/points", { authorization: `Bearer ${await service.token("alice", { scope: "memory:read" })}` });
   assert.equal(insufficient.status, 403);
+});
+
+test('readiness identifies the exact built revision and never authenticates or writes learner data', async t => {
+  const revision = '0123456789abcdef0123456789abcdef01234567';
+  let ready = true, writes = 0;
+  const service = await fixture(t, { buildRevision: revision, readiness: async () => ready,
+    repositoryFactory: () => { writes++; throw new Error('health must not create a repository'); } });
+  const healthy = await service.call('/readyz', { authorization: '' });
+  assert.equal(healthy.status, 200);
+  assert.deepEqual(healthy.body, { status: 'ok', revision });
+  ready = false;
+  const unavailable = await service.call('/readyz', { authorization: '' });
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(unavailable.body, { status: 'unavailable', revision });
+  assert.equal(service.jwksRequests, 0);
+  assert.equal(writes, 0);
+  for (const invalid of ['short', revision + '\n', '<script>', 'x'.repeat(40)])
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgresql://unused/test', PUBLIC_URL: 'https://api.example',
+      AUTH_ISSUER: 'https://auth.example/', AUTH_AUDIENCE: 'memory', AUTH_JWKS_URL: 'https://auth.example/jwks',
+      SAYROVE_BUILD_REVISION: invalid }), /full Git commit SHA/);
+});
+
+test('Entra delegated scp permissions authorize configured read and write routes without accepting app-only tokens', async t => {
+  const service = await fixture(t, { authRequiredScopes: 'Sayrove.Read Sayrove.Write', authWriteScope: 'Sayrove.Write',
+    repositoryFactory: () => ({ settings: async () => ({ enabled: true }), record_view: async () => ({ status: 'not_found' }) }) });
+  const delegated = async scopes => `Bearer ${await service.token('alice', { scope: undefined, scp: scopes })}`;
+  assert.equal((await service.call('/v1/settings', { authorization: await delegated('Sayrove.Read Sayrove.Write') })).status, 200);
+  assert.equal((await service.call('/v1/settings', { authorization: await delegated('Sayrove.Read') })).status, 403);
+  assert.equal((await service.call('/v1/points/1/view', { method: 'POST', authorization: await delegated('Sayrove.Write') })).status, 404);
+  assert.equal((await service.call('/v1/points/1/view', { method: 'POST', authorization: await delegated('Sayrove.Read') })).status, 403);
+  const appOnly = `Bearer ${await service.token('service-principal', { scope: undefined, roles: ['Sayrove.Read', 'Sayrove.Write'] })}`;
+  assert.equal((await service.call('/v1/settings', { authorization: appOnly })).status, 403);
+  for (const invalid of ['', 'Sayrove.Read Sayrove.Write', 'Sayrove.Write\n'])
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgresql://unused/test', PUBLIC_URL: 'https://api.example',
+      AUTH_ISSUER: 'https://auth.example/', AUTH_AUDIENCE: 'memory', AUTH_JWKS_URL: 'https://auth.example/jwks',
+      AUTH_WRITE_SCOPE: invalid }), /one delegated permission/);
 });
 
 test("signed JWTs with wrong signatures, issuer, audience, time, subject and malformed expiry are rejected", async (t) => {
@@ -691,4 +729,24 @@ test('REST and MCP settings support supplementary English instructions with part
   assert.equal(cleared.body.ui_language, 'zh');
   for (const value of ['😀'.repeat(1501), '\u0000', '\ud800'])
     assert.equal((await service.call('/v1/settings', { method: 'PATCH', body: { english_learning_instructions: value } })).status, 422);
+});
+
+
+test("REST and MCP advertise the actual configured speech languages without granting missing capabilities", async t => {
+  for (const [speech, expected] of [
+    [undefined, []],
+    [{ enabled: false, supportedLanguages: ["en"] }, []],
+    [{ enabled: true, supportedLanguages: ["en"] }, ["en"]],
+    [{ enabled: true, supportedLanguages: ["zh", "en", "ko"] }, ["zh", "en", "ko"]],
+    [{ enabled: true, supportedLanguages: null }, null],
+    [{ enabled: true }, []],
+  ]) {
+    const service = await fixture(t, { speech });
+    const rest = await service.call("/v1/settings");
+    assert.equal(rest.status, 200);
+    assert.deepEqual(rest.body._capabilities.speech_languages, expected);
+    const rpc = await service.rpc("tools/call", { name: "get_settings", arguments: {} });
+    assert.equal(rpc.status, 200);
+    assert.deepEqual(rpc.body.result.structuredContent._capabilities.speech_languages, expected);
+  }
 });
