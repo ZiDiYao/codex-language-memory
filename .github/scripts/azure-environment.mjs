@@ -85,7 +85,7 @@ export function writeGithubTarget(env = process.env) {
 export function prepareGithubEnvironment(env = process.env, write = console.log) {
   if (env.GITHUB_ACTIONS !== 'true') throw new Error('Private deployment configuration may be prepared only on a GitHub runner');
   const config = resolveEnvironment(env);
-  configurationMasks(config).forEach(write);
+  configurationMasks(config).forEach(line => write(line));
   // Only the non-sensitive branch target crosses job boundaries. Never emit
   // private configuration into step/job outputs, logs, summaries or artifacts.
   writeGithubTarget(env);

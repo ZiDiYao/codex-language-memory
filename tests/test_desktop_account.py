@@ -443,6 +443,9 @@ class DesktopAccountTests(unittest.TestCase):
         self.manager.capture_context(expected_epoch=epoch)
         self.assertEqual(sum(form["grant_type"] == ["refresh_token"] for form in self.cloud.exchanges), 1)
         self.manager.disconnect()
+        # Logout intentionally revokes in the background (discovery + revoke).
+        # Finish that work before proving stale-epoch capture sends no requests.
+        self.wait_revocations()
         count = len(self.cloud.requests)
         with self.assertRaises(account.AccountError) as raised:
             self.manager.capture_context(expected_epoch=epoch)
