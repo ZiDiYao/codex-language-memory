@@ -42,8 +42,38 @@ test('a concrete sense retrieves a Commons raster with credit and no browser-sid
   assert.match(search.searchParams.get('gsrsearch'), /^apple fruit filetype:bitmap/u);
   for (const { url, init } of calls) {
     assert.equal(init.redirect, 'error'); assert.equal(init.headers.Authorization, undefined);
+    assert.equal(init.headers['Accept-Encoding'], 'identity');
     assert.equal(url.includes('private'), false);
   }
+});
+
+test('transparently decoded metadata does not use its compressed transfer length as its body length', async () => {
+  const { fetchImpl } = source({ search: () => Response.json({ query: { pages: [page()] } }, {
+    headers: { 'content-encoding': 'gzip', 'content-length': '180' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'ready');
+});
+
+test('transparently decoded raster bytes retain their signature check without requiring encoded length equality', async () => {
+  const { fetchImpl } = source({ media: () => new Response(jpg, {
+    headers: { 'content-type': 'image/jpeg', 'content-encoding': 'gzip', 'content-length': '5' },
+  }) });
+  const result = await createWordImageService({ fetchImpl }).lookup(point);
+  assert.equal(result.status, 'ready'); assert.equal(result.data_url, `data:image/jpeg;base64,${jpg.toString('base64')}`);
+});
+
+test('decoded metadata remains byte-bounded even if its compressed transfer length is small', async () => {
+  const { fetchImpl } = source({ search: () => Response.json({ padding: 'x'.repeat(512 * 1024 + 1) }, {
+    headers: { 'content-encoding': 'br', 'content-length': '100' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'unavailable');
+});
+
+test('decoded raster remains byte-bounded even if its compressed transfer length is small', async () => {
+  const { fetchImpl } = source({ media: () => new Response(Buffer.alloc(1024 * 1024 + 1), {
+    headers: { 'content-type': 'image/jpeg', 'content-encoding': 'gzip', 'content-length': '100' },
+  }) });
+  assert.equal((await createWordImageService({ fetchImpl }).lookup(point)).status, 'unavailable');
 });
 
 test('abstract, figurative and non-lexical items never reach image search', async () => {
