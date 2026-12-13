@@ -221,3 +221,41 @@ dbtest('scope and per-word voice support prevent unsupported languages from beco
   assert.ok(['meaning', 'image'].includes(random.question.mode));
   assert.equal((await repo.quiz_start(request({ scope: { language: 'fr' }, mode: 'audio' }), audioOptions)).session.status, 'empty');
 });
+
+dbtest('image authorization binds the owned current unanswered cue and persists supplied assistance without learning writes', async t => {
+  const { repo, other, pool, save } = await fixture(t);
+  const pointId = await save();
+  const session = (await repo.quiz_start(request({ mode: 'image', difficulty: 2 }))).session;
+  const questionId = session.question.id;
+  const before = await repo.versions();
+  assert.equal((await other.quiz_image_point(session.id, questionId)).status, 'not_found');
+  assert.equal((await repo.quiz_image_point(session.id, randomUUID())).error, 'stale_question');
+  const authorized = await repo.quiz_image_point(session.id, questionId);
+  assert.equal(authorized.record.id, pointId);
+  assert.equal(authorized.record.title, 'celery');
+  await repo.quiz_image_point(session.id, questionId, 'unavailable');
+  assert.equal((await repo.quiz_read(session.id)).session.question.prompt.image.status, 'unavailable');
+  await repo.quiz_image_point(session.id, questionId, 'ready');
+  await repo.quiz_image_point(session.id, questionId, 'disabled');
+  const prompt = (await repo.quiz_read(session.id)).session.question.prompt;
+  assert.deepEqual(prompt.image, { status: 'ready' }, 'retain prior image assistance without image bytes or external metadata');
+  assert.deepEqual(await repo.versions(), before);
+  assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_encounters')).rows[0].n, 1);
+  assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_review_events')).rows[0].n, 0);
+  assert.equal((await pool.query('SELECT COUNT(*)::integer n FROM lm_quiz_attempts')).rows[0].n, 0);
+  await repo.quiz_answer(session.id, { question_id: questionId, answer: 'celery', request_id: randomUUID() });
+  assert.equal((await repo.quiz_image_point(session.id, questionId, 'ready')).error, 'stale_question');
+});
+
+dbtest('image authorization rejects other modes, abandoned rounds, and edited targets', async t => {
+  const { repo, save } = await fixture(t);
+  const pointId = await save();
+  const meaning = (await repo.quiz_start(request({ mode: 'meaning' }))).session;
+  assert.equal((await repo.quiz_image_point(meaning.id, meaning.question.id)).error, 'stale_question');
+  const abandoned = (await repo.quiz_start(request({ mode: 'image' }))).session;
+  await repo.quiz_abandon(abandoned.id);
+  assert.equal((await repo.quiz_image_point(abandoned.id, abandoned.question.id)).error, 'stale_question');
+  const edited = (await repo.quiz_start(request({ mode: 'image' }))).session;
+  await repo.update(pointId, { title: 'carrot' });
+  assert.equal((await repo.quiz_image_point(edited.id, edited.question.id)).error, 'stale_question');
+});

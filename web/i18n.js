@@ -1618,3 +1618,19 @@ const activityQuizDetails = {
   es: "{date}: {learning} encuentros de palabras/expresiones · {quizzes} respuestas al cuestionario · {interactions} interacciones",
 };
 for (const [locale, value] of Object.entries(activityQuizDetails)) messages[locale].activityDayQuizDetail = value;
+
+const wordImageMessages = {
+  en: { wordImages: 'Word images', wordImagesHelp: 'Show images in quizzes and expanded words when a picture helps explain the meaning.',
+    wordImageSource: 'Image source', wordImageLicense: 'License', wordImageQuizAlt: 'Image clue', wordImageAlt: 'Word illustration' },
+  zh: { wordImages: '单词配图', wordImagesHelp: '适合用图片解释的单词，会在测验和展开详情中显示配图。',
+    wordImageSource: '图片来源', wordImageLicense: '许可', wordImageQuizAlt: '图片提示', wordImageAlt: '单词配图' },
+  ja: { wordImages: '単語の画像', wordImagesHelp: '意味の理解に役立つ場合、クイズと単語の詳細に画像を表示します。',
+    wordImageSource: '画像の出典', wordImageLicense: 'ライセンス', wordImageQuizAlt: '画像のヒント', wordImageAlt: '単語の画像' },
+  ko: { wordImages: '단어 이미지', wordImagesHelp: '의미를 이해하는 데 도움이 되는 경우 퀴즈와 펼친 단어에 이미지를 표시합니다.',
+    wordImageSource: '이미지 출처', wordImageLicense: '라이선스', wordImageQuizAlt: '이미지 힌트', wordImageAlt: '단어 이미지' },
+  fr: { wordImages: 'Images des mots', wordImagesHelp: 'Affiche des images dans les quiz et les détails des mots quand elles aident à comprendre le sens.',
+    wordImageSource: 'Source de l’image', wordImageLicense: 'Licence', wordImageQuizAlt: 'Indice visuel', wordImageAlt: 'Illustration du mot' },
+  es: { wordImages: 'Imágenes de palabras', wordImagesHelp: 'Muestra imágenes en los cuestionarios y detalles de palabras cuando ayudan a explicar su significado.',
+    wordImageSource: 'Fuente de la imagen', wordImageLicense: 'Licencia', wordImageQuizAlt: 'Pista visual', wordImageAlt: 'Ilustración de la palabra' },
+};
+for (const [locale, values] of Object.entries(wordImageMessages)) Object.assign(messages[locale], values);

@@ -384,6 +384,27 @@ export async function quizAudioPoint(repository, sessionId, questionId) {
   }, { ensureTenant: false });
 }
 
+/** Authorize only the current unanswered image cue. Store cue availability,
+ * never thumbnail bytes, so assessment history retains the supplied assistance. */
+export async function quizImagePoint(repository, sessionId, questionId, imageStatus = null) {
+  sessionId = parse('quizSessionId', sessionId);
+  questionId = parse('quizSessionId', questionId);
+  if (imageStatus !== null && !['ready', 'not_needed', 'unavailable', 'disabled'].includes(imageStatus))
+    throw new Error('invalid_request');
+  return repository.transaction(true, async client => {
+    const session = await findSession(repository, client, sessionId);
+    if (!session) return { status: 'not_found' };
+    const question = await currentQuestion(repository, client, session);
+    if (!question || question.id !== questionId || question.answered_at || !question.modes.includes('image')) return failed('stale_question');
+    const point = await repository.point(client, question.point_id);
+    if (!point) return failed('stale_question');
+    if (imageStatus !== null) await client.query(`UPDATE lm_quiz_questions SET prompt=CASE
+      WHEN prompt#>>'{image,status}'='ready' THEN prompt ELSE jsonb_set(prompt,'{image}',$3::jsonb) END
+      WHERE tenant_id=$1 AND id=$2`, [repository.tenantId, questionId, json({ status: imageStatus })]);
+    return { status: 'found', record: await repository.record(client, point) };
+  }, { ensureTenant: false });
+}
+
 export async function quizAnswer(repository, sessionId, input) {
   sessionId = parse('quizSessionId', sessionId);
   const answer = parse('quizAnswer', input);

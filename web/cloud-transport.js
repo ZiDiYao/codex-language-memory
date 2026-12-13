@@ -51,6 +51,10 @@ function target(action, arguments_) {
       if (Object.keys(arguments_).some((key) => key !== "session_id")) throw new Error("invalid");
       return get("/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id));
     }
+    case "quiz/image": {
+      if (Object.keys(arguments_).some((key) => !["session_id", "question_id"].includes(key))) throw new Error("invalid");
+      return get("/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id) + "/questions/" + quizIdentifier(arguments_.question_id) + "/image");
+    }
     case "quiz/abandon": {
       if (Object.keys(arguments_).some((key) => key !== "session_id")) throw new Error("invalid");
       return { method: "POST", path: "/v1/quiz/sessions/" + quizIdentifier(arguments_.session_id) + "/abandon", body: {} };
@@ -68,6 +72,9 @@ function target(action, arguments_) {
     }
     case "scenes/list": return { ...get("/v1/scenes"), query: arguments_ };
     case "points/read": return get("/v1/points/" + identifier(arguments_.record_id));
+    case "points/image":
+      if (Object.keys(arguments_).some((key) => key !== "record_id")) throw new Error("invalid");
+      return get("/v1/points/" + identifier(arguments_.record_id) + "/image");
     case "points/view":
       if (Object.keys(arguments_).some((key) => key !== "record_id")) throw new Error("invalid");
       return { method: "POST", path: "/v1/points/" + identifier(arguments_.record_id) + "/view" };

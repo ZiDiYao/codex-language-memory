@@ -22,6 +22,8 @@ import { createActivityView } from "./activity-view.js";
 import { createLearningInstructionsEditor } from "./learning-instructions.js";
 import { HistoryPosition, historyFilterKey } from "./history-position.js";
 import { SavedCountLoader, savedCountScope } from "./saved-counts.js";
+import { createWordImageView, WordImageRetry } from './word-images.js';
+
 
 const $ = (selector) => document.querySelector(selector);
 const pageSize = 20;
@@ -47,6 +49,7 @@ let settingsWriteError;
 let noticeTimer;
 const displayed = new Map();
 const editors = new Map();
+const entryImages = new Map();
 const activityRoot = $("[data-activity-view]");
 const activityView = activityRoot ? createActivityView(activityRoot, {
   getLanguage: () => locale,
@@ -106,8 +109,8 @@ const pronunciation = new PronunciationController({
   onError(error) {
     if (["cloud_not_connected", "account_changed"].includes(error.message)) localProfile?.session.refresh();
     if (quizDialog?.root?.open && quizAudioButton) { quizDialog.audioError(error); return; }
-    if (error.message === "speechTapToPlay") { notice("speechTapToPlay"); return; }
-    showError(error);
+    if (error.message === "speechTapToPlay") { notice("speechTapToPlay", false, {}, 2000); return; }
+    notice(errorKey(error), true, {}, 2000);
   },
 });
 function speechAvailable() { return available.speech && settings?._capabilities?.cloud_speech === true; }
@@ -259,6 +262,7 @@ const filterDialog = new AdvancedFilters($("#filters-dialog"), {
 quizDialog = new QuizDialog($("#quiz-dialog"), {
   t, api, getLocale: () => locale, getCatalog: () => catalog, getFilters: filters,
   languageName, flushEditors, getSource: () => sourceRevision,
+  imagesEnabled: wordImagesEnabled,
   playAudio: (recordId, button) => {
     quizAudioButton = button;
     button.dataset.recordId = String(recordId);
@@ -462,6 +466,7 @@ if (runtime) {
   runtime.stopPronunciation = () => pronunciation.stop();
   runtime.invalidateLearningInstructions = () => {
     deleteDialog.invalidate(); learningInstructions.invalidate(); quizDialog.invalidate();
+    for (const image of entryImages.values()) image.clear();
     $("#quiz-open").disabled = !!runtime.isPaused?.();
   };
   runtime.saveHistoryPosition = historyLifecycle.save;
@@ -474,6 +479,7 @@ if (runtime) {
     await historyPosition.flush();
     pronunciation.stop();
     quizDialog.invalidate();
+    for (const image of entryImages.values()) image.clear();
     activity.invalidate();
     entryViews.invalidate();
     savedCounts.invalidate();
@@ -530,7 +536,7 @@ function refreshEditorLocales() {
     old.replaceWith(editor.node);
   }
 }
-function notice(key, error = false, params = {}) {
+function notice(key, error = false, params = {}, timeoutMs = error ? null : 3200) {
   clearTimeout(noticeTimer);
   const node = $("#notice");
   node.dataset.i18n = key;
@@ -538,10 +544,10 @@ function notice(key, error = false, params = {}) {
   node.textContent = t(key, params);
   node.className = error ? "error" : "";
   reveal(node);
-  if (!error && !["saving", "exporting"].includes(key))
+  if (timeoutMs !== null && !["saving", "exporting"].includes(key))
     noticeTimer = setTimeout(() => {
       conceal(node);
-    }, 3200);
+    }, timeoutMs);
 }
 function feedback(selector, key, error = false) {
   const node = $(selector);
@@ -599,6 +605,8 @@ function filters() {
 }
 function renderSettings() {
   $("#enabled").checked = settings.enabled;
+  $("#word-images-setting").hidden = settings?._capabilities?.word_images !== true;
+  $("#word-images-enabled").checked = settings.word_images_enabled !== false;
   document.querySelectorAll('[name="enabled-type"]').forEach((input) => {
     input.checked = settings.enabled_types.includes(input.value);
   });
@@ -611,6 +619,50 @@ function renderSettings() {
   renderSpeechAvailability();
   $("#quiz-open").hidden = settings?._capabilities?.quiz !== true;
   $("#quiz-open").disabled = accountPaused || accountDraftBlocked || !!runtime?.isPaused?.();
+  refreshWordImages();
+}
+function wordImagesEnabled() {
+  return settings?._capabilities?.word_images === true && settings.word_images_enabled !== false
+    && $("#word-images-enabled").checked && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.();
+}
+function refreshWordImages() {
+  for (const image of entryImages.values()) image.refresh();
+  quizDialog?.renderRun();
+}
+function createEntryImage(editor) {
+  const view = createWordImageView({ t, className: 'entry-word-image' });
+  let generation = 0, sourceKey, image, loading = false, attempted = false;
+  const retry = new WordImageRetry({
+    canRun: () => wordImagesEnabled() && editor.active() && editor.card.open,
+    retry: () => { image = undefined; attempted = false; return refresh(); },
+  });
+  const key = () => JSON.stringify(['kind', 'language', 'title', 'sense_key', 'meaning', 'explanation', 'note']
+    .map(name => editor.record[name] ?? null));
+  const clear = () => { ++generation; loading = false; attempted = false; image = undefined; retry.clear(); view.clear(); };
+  async function refresh() {
+    if (!wordImagesEnabled() || !editor.active() || !['word', 'expression'].includes(editor.record.kind)) { clear(); return; }
+    const currentKey = key();
+    if (currentKey !== sourceKey) { clear(); sourceKey = currentKey; }
+    if (!editor.card.open) return;
+    if (document.visibilityState === 'hidden') { retry.schedule({ status: 'unavailable' }); return; }
+    if (image) { view.render(image, { enabled: true }); return; }
+    if (loading || attempted) return;
+    loading = true;
+    const requestGeneration = generation, source = sourceRevision;
+    try {
+      const result = await api('points/image', { record_id: editor.record.id });
+      if (requestGeneration !== generation || source !== sourceRevision || !wordImagesEnabled() || !editor.active() || key() !== currentKey) return;
+      attempted = result?.image?.status !== 'disabled';
+      image = result?.image?.status === 'disabled' ? undefined : result?.image;
+      retry.schedule(image);
+      if (editor.card.open) view.render(image, { enabled: true });
+    } catch { if (requestGeneration === generation) { attempted = true; retry.schedule({ status: 'unavailable' }); } }
+    finally { if (requestGeneration === generation) loading = false; }
+  }
+  return { node: view.root, refresh, clear,
+    open: () => { if (image?.status === 'unavailable' || attempted && !image) { image = undefined; attempted = false; } return refresh(); },
+    close: () => { retry.clear(); },
+  };
 }
 function card(record, expanded = false) {
   const details = element("details", undefined, "history-entry");
@@ -686,7 +738,7 @@ function card(record, expanded = false) {
   const editor = new EntryEditor(record, {
     t, api, languageName, uiLocale: locale, card: details,
     isCurrent: () => !accountPaused && !accountDraftBlocked && editors.get(record.id) === editor,
-    onChange: (updated) => { pronunciation.stop(updated.id); displayed.set(updated.id, updated); renderSummary(updated); },
+    onChange: (updated) => { pronunciation.stop(updated.id); displayed.set(updated.id, updated); renderSummary(updated); void entryImages.get(updated.id)?.refresh(); },
     onDeleting: (busy) => {
       for (const button of [favoriteButton, deleteButton, listenButton]) button.disabled = busy;
       renderDeleteAction(deleteButton, t, title.textContent, busy);
@@ -701,6 +753,8 @@ function card(record, expanded = false) {
       exportDialog.invalidate();
       editors.get(deleted.id)?.dispose();
       editors.delete(deleted.id);
+      entryImages.get(deleted.id)?.clear();
+      entryImages.delete(deleted.id);
       displayed.delete(deleted.id);
       const next = details.nextElementSibling ?? details.previousElementSibling;
       details.remove();
@@ -741,12 +795,17 @@ function card(record, expanded = false) {
     if (!deleted && editor.active() && editor.deleteError) notice("deleteFailed", true);
   });
   editors.set(record.id, editor);
-  body.append(editor.node);
+  const wordImage = createEntryImage(editor);
+  entryImages.set(record.id, wordImage);
+  body.append(wordImage.node, editor.node);
   details.append(summary, body);
   disclosure(details, summary, body, (open, { userInitiated }) => {
     if (open) editor.node.querySelectorAll("textarea").forEach((input) => editor.resize(input));
+    if (open) void wordImage.open();
+    else wordImage.close();
     if (open && userInitiated) void entryViews.record(record.id);
   }, () => editor.flush());
+  if (expanded) queueMicrotask(() => void wordImage.refresh());
   return details;
 }
 function updateLoadState(key, params = {}) {
@@ -866,6 +925,8 @@ async function requestHistoryResume() {
 }
 function clearRecords() {
   pronunciation.stop();
+  for (const image of entryImages.values()) image.clear();
+  entryImages.clear();
   for (const editor of editors.values()) editor.dispose();
   displayed.clear();
   editors.clear();
@@ -883,6 +944,8 @@ function renderRecords(data, { reset, preserve, expanded, anchorId, anchorTop, f
       editor?.dispose();
       editor?.card.remove();
       editors.delete(id);
+      entryImages.get(id)?.clear();
+      entryImages.delete(id);
       displayed.delete(id);
     }
   }
@@ -1077,6 +1140,10 @@ async function download(format, selection) {
 $("#enabled").addEventListener("change", (event) =>
   saveSettings({ enabled: event.target.checked }),
 );
+$("#word-images-enabled").addEventListener("change", (event) => {
+  refreshWordImages();
+  void saveSettings({ word_images_enabled: event.target.checked });
+});
 document.querySelectorAll('[name="enabled-type"]').forEach((input) =>
   input.addEventListener("change", () => {
     saveSettings({
@@ -1156,7 +1223,7 @@ new IntersectionObserver(maybeLoadMore, { rootMargin: "250px" }).observe(
 window.addEventListener("beforeunload", (event) => {
   if (learningInstructions.hasUnsavedText || [...editors.values()].some((editor) => editor.hasUnsavedText)) { event.preventDefault(); event.returnValue = ""; }
 });
-window.addEventListener("pagehide", () => { deleteDialog.invalidate(); quizDialog.dispose(); feedbackContact.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
+window.addEventListener("pagehide", () => { for (const image of entryImages.values()) image.clear(); deleteDialog.invalidate(); quizDialog.dispose(); feedbackContact.invalidate(); void learningInstructions.flush(); void historyPosition.save(); pronunciation.stop(); activity.invalidate(); savedCounts.invalidate(); });
 window.addEventListener("blur", () => { void learningInstructions.flush(); void historyPosition.save(); });
 window.addEventListener("online", () => { void learningInstructions.flush(); });
 window.addEventListener("scroll", () => {
@@ -1232,6 +1299,7 @@ if (localAccount) {
         learningInstructions.invalidate();
       }
       accountPaused = next;
+      refreshWordImages();
       $("#records-panel").inert = next && !accountDraftBlocked;
       $("#settings-open").disabled = next;
       $("#export-open").disabled = next;
@@ -1242,6 +1310,7 @@ if (localAccount) {
       }
     },
     async onSourceChange(status, previous) {
+      for (const image of entryImages.values()) image.clear();
       feedbackContact.invalidate();
       savedCounts.invalidate();
       deleteDialog.invalidate();

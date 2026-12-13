@@ -958,6 +958,10 @@ summary[aria-expanded="true"] .entry-summary-meta { display: none; }
 .quiz-progress-head { position: absolute; top: 50%; left: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--text); box-shadow: 0 0 8px 2px var(--text); transform: translate(-50%, -50%); opacity: 0; pointer-events: none; }
 #quiz-question-instruction { margin: 4px 0 12px; font-size: 16px; font-weight: 550; }
 .quiz-image { margin: 0 0 12px; }
+.entry-word-image { margin: 16px; }
+.entry-word-image img { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; margin-inline: auto; border-radius: 10px; object-fit: contain; }
+.word-image-credit { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.word-image-credit a { color: inherit; text-underline-offset: 2px; }
 .quiz-image-content { display: block; width: auto; height: auto; max-width: 100%; max-height: min(180px, 24dvh); margin-inline: auto; border-radius: 10px; object-fit: contain; }
 .quiz-image-placeholder { display: flex; min-height: 72px; align-items: center; justify-content: center; gap: 12px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); background: var(--surface); text-align: center; font-size: 11px; }
 .quiz-image-placeholder > svg { flex: none; }

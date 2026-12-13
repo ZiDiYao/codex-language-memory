@@ -5,6 +5,7 @@ import { sceneLabel, sceneSelection } from "./scene-model.js";
 import { QuizRun, QUIZ_MODES, QUIZ_CUES, QUIZ_KINDS, QUIZ_DIFFICULTIES, quizSelection } from "./quiz-model.js";
 import { QuizSuccessSound } from "./quiz-sound.js";
 import { QuizProgress } from "./quiz-progress.js";
+import { WordImageView, WordImageRetry, wordImageSource } from "./word-images.js";
 
 const modeKeys = { random: "quizRandom", image: "quizImage", audio: "quizAudio", meaning: "quizMeaning", combined: "quizCombined" };
 const difficultyKeys = ["quizDifficultyEasy", "quizDifficultyBalanced", "quizDifficultyChallenging", "quizDifficultyHardest"];
@@ -14,7 +15,7 @@ const difficultyExamples = ["Sa__ove", "Sa___ve", "S_____e", "_______"];
 export class QuizDialog {
   constructor(root, helpers) {
     this.root = root;
-    Object.assign(this, { getSource: () => 0, stopAudio: () => {}, ...helpers });
+    Object.assign(this, { getSource: () => 0, stopAudio: () => {}, imagesEnabled: () => true, ...helpers });
     this.pick = (name) => root.querySelector(`#quiz-${name}`);
     this.view = "setup";
     this.mode = "random";
@@ -74,6 +75,8 @@ export class QuizDialog {
     this.successSound?.reset();
     this.progress?.reset();
     this.resetFeedbackReveal();
+    this.clearQuestionImage();
+    this.renderImage(null);
     void this.run.abandon();
     this.dates.close();
     Object.values(this.pickers).forEach((picker) => picker.close());
@@ -524,6 +527,7 @@ export class QuizDialog {
     this.pick("round").hidden = !round || complete;
     this.pick("results").hidden = !complete;
     if (!round || complete) {
+      this.clearQuestionImage();
       this.renderImage(null);
       this.questionId = this.feedbackKey = null;
       this.pick("answer").value = "";
@@ -555,14 +559,14 @@ export class QuizDialog {
       const context = typeof prompt.context === "string" ? prompt.context.trim() : "";
       const missingContext = this.missingContext();
       this.pick("question-instruction").textContent = this.t(context ? "quizCompleteSentence" : "quizWriteWord");
-      this.pick("question-mode").textContent = (question.modes || [question.mode]).map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
+      this.renderQuestionMode();
       this.pick("context").hidden = !context && !missingContext;
       this.pick("context").classList.toggle("error", missingContext);
       this.pick("context").textContent = missingContext ? this.t("quizContextUnavailable") : context;
       this.pick("meaning").hidden = missingContext || !prompt.meaning;
       this.pick("meaning").textContent = !missingContext && typeof prompt.meaning === "string" ? prompt.meaning : "";
       this.pick("meaning").classList.toggle("quiz-meaning-secondary", !!context);
-      this.renderImage(prompt.image);
+      this.renderQuestionImage(question, prompt);
       this.pick("play-audio").hidden = !question.record_id;
       const answered = session.phase === "feedback";
       const feedbackKey = `${session.id}:${question.id}`;
@@ -583,34 +587,106 @@ export class QuizDialog {
     this.updateControls();
   }
 
+  renderQuestionMode() {
+    const question = this.run.session?.question;
+    if (!question) return;
+    const modes = (question.modes || [question.mode]).flatMap((mode) => mode === "image" && !this.imageView?.loaded
+      ? question.prompt?.meaning ? ["meaning"] : [] : [mode]);
+    this.pick("question-mode").textContent = [...new Set(modes)].map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
+    this.pick("question-mode").hidden = !modes.length;
+  }
+
+  clearQuestionImage() {
+    this.imageRetry?.clear();
+    this.questionImageVersion = (this.questionImageVersion || 0) + 1;
+    this.questionImageKey = null;
+    this.questionImage = null;
+    this.questionImageAttempted = false;
+    this.imageRequest = null;
+  }
+
+  canRetryQuestionImage() {
+    const session = this.run.session, question = session?.question;
+    return this.imagesEnabled?.() !== false && this.view === "round" && this.root.open && !this.root.dataset.closing
+      && session?.status === "active" && session.phase === "question" && question
+      && (question.modes || [question.mode]).includes("image")
+      && this.questionImageKey === JSON.stringify([this.getSource(), session.id, question.id]);
+  }
+
+  scheduleQuestionImageRetry(image) {
+    this.imageRetry ||= new WordImageRetry({ canRun: () => this.canRetryQuestionImage(), retry: () => {
+      if (!this.canRetryQuestionImage()) return;
+      this.questionImage = null;
+      this.questionImageAttempted = false;
+      const question = this.run.session.question;
+      this.renderQuestionImage(question, question.prompt || {});
+      return this.imageRequest;
+    } });
+    this.imageRetry.schedule(image);
+  }
+
+  renderQuestionImage(question, prompt) {
+    const session = this.run.session, source = this.getSource();
+    const enabled = this.imagesEnabled?.() !== false;
+    if (!enabled || !(question.modes || [question.mode]).includes("image")) {
+      this.clearQuestionImage();
+      this.renderImage(null);
+      return;
+    }
+    const key = JSON.stringify([source, session.id, question.id]);
+    if (this.questionImageKey !== key) {
+      this.clearQuestionImage();
+      this.renderImage(null);
+      this.questionImageKey = key;
+      this.questionImage = wordImageSource(prompt.image) ? prompt.image : null;
+    }
+    if (session.phase !== "question") this.imageRetry?.clear();
+    if (session.phase !== "question" && !this.imageView?.loaded) {
+      this.renderImage(null);
+      return;
+    }
+    this.renderImage(this.questionImage);
+    if (this.questionImageAttempted || this.questionImage || typeof this.api !== "function"
+        || session.phase !== "question" || !this.root.open || this.root.dataset.closing) return;
+    if (globalThis.document?.visibilityState === "hidden") {
+      this.scheduleQuestionImageRetry({ status: "unavailable" });
+      return;
+    }
+    this.questionImageAttempted = true;
+    const version = this.questionImageVersion;
+    const current = () => this.questionImageVersion === version && this.questionImageKey === key
+      && source === this.getSource() && this.imagesEnabled?.() !== false
+      && this.view === "round" && this.root.open && !this.root.dataset.closing
+      && this.run.session?.phase === "question"
+      && this.run.session?.id === session.id && this.run.session?.question?.id === question.id;
+    this.imageRequest = Promise.resolve().then(() => {
+      if (!current()) return null;
+      if (globalThis.document?.visibilityState === "hidden") {
+        this.questionImageAttempted = false;
+        this.scheduleQuestionImageRetry({ status: "unavailable" });
+        return null;
+      }
+      return this.api("quiz/image", { session_id: session.id, question_id: question.id });
+    }).then((response) => {
+      if (!current() || response === null) return;
+      if (response?.status !== "ok") throw new Error("image_unavailable");
+      this.questionImage = response.image;
+      this.renderImage(response.image);
+      this.scheduleQuestionImageRetry(response.image);
+    }).catch(() => {
+      if (current()) {
+        this.renderImage(null);
+        this.scheduleQuestionImageRetry({ status: "unavailable" });
+      }
+    });
+  }
+
   renderImage(image) {
-    this.pick("image").hidden = !image;
-    // Prepared raster data works in both the native and web CSP without external requests.
-    const source = image?.status === "ready" && typeof image.data_url === "string"
-      && image.data_url.length <= 8 * 1024 * 1024
-      && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(image.data_url)
-      ? image.data_url : null;
-    if (this.imageSource === source) return;
-    this.imageSource = source;
-    const version = this.imageVersion = (this.imageVersion || 0) + 1;
-    const content = this.pick("image-content"), placeholder = this.pick("image-placeholder");
-    content.onload = content.onerror = null;
-    content.removeAttribute("src");
-    content.hidden = true;
-    placeholder.hidden = false;
-    if (!source) return;
-    content.onload = () => {
-      if (this.imageVersion !== version) return;
-      content.hidden = false;
-      placeholder.hidden = true;
-    };
-    content.onerror = () => {
-      if (this.imageVersion !== version) return;
-      content.hidden = true;
-      placeholder.hidden = false;
-      content.removeAttribute("src");
-    };
-    content.src = source;
+    this.imageView ||= new WordImageView({ root: this.pick("image"), image: this.pick("image-content"),
+      credit: this.pick("image-credit"), placeholder: this.pick("image-placeholder"), t: this.t, quiz: true,
+      onVisibilityChange: () => this.renderQuestionMode() });
+    this.imageView.render(image, { enabled: this.imagesEnabled?.() !== false });
+    this.renderQuestionMode();
   }
 
   invalidate() {
@@ -628,6 +704,7 @@ export class QuizDialog {
     this.difficulty = 2;
     this.renderDifficulty();
     this.questionId = null;
+    this.clearQuestionImage();
     void this.run.abandon();
     this.dates.close();
     this.dates.reset();

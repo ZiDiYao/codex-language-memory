@@ -1,0 +1,194 @@
+const MAX_IMAGE_LENGTH = 8 * 1024 * 1024;
+const RASTER_DATA = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+function httpsUrl(value, hosts) {
+  if (typeof value !== "string" || value.length > 4096) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.port || !hosts.includes(url.hostname)) return null;
+    return url.href;
+  } catch { return null; }
+}
+
+/** Only bounded raster data or the image provider's own public thumbnails are displayable. */
+export function wordImageSource(image) {
+  if (image?.status !== "ready") return null;
+  if (typeof image.data_url === "string" && image.data_url.length <= MAX_IMAGE_LENGTH && RASTER_DATA.test(image.data_url))
+    return image.data_url;
+  const source = httpsUrl(image.url, ["upload.wikimedia.org"]);
+  if (!source) return null;
+  const url = new URL(source);
+  return !url.search && !url.hash && /^\/wikipedia\/commons\//.test(url.pathname)
+    && /\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname) ? source : null;
+}
+
+function label(t, key, fallback) {
+  const value = t?.(key);
+  return typeof value === "string" && value && value !== key ? value : fallback;
+}
+
+/** Shared loaded-image and credit rendering for Quiz and expanded records. */
+export class WordImageView {
+  constructor({ root, image, credit, placeholder, t, quiz = false, onVisibilityChange = () => {} }) {
+    Object.assign(this, { root, image, credit, placeholder, t, quiz, onVisibilityChange });
+    this.version = 0;
+    this.source = null;
+    this.loaded = false;
+    this.clear();
+  }
+
+  visible(visible) {
+    const changed = this.loaded !== visible;
+    this.loaded = visible;
+    this.root.hidden = !visible;
+    this.image.hidden = !visible;
+    if (this.credit) this.credit.hidden = !visible || !this.credit.children.length;
+    if (this.placeholder) this.placeholder.hidden = true;
+    if (changed) this.onVisibilityChange(visible);
+  }
+
+  clear() {
+    ++this.version;
+    this.source = null;
+    this.image.onload = this.image.onerror = null;
+    this.image.removeAttribute("src");
+    this.image.removeAttribute("title");
+    this.image.alt = "";
+    this.credit?.replaceChildren();
+    this.visible(false);
+  }
+
+  render(image, { enabled = true } = {}) {
+    const source = enabled ? wordImageSource(image) : null;
+    if (!source) { this.clear(); return false; }
+    this.image.alt = label(this.t, this.quiz ? "wordImageQuizAlt" : "wordImageAlt", this.quiz ? "Image clue" : "Word illustration");
+    this.image.referrerPolicy = "no-referrer";
+    this.image.decoding = "async";
+    this.image.removeAttribute("title");
+    this.renderCredit(image);
+    if (this.source === source) {
+      this.visible(this.loaded);
+      return true;
+    }
+    const version = ++this.version;
+    this.source = source;
+    this.visible(false);
+    this.image.onload = () => {
+      if (version !== this.version || this.source !== source) return;
+      this.visible(true);
+    };
+    this.image.onerror = () => {
+      if (version !== this.version || this.source !== source) return;
+      ++this.version;
+      this.image.onload = this.image.onerror = null;
+      this.image.removeAttribute("src");
+      this.visible(false);
+    };
+    this.image.src = source;
+    return true;
+  }
+
+  renderCredit(image) {
+    if (!this.credit) return;
+    const nodes = [];
+    const source = httpsUrl(image.source_url, ["commons.wikimedia.org"]);
+    if (source) {
+      const link = document.createElement("a");
+      link.href = source;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = label(this.t, "wordImageSource", "Image source");
+      nodes.push(link);
+    }
+    if (typeof image.author === "string" && image.author.trim()) {
+      const author = document.createElement("span");
+      author.textContent = image.author.trim().slice(0, 300);
+      nodes.push(author);
+    }
+    if (typeof image.license === "string" && image.license.trim()) {
+      const licenseUrl = httpsUrl(image.license_url, ["creativecommons.org", "commons.wikimedia.org"]);
+      const license = document.createElement(licenseUrl ? "a" : "span");
+      license.textContent = image.license.trim().slice(0, 100);
+      if (licenseUrl) { license.href = licenseUrl; license.target = "_blank"; license.rel = "noopener noreferrer"; }
+      nodes.push(license);
+    }
+    this.credit.replaceChildren(...nodes);
+  }
+}
+
+export function createWordImageView({ t, className = "entry-word-image", quiz = false, onVisibilityChange } = {}) {
+  const root = document.createElement("figure"), image = document.createElement("img"), credit = document.createElement("figcaption");
+  root.className = className;
+  image.className = "word-image-content";
+  credit.className = "word-image-credit";
+  root.append(image, credit);
+  return new WordImageView({ root, image, credit, t, quiz, onVisibilityChange });
+}
+
+export function wordImageRetryDelay(image, now = Date.now()) {
+  const retryAt = typeof image?.retry_after === "string" ? Date.parse(image.retry_after) : NaN;
+  return Math.max(60_000, Math.min(300_000, Number.isFinite(retryAt) ? retryAt - now : 60_000));
+}
+
+/** Poll only an active failed picture; hidden pages wait until visible again. */
+export class WordImageRetry {
+  constructor({ canRun, retry, page = globalThis.document, now = () => Date.now(),
+    setTimer = (callback, delay) => setTimeout(callback, delay), clearTimer = timer => clearTimeout(timer) }) {
+    Object.assign(this, { canRun, retry, page, now, setTimer, clearTimer });
+    this.version = 0;
+    this.timerVersion = 0;
+    this.onVisibility = () => {
+      if (!this.active) return;
+      if (!this.canRun()) { this.clear(); return; }
+      if (this.page?.visibilityState === "hidden") this.stopTimer();
+      else this.arm();
+    };
+  }
+
+  stopTimer() {
+    ++this.timerVersion;
+    if (this.timer !== undefined) this.clearTimer(this.timer);
+    this.timer = undefined;
+  }
+
+  clear() {
+    ++this.version;
+    this.stopTimer();
+    this.page?.removeEventListener?.("visibilitychange", this.onVisibility);
+    this.active = false;
+    this.image = null;
+  }
+
+  schedule(image) {
+    this.clear();
+    if (image?.status !== "unavailable" || !this.canRun()) return;
+    this.active = true;
+    this.image = image;
+    this.page?.addEventListener?.("visibilitychange", this.onVisibility);
+    this.arm();
+  }
+
+  arm() {
+    if (!this.active || this.timer !== undefined || this.page?.visibilityState === "hidden") return;
+    const version = this.version;
+    const timerVersion = this.timerVersion;
+    this.timer = this.setTimer(() => {
+      if (this.timerVersion !== timerVersion) return;
+      this.timer = undefined;
+      if (!this.active || this.version !== version) return;
+      if (!this.canRun()) { this.clear(); return; }
+      if (this.page?.visibilityState === "hidden") return;
+      const image = this.image;
+      this.clear();
+      const requestVersion = this.version;
+      try {
+        Promise.resolve(this.retry()).catch(() => {
+          if (this.version === requestVersion && this.canRun()) this.schedule(image);
+        });
+      } catch {
+        if (this.version === requestVersion && this.canRun()) this.schedule(image);
+      }
+    }, wordImageRetryDelay(this.image, this.now()));
+    this.timer?.unref?.();
+  }
+}
