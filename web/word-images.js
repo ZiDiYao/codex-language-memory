@@ -1,3 +1,10 @@
+// Paused for review. Stale capabilities and saved preferences cannot enable image work.
+export const WORD_IMAGES_RELEASE_ENABLED = false;
+
+export function wordImagesAvailable(settings) {
+  return WORD_IMAGES_RELEASE_ENABLED && settings?._capabilities?.word_images === true && settings.word_images_enabled !== false;
+}
+
 const MAX_IMAGE_LENGTH = 8 * 1024 * 1024;
 const RASTER_DATA = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 
@@ -29,8 +36,9 @@ function label(t, key, fallback) {
 
 /** Shared loaded-image and credit rendering for Quiz and expanded records. */
 export class WordImageView {
-  constructor({ root, image, credit, placeholder, t, quiz = false, onVisibilityChange = () => {} }) {
-    Object.assign(this, { root, image, credit, placeholder, t, quiz, onVisibilityChange });
+  constructor({ root, image, credit, placeholder, t, quiz = false, onVisibilityChange = () => {},
+    releaseEnabled = WORD_IMAGES_RELEASE_ENABLED }) {
+    Object.assign(this, { root, image, credit, placeholder, t, quiz, onVisibilityChange, releaseEnabled });
     this.version = 0;
     this.source = null;
     this.loaded = false;
@@ -40,14 +48,16 @@ export class WordImageView {
   visible(visible) {
     const changed = this.loaded !== visible;
     this.loaded = visible;
-    this.root.hidden = !visible;
+    const placeholder = !visible && this.quiz && this.showPlaceholder;
+    this.root.hidden = !visible && !placeholder;
     this.image.hidden = !visible;
     if (this.credit) this.credit.hidden = !visible || !this.credit.children.length;
-    if (this.placeholder) this.placeholder.hidden = true;
+    if (this.placeholder) this.placeholder.hidden = !placeholder;
     if (changed) this.onVisibilityChange(visible);
   }
 
-  clear() {
+  clear({ placeholder = false } = {}) {
+    this.showPlaceholder = this.quiz && placeholder;
     ++this.version;
     this.source = null;
     this.image.onload = this.image.onerror = null;
@@ -58,9 +68,10 @@ export class WordImageView {
     this.visible(false);
   }
 
-  render(image, { enabled = true } = {}) {
-    const source = enabled ? wordImageSource(image) : null;
-    if (!source) { this.clear(); return false; }
+  render(image, { enabled = true, showPlaceholder = false } = {}) {
+    this.showPlaceholder = this.quiz && showPlaceholder;
+    const source = this.releaseEnabled === true && enabled ? wordImageSource(image) : null;
+    if (!source) { this.clear({ placeholder: showPlaceholder }); return false; }
     this.image.alt = label(this.t, this.quiz ? "wordImageQuizAlt" : "wordImageAlt", this.quiz ? "Image clue" : "Word illustration");
     this.image.referrerPolicy = "no-referrer";
     this.image.decoding = "async";
@@ -116,13 +127,14 @@ export class WordImageView {
   }
 }
 
-export function createWordImageView({ t, className = "entry-word-image", quiz = false, onVisibilityChange } = {}) {
+export function createWordImageView({ t, className = "entry-word-image", quiz = false, onVisibilityChange,
+  releaseEnabled = WORD_IMAGES_RELEASE_ENABLED } = {}) {
   const root = document.createElement("figure"), image = document.createElement("img"), credit = document.createElement("figcaption");
   root.className = className;
   image.className = "word-image-content";
   credit.className = "word-image-credit";
   root.append(image, credit);
-  return new WordImageView({ root, image, credit, t, quiz, onVisibilityChange });
+  return new WordImageView({ root, image, credit, t, quiz, onVisibilityChange, releaseEnabled });
 }
 
 export function wordImageRetryDelay(image, now = Date.now()) {
@@ -133,8 +145,9 @@ export function wordImageRetryDelay(image, now = Date.now()) {
 /** Poll only an active failed picture; hidden pages wait until visible again. */
 export class WordImageRetry {
   constructor({ canRun, retry, page = globalThis.document, now = () => Date.now(),
+    releaseEnabled = WORD_IMAGES_RELEASE_ENABLED,
     setTimer = (callback, delay) => setTimeout(callback, delay), clearTimer = timer => clearTimeout(timer) }) {
-    Object.assign(this, { canRun, retry, page, now, setTimer, clearTimer });
+    Object.assign(this, { canRun, retry, page, now, setTimer, clearTimer, releaseEnabled });
     this.version = 0;
     this.timerVersion = 0;
     this.onVisibility = () => {
@@ -161,7 +174,7 @@ export class WordImageRetry {
 
   schedule(image) {
     this.clear();
-    if (image?.status !== "unavailable" || !this.canRun()) return;
+    if (this.releaseEnabled !== true || image?.status !== "unavailable" || !this.canRun()) return;
     this.active = true;
     this.image = image;
     this.page?.addEventListener?.("visibilitychange", this.onVisibility);
@@ -169,13 +182,13 @@ export class WordImageRetry {
   }
 
   arm() {
-    if (!this.active || this.timer !== undefined || this.page?.visibilityState === "hidden") return;
+    if (this.releaseEnabled !== true || !this.active || this.timer !== undefined || this.page?.visibilityState === "hidden") return;
     const version = this.version;
     const timerVersion = this.timerVersion;
     this.timer = this.setTimer(() => {
       if (this.timerVersion !== timerVersion) return;
       this.timer = undefined;
-      if (!this.active || this.version !== version) return;
+      if (this.releaseEnabled !== true || !this.active || this.version !== version) return;
       if (!this.canRun()) { this.clear(); return; }
       if (this.page?.visibilityState === "hidden") return;
       const image = this.image;

@@ -1,5 +1,13 @@
 # Durable image retrieval and retries
 
+Image retrieval and automatic retries are globally suspended pending backend
+review. `SAYROVE_WORD_IMAGES_ENABLED=false` is the default. While paused, startup
+does not construct this service, start its worker, prune the cache, claim jobs,
+or read cached image bytes. The deployment migration also leaves this optional
+schema untouched. Existing cache rows, retry deadlines, leases and learner
+preferences are retained. The details below document the implementation kept
+for future explicit enablement.
+
 `src/word-image-jobs.js` wraps the network image service with a PostgreSQL cache and a retry worker. Both expanded vocabulary records and Quiz use the same per-tenant, per-point, sense-specific result. Pictures and intentional `not_needed` decisions survive process restarts. These operations do not update encounters, review evidence, mastery, activity or tenant content versions.
 
 Install the image schema explicitly after the ordinary backend migration:
@@ -9,7 +17,7 @@ node src/migration.js
 node src/word-image-jobs.js migrate
 ```
 
-The installer first checks the supported base schema, then uses a transaction and advisory lock. It creates `lm_word_images`, cleanup triggers and the independent `lm_word_image_migrations` marker (`word-images.v1`). It rejects partial installations and unknown markers. It does not alter the base or experimental migration revisions. Startup readiness must check `checkWordImageSchema(pool)`; application startup does not silently install tables.
+The installer first checks the supported base schema, then uses a transaction and advisory lock. It creates `lm_word_images`, cleanup triggers and the independent `lm_word_image_migrations` marker (`word-images.v1`). It rejects partial installations and unknown markers. It does not alter the base or experimental migration revisions. When globally enabled, startup readiness must check `checkWordImageSchema(pool)`; application startup does not silently install tables.
 
 The current subject-verification policy is `word-image-subject.v2`. The schema
 marker remains `word-images.v1`; the explicit installer adds a `policy_version`

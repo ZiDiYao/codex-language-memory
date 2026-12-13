@@ -200,6 +200,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         const point = await authorize();
         if (point.status === 'not_found') return send(response, 404, { error: 'not_found' });
         if (point.status !== 'found') throw new APIError(409, 'stale_question');
+        if (!wordImages) return send(response, 200, { status: 'ok', image: { status: 'disabled' } });
         if ((await call('settings')).word_images_enabled === false)
           return send(response, 200, { status: 'ok', image: { status: 'disabled' } });
         const controller = new AbortController();

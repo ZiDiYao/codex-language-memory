@@ -23,7 +23,7 @@ import { createActivityView } from "./activity-view.js";
 import { createLearningInstructionsEditor } from "./learning-instructions.js";
 import { HistoryPosition, historyFilterKey } from "./history-position.js";
 import { SavedCountLoader, savedCountScope } from "./saved-counts.js";
-import { createWordImageView, WordImageRetry } from './word-images.js';
+import { createWordImageView, WordImageRetry, WORD_IMAGES_RELEASE_ENABLED, wordImagesAvailable } from './word-images.js';
 
 
 const $ = (selector) => document.querySelector(selector);
@@ -617,7 +617,8 @@ function filters() {
 }
 function renderSettings() {
   $("#enabled").checked = settings.enabled;
-  $("#word-images-setting").hidden = settings?._capabilities?.word_images !== true;
+  $("#word-images-setting").hidden = !WORD_IMAGES_RELEASE_ENABLED || settings?._capabilities?.word_images !== true;
+  $("#word-images-enabled").disabled = !WORD_IMAGES_RELEASE_ENABLED;
   $("#word-images-enabled").checked = settings.word_images_enabled !== false;
   document.querySelectorAll('[name="enabled-type"]').forEach((input) => {
     input.checked = settings.enabled_types.includes(input.value);
@@ -634,7 +635,7 @@ function renderSettings() {
   refreshWordImages();
 }
 function wordImagesEnabled() {
-  return settings?._capabilities?.word_images === true && settings.word_images_enabled !== false
+  return wordImagesAvailable(settings)
     && $("#word-images-enabled").checked && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.();
 }
 function refreshWordImages() {
@@ -1158,6 +1159,7 @@ $("#enabled").addEventListener("change", (event) =>
   saveSettings({ enabled: event.target.checked }),
 );
 $("#word-images-enabled").addEventListener("change", (event) => {
+  if (!WORD_IMAGES_RELEASE_ENABLED) return;
   refreshWordImages();
   void saveSettings({ word_images_enabled: event.target.checked });
 });

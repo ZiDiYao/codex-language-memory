@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, loadWordImagesEnabled } from '../src/config.js';
 import { createEnricher } from '../src/providers/index.js';
 
 const base = {
@@ -8,6 +8,15 @@ const base = {
   AUTH_ISSUER: 'https://identity.example/', AUTH_AUDIENCE: 'memory',
   AUTH_JWKS_URL: 'https://identity.example/jwks',
 };
+
+test('word images are globally paused by default and require a strict explicit boolean', () => {
+  assert.equal(loadConfig(base).wordImagesEnabled, false);
+  assert.equal(loadConfig({ ...base, SAYROVE_WORD_IMAGES_ENABLED: 'false' }).wordImagesEnabled, false);
+  assert.equal(loadConfig({ ...base, SAYROVE_WORD_IMAGES_ENABLED: 'true' }).wordImagesEnabled, true);
+  assert.equal(loadWordImagesEnabled({}), false, 'deployment migrations share the same default');
+  for (const value of ['', 'TRUE', 'False', ' true ', 'yes', '1', true, false, 1, null])
+    assert.throws(() => loadConfig({ ...base, SAYROVE_WORD_IMAGES_ENABLED: value }), /SAYROVE_WORD_IMAGES_ENABLED must be true or false/u);
+});
 
 test('DeepSeek defaults to its documented model and uses only its own credential', () => {
   const config = loadConfig({ ...base, OPENAI_API_KEY: 'unrelated-openai', SAYROVE_ENRICHMENT_API_KEY: 'unrelated-generic' });

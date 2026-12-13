@@ -1,5 +1,22 @@
 # Vocabulary images
 
+Word images are globally paused while backend review is being prepared.
+`SAYROVE_WORD_IMAGES_ENABLED` defaults to `false` and accepts only the exact
+strings `true` or `false`. Leave it false until review is available. The backend
+does not construct the image classifiers, verifier or retrieval service, start
+image retries, search, download, or return cached image bytes while paused. The
+frontend shows its image placeholder. Existing image jobs, cached images and
+individual learner settings remain intact.
+The frontend has an independent release gate that defaults off; setting the
+backend flag alone does not re-enable visible images.
+
+An image endpoint still authenticates and authorizes its saved record or current
+Quiz question, then returns `{status: 'ok', image: {status: 'disabled'}}` without
+an image lookup, settings read or Quiz cue update. REST and MCP settings advertise
+`word_images: false`. Startup checks only the ordinary application schema while
+paused. The following retrieval details describe the retained implementation,
+which runs only after explicit backend enablement.
+
 `src/word-images.js` supplies one sense-specific picture to both Quiz and expanded vocabulary records. Pictures come from Wikimedia Commons; Sayrove does not generate image assets.
 
 The selected enrichment text provider can classify the exact `kind`, `language`, `title`, `sense_key` and `meaning`. It decides whether a literal picture would clarify that use and, if so, supplies up to two short English search queries. Abstract concepts, discourse markers, grammar, figurative meanings and uncertain decisions do not request a picture. Notes, full explanations, examples, chat context and learner identity are excluded from the classifier input and from public searches. The classifier only creates search terms, never image URLs. Without configured text-model credentials, a small explicit set of ordinary concrete English subjects and everyday actions can still be searched; other unknown terms remain unavailable.
@@ -35,10 +52,10 @@ Inject `fetchImpl`, `classifier`, `candidateVerifier`, `now`, deadline and cache
 
 `GET /v1/points/{record_id}/image` authorizes the saved record and looks up its exact sense. `GET /v1/quiz/sessions/{session_id}/questions/{question_id}/image` authorizes the current, unanswered image question. Both return `{status: 'ok', image: result}` and recheck the record/question and current preference after retrieval. Missing or foreign records return 404; edited or advanced questions return 409. Requests accept identifiers only, never client-supplied search terms or image URLs. Network work runs outside database transactions.
 
-`word_images_enabled` defaults to `true` in existing accounts and persists with the other learner settings. `/v1/settings` advertises `word_images` support. Turning the setting off suppresses lookups and hides pictures in both Quiz and expanded records. It does not disable recording or remove vocabulary. Desktop/MCP and Web use the same authenticated backend; unsupported older servers hide this setting.
+`word_images_enabled` defaults to `true` in existing accounts and persists with the other learner settings. It is subordinate to the global backend flag; no account can override the pause. When the backend is enabled, `/v1/settings` advertises `word_images` support. Turning the learner setting off suppresses lookups and hides pictures in both Quiz and expanded records. It does not disable recording or remove vocabulary. Desktop/MCP and Web use the same authenticated backend; unsupported older servers hide this setting.
 
 The UI fetches pictures asynchronously when a word is expanded or an image question appears. It keeps the sentence and meaning usable while loading and omits an empty frame on skipped or failed lookups. Ready images show source, author and license; Quiz uses generic accessibility text and source labels. Question, account, source and preference changes fence late responses. The Quiz stores only served cue availability in its existing prompt, never thumbnail bytes, and image retrieval does not submit an answer or create a learning encounter.
 
 ## Durable retry deployment
 
-Production runs `node src/deploy-migrate.js` before startup. It applies the base migration and then installs the separate `word-images.v1` schema; experimental schemas are not installed. The application checks both schemas before accepting traffic. See [Durable image retries](WORD_IMAGE_JOBS.md) for backoff, retention and worker behavior.
+Production runs `node src/deploy-migrate.js` before startup. It applies the base migration and, only when the global image flag is true, installs the separate `word-images.v1` schema. Paused deployments leave the image schema and cache untouched. Experimental schemas are not installed. Enabled applications check both schemas before accepting traffic. See [Durable image retries](WORD_IMAGE_JOBS.md) for retained backoff, retention and worker behavior.

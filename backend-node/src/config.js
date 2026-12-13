@@ -32,6 +32,14 @@ function webOrigins(value, allowLocal) {
   return Object.freeze([...new Set(origins)]);
 }
 
+/** Global image retrieval stays paused until explicitly enabled after review. */
+export function loadWordImagesEnabled(environment = process.env) {
+  const value = environment.SAYROVE_WORD_IMAGES_ENABLED;
+  if (value === undefined) return false;
+  if (value !== 'true' && value !== 'false') throw new Error('SAYROVE_WORD_IMAGES_ENABLED must be true or false');
+  return value === 'true';
+}
+
 export function loadConfig(environment = process.env) {
   const required = ["DATABASE_URL", "PUBLIC_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "AUTH_JWKS_URL"];
   const missing = required.filter((key) => !environment[key]);
@@ -39,6 +47,7 @@ export function loadConfig(environment = process.env) {
   const insecure = (environment.CLOUD_ALLOW_INSECURE_LOCAL ?? "false").toLowerCase();
   if (!["true", "false"].includes(insecure)) throw new Error("CLOUD_ALLOW_INSECURE_LOCAL must be true or false");
   const allowInsecureLocal = insecure === "true";
+  const wordImagesEnabled = loadWordImagesEnabled(environment);
   const webAllowedOrigins = webOrigins(environment.WEB_ALLOWED_ORIGINS ?? "", allowInsecureLocal);
   const databaseUrl = environment.DATABASE_URL;
   if (typeof databaseUrl !== "string" || !/^(?:postgres|postgresql|postgresql\+psycopg):\/\//.test(databaseUrl))
@@ -105,7 +114,7 @@ export function loadConfig(environment = process.env) {
   if (speechRawRegion != null && typeof speechRawRegion !== 'string') throw new Error('AZURE_SPEECH_REGION must name a region');
   const speechRegion = speechRawRegion?.trim() || null;
   if (speechProvider === 'azure') validateAzure({ apiKey: speechApiKey, region: speechRegion, voice: speechVoice, baseUrl: speechBaseUrl });
-  return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl,
+  return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl, wordImagesEnabled,
     speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl, speechAppId, speechRegion,
     databaseUrl, publicUrl, authIssuer, authAudience, authJwksUrl,
     requiredScopes: Object.freeze(requiredScopes), allowInsecureLocal, webAllowedOrigins,

@@ -5,7 +5,7 @@ import { sceneLabel, sceneSelection } from "./scene-model.js";
 import { QuizRun, QUIZ_MODES, QUIZ_CUES, QUIZ_KINDS, QUIZ_DIFFICULTIES, quizSelection } from "./quiz-model.js";
 import { QuizSuccessSound } from "./quiz-sound.js";
 import { QuizProgress } from "./quiz-progress.js";
-import { WordImageView, WordImageRetry, wordImageSource } from "./word-images.js";
+import { WordImageView, WordImageRetry, wordImageSource, WORD_IMAGES_RELEASE_ENABLED } from "./word-images.js";
 
 const modeKeys = { random: "quizRandom", image: "quizImage", audio: "quizAudio", meaning: "quizMeaning", combined: "quizCombined" };
 const difficultyKeys = ["quizDifficultyEasy", "quizDifficultyBalanced", "quizDifficultyChallenging", "quizDifficultyHardest"];
@@ -15,7 +15,7 @@ const difficultyExamples = ["Sa__ove", "Sa___ve", "S_____e", "_______"];
 export class QuizDialog {
   constructor(root, helpers) {
     this.root = root;
-    Object.assign(this, { getSource: () => 0, stopAudio: () => {}, imagesEnabled: () => true, ...helpers });
+    Object.assign(this, { getSource: () => 0, stopAudio: () => {}, imagesEnabled: () => true, imagesReleaseEnabled: () => WORD_IMAGES_RELEASE_ENABLED, ...helpers });
     this.pick = (name) => root.querySelector(`#quiz-${name}`);
     this.view = "setup";
     this.mode = "random";
@@ -595,7 +595,7 @@ export class QuizDialog {
   renderQuestionMode() {
     const question = this.run.session?.question;
     if (!question) return;
-    const modes = (question.modes || [question.mode]).flatMap((mode) => (mode === "image" && !this.imageView?.loaded)
+    const modes = (question.modes || [question.mode]).flatMap((mode) => (mode === "image" && !this.imageView?.loaded && !this.imageView?.showPlaceholder)
       || (mode === "audio" && !this.canPlayQuestionAudio())
       ? question.prompt?.meaning ? ["meaning"] : [] : [mode]);
     this.pick("question-mode").textContent = [...new Set(modes)].map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
@@ -611,16 +611,20 @@ export class QuizDialog {
     this.imageRequest = null;
   }
 
+  imageFeatureEnabled() {
+    return (this.imagesReleaseEnabled?.() ?? WORD_IMAGES_RELEASE_ENABLED) === true;
+  }
+
   canRetryQuestionImage() {
     const session = this.run.session, question = session?.question;
-    return this.imagesEnabled?.() !== false && this.view === "round" && this.root.open && !this.root.dataset.closing
+    return this.imageFeatureEnabled() && this.imagesEnabled?.() !== false && this.view === "round" && this.root.open && !this.root.dataset.closing
       && session?.status === "active" && session.phase === "question" && question
       && (question.modes || [question.mode]).includes("image")
       && this.questionImageKey === JSON.stringify([this.getSource(), session.id, question.id]);
   }
 
   scheduleQuestionImageRetry(image) {
-    this.imageRetry ||= new WordImageRetry({ canRun: () => this.canRetryQuestionImage(), retry: () => {
+    this.imageRetry ||= new WordImageRetry({ releaseEnabled: this.imageFeatureEnabled(), canRun: () => this.canRetryQuestionImage(), retry: () => {
       if (!this.canRetryQuestionImage()) return;
       this.questionImage = null;
       this.questionImageAttempted = false;
@@ -633,7 +637,7 @@ export class QuizDialog {
 
   renderQuestionImage(question, prompt) {
     const session = this.run.session, source = this.getSource();
-    const enabled = this.imagesEnabled?.() !== false;
+    const enabled = this.imageFeatureEnabled() && this.imagesEnabled?.() !== false;
     if (!enabled || !(question.modes || [question.mode]).includes("image")) {
       this.clearQuestionImage();
       this.renderImage(null);
@@ -661,7 +665,7 @@ export class QuizDialog {
     this.questionImageAttempted = true;
     const version = this.questionImageVersion;
     const current = () => this.questionImageVersion === version && this.questionImageKey === key
-      && source === this.getSource() && this.imagesEnabled?.() !== false
+      && source === this.getSource() && this.imageFeatureEnabled() && this.imagesEnabled?.() !== false
       && this.view === "round" && this.root.open && !this.root.dataset.closing
       && this.run.session?.phase === "question"
       && this.run.session?.id === session.id && this.run.session?.question?.id === question.id;
@@ -690,8 +694,11 @@ export class QuizDialog {
   renderImage(image) {
     this.imageView ||= new WordImageView({ root: this.pick("image"), image: this.pick("image-content"),
       credit: this.pick("image-credit"), placeholder: this.pick("image-placeholder"), t: this.t, quiz: true,
-      onVisibilityChange: () => this.renderQuestionMode() });
-    this.imageView.render(image, { enabled: this.imagesEnabled?.() !== false });
+      releaseEnabled: this.imageFeatureEnabled(), onVisibilityChange: () => this.renderQuestionMode() });
+    const session = this.run.session, question = session?.question;
+    const showPlaceholder = !this.imageFeatureEnabled() && this.view === "round" && session?.status === "active"
+      && (question?.modes || [question?.mode]).includes("image");
+    this.imageView.render(image, { enabled: this.imageFeatureEnabled() && this.imagesEnabled?.() !== false, showPlaceholder });
     this.renderQuestionMode();
   }
 

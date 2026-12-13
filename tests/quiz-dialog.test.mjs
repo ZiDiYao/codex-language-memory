@@ -23,7 +23,7 @@ class Node {
 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
-function fixture() {
+function fixture({ imageReleaseEnabled = true } = {}) {
   const nodes = new Map(), dialog = Object.create(QuizDialog.prototype);
   const pick = (name) => { if (!nodes.has(name)) nodes.set(name, new Node()); return nodes.get(name); };
   globalThis.document = { createElement: (tag) => new Node(tag) };
@@ -36,6 +36,7 @@ function fixture() {
     dates: { from: "", through: "" }, sceneCatalog: [],
     getSource: () => source, t: (key, params = {}) => (messages.en[key] || key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? ""),
     run: { session: null, busy: false, error: null },
+    imagesReleaseEnabled: () => imageReleaseEnabled,
     renderModes() {}, updateControls() {},
   });
   return { dialog, pick, source: (value) => { source = value; } };
@@ -968,4 +969,69 @@ test("old audio rounds honor current per-language capabilities through relabel a
   capabilities = undefined;
   dialog.renderRun();
   assert.equal(pick("play-audio").hidden && pick("play-audio").disabled, true);
+});
+
+test("paused Quiz image cues retain the original placeholder and never use embedded ready images or fetch/retry", async () => {
+  const { dialog, pick } = fixture();
+  delete dialog.imagesReleaseEnabled; // Exercise the public release default, independently of stale settings.
+  const staleSettings = { _capabilities: { word_images: true }, word_images_enabled: true };
+  dialog.imagesEnabled = () => staleSettings._capabilities.word_images && staleSettings.word_images_enabled;
+  let calls = 0;
+  dialog.api = async () => { calls++; throw new Error("No image request is allowed while paused"); };
+  dialog.run.session = session();
+  const prompt = dialog.run.session.question.prompt;
+  Object.defineProperty(prompt, "image", { get() { throw new Error("An embedded ready image must not even be inspected while paused"); } });
+  dialog.questionImage = { status: "ready", url: "https://upload.wikimedia.org/wikipedia/commons/a/ab/Cat.jpg" };
+  dialog.renderRun();
+  await Promise.resolve();
+  assert.equal(calls, 0);
+  assert.equal(dialog.questionImage, null);
+  assert.equal(dialog.imageRequest, null);
+  assert.equal(dialog.canRetryQuestionImage(), false);
+  dialog.scheduleQuestionImageRetry({ status: "unavailable" });
+  assert.equal(dialog.imageRetry.active, false);
+  assert.equal(dialog.imageRetry.timer, undefined);
+  assert.equal(pick("image").hidden, false);
+  assert.equal(pick("image-placeholder").hidden, false);
+  assert.equal(pick("image-content").hidden, true);
+  assert.equal(pick("image-content").src, undefined);
+  assert.equal(pick("image-content").onload, null);
+  assert.equal(pick("image-credit").hidden, true);
+  assert.equal(pick("image-credit").children.length, 0);
+  assert.equal(pick("question-mode").textContent, messages.en.quizImage);
+  assert.equal(pick("meaning").hidden, false);
+  dialog.renderImage({ status: "ready", data_url: "data:image/png;base64,aGVsbG8=" });
+  assert.equal(pick("image-content").src, undefined, "direct cached-ready rendering is gated too");
+  dialog.renderRun();
+  assert.equal(calls, 0, "relabel and rerender cannot restart image work");
+  dialog.run.session = session({ question: { id: "context-only", mode: "meaning", modes: ["meaning"], prompt: { meaning: "Existing clue" } } });
+  dialog.renderRun();
+  assert.equal(pick("image").hidden, true);
+  assert.equal(pick("image-placeholder").hidden, true);
+  assert.equal(calls, 0);
+  assert.equal(staleSettings.word_images_enabled, true);
+});
+
+test("pausing an already loaded or pending Quiz image clears sources and ignores late callbacks/responses", async () => {
+  for (const state of ["loaded", "pending"]) {
+    const { dialog, pick } = fixture();
+    const pending = deferred();
+    dialog.api = () => pending.promise;
+    dialog.run.session = session();
+    if (state === "loaded") dialog.run.session.question.prompt.image = { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" };
+    dialog.renderRun();
+    const request = dialog.imageRequest, load = pick("image-content").onload;
+    if (load) load();
+    dialog.imagesReleaseEnabled = () => false;
+    dialog.renderRun();
+    load?.();
+    pending.resolve({ status: "ok", image: { status: "ready", data_url: "data:image/png;base64,aGVsbG8=" } });
+    await request;
+    assert.equal(pick("image").hidden, false, state);
+    assert.equal(pick("image-placeholder").hidden, false, state);
+    assert.equal(pick("image-content").src, undefined, state);
+    assert.equal(pick("image-content").hidden, true, state);
+    assert.equal(pick("image-credit").children.length, 0, state);
+    assert.equal(dialog.imageView.loaded, false, state);
+  }
 });

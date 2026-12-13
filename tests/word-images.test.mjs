@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { WordImageView, WordImageRetry, wordImageRetryDelay, wordImageSource, createWordImageView } from "../web/word-images.js";
+import { WordImageView, WordImageRetry, wordImageRetryDelay, wordImageSource, createWordImageView, WORD_IMAGES_RELEASE_ENABLED, wordImagesAvailable } from "../web/word-images.js";
 import { createCloudTransport } from "../web/cloud-transport.js";
 
 class Node {
@@ -18,7 +18,7 @@ const ready = (patch = {}) => ({ status: "ready", data_url: data,
   license_url: "https://creativecommons.org/licenses/by-sa/4.0/", ...patch });
 function fixture(quiz = false) {
   globalThis.document = { createElement: tag => new Node(tag) };
-  const changes = [], view = createWordImageView({ quiz, onVisibilityChange: visible => changes.push(visible) });
+  const changes = [], view = createWordImageView({ quiz, releaseEnabled: true, onVisibilityChange: visible => changes.push(visible) });
   return { view, changes };
 }
 
@@ -120,7 +120,7 @@ function retryFixture(retry) {
   let sequence = 0, allowed = true, calls = 0;
   const page = { visibilityState: "visible", addEventListener(_, callback) { listeners.add(callback); },
     removeEventListener(_, callback) { listeners.delete(callback); } };
-  const scheduler = new WordImageRetry({ canRun: () => allowed, retry: () => { calls++; return retry?.(scheduler); },
+  const scheduler = new WordImageRetry({ releaseEnabled: true, canRun: () => allowed, retry: () => { calls++; return retry?.(scheduler); },
     page, now: () => Date.parse("2026-12-13T17:00:00Z"),
     setTimer: (callback, delay) => { timers.set(++sequence, { callback, delay }); return sequence; },
     clearTimer: timer => timers.delete(timer) });
@@ -200,4 +200,63 @@ test("a retry transport failure schedules another bounded retry while the pictur
   assert.equal(f.timers.size, 1);
   assert.equal([...f.timers.values()][0].delay, 60_000);
   f.scheduler.clear();
+});
+
+test("the release pause overrides stale image capabilities and saved preferences without altering them", () => {
+  const settings = { _capabilities: { word_images: true }, word_images_enabled: true };
+  assert.equal(WORD_IMAGES_RELEASE_ENABLED, false);
+  assert.equal(wordImagesAvailable(settings), false);
+  assert.equal(settings.word_images_enabled, true);
+  assert.equal(settings._capabilities.word_images, true);
+});
+
+test("default image views never assign a source or credit while paused, and Quiz alone can retain a placeholder", () => {
+  globalThis.document = { createElement: tag => new Node(tag) };
+  const card = createWordImageView();
+  assert.equal(card.render(ready(), { enabled: true }), false);
+  assert.equal(card.root.hidden, true);
+  assert.equal(card.image.hidden, true);
+  assert.equal(card.image.src, undefined);
+  assert.equal(card.image.onload, null);
+  assert.equal(card.credit.children.length, 0);
+  const root = new Node(), image = new Node("img"), credit = new Node(), placeholder = new Node();
+  const quiz = new WordImageView({ root, image, credit, placeholder, quiz: true });
+  assert.equal(quiz.render(ready(), { enabled: true, showPlaceholder: true }), false);
+  assert.equal(root.hidden, false);
+  assert.equal(placeholder.hidden, false);
+  assert.equal(image.hidden, true);
+  assert.equal(image.src, undefined);
+  assert.equal(credit.hidden, true);
+  assert.equal(credit.children.length, 0);
+  quiz.render(ready(), { enabled: true });
+  assert.equal(root.hidden, true, "a non-image cue must not leave an image placeholder");
+  assert.equal(placeholder.hidden, true);
+});
+
+test("the release pause clears an already cached view and blocks a legacy load callback", () => {
+  const { view } = fixture();
+  view.render(ready());
+  const oldLoad = view.image.onload;
+  oldLoad();
+  view.releaseEnabled = WORD_IMAGES_RELEASE_ENABLED;
+  view.render(ready(), { enabled: true });
+  oldLoad();
+  assert.equal(view.root.hidden, true);
+  assert.equal(view.loaded, false);
+  assert.equal(view.image.src, undefined);
+  assert.equal(view.credit.children.length, 0);
+});
+
+test("default paused retries never arm timers or visibility listeners even for stale enabled callers", () => {
+  let timers = 0, listeners = 0, requests = 0;
+  const retry = new WordImageRetry({ canRun: () => true, retry: () => requests++,
+    page: { visibilityState: "visible", addEventListener() { listeners++; }, removeEventListener() {} },
+    setTimer() { timers++; return 1; }, clearTimer() {} });
+  retry.schedule({ status: "unavailable", retry_after: "2026-12-13T17:00:00Z" });
+  retry.onVisibility();
+  retry.arm();
+  assert.equal(timers, 0);
+  assert.equal(listeners, 0);
+  assert.equal(requests, 0);
+  assert.equal(retry.active, false);
 });
