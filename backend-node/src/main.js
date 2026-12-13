@@ -8,7 +8,7 @@ import { createEnricher } from "./providers/index.js";
 import { Repository } from "./repository.js";
 import { createSpeechService } from "./speech.js";
 import { startQuizWorker } from "./quiz.js";
-import { createWordImageClassifier, createWordImageService } from './word-images.js';
+import { createWordImageClassifier, createWordImageCandidateVerifier, createWordImageService } from './word-images.js';
 import { createPersistentWordImageService, checkWordImageSchema } from './word-image-jobs.js';
 
 export async function start(environment = process.env) {
@@ -16,9 +16,10 @@ export async function start(environment = process.env) {
   const provider = createEnricher({ provider: config.enrichmentProvider, apiKey: config.enrichmentApiKey,
     model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined });
   const pool = createPool(config.databaseUrl);
+  const imageProvider = { provider: config.enrichmentProvider, apiKey: config.enrichmentApiKey,
+    model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined };
   const wordImages = createPersistentWordImageService({ pool, service: createWordImageService({
-    classifier: createWordImageClassifier({ provider: config.enrichmentProvider, apiKey: config.enrichmentApiKey,
-      model: config.enrichmentModel, baseUrl: config.enrichmentBaseUrl ?? undefined }) }) });
+    classifier: createWordImageClassifier(imageProvider), candidateVerifier: createWordImageCandidateVerifier(imageProvider) }) });
   const speech = createSpeechService({ provider: config.speechProvider, apiKey: config.speechApiKey, appId: config.speechAppId,
     model: config.speechModel, voice: config.speechVoice, region: config.speechRegion, baseUrl: config.speechBaseUrl ?? undefined });
   const readiness = async () => await checkSchema(pool) && await checkWordImageSchema(pool);

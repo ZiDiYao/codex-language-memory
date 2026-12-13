@@ -87,7 +87,7 @@ function isolatedStorage() {
   };
 }
 
-async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = async () => true, webAllowedOrigins = "" } = {}) {
+async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = async () => true, webAllowedOrigins = "", speech } = {}) {
   let jwksRequests = 0;
   const jwks = createServer((request, response) => {
     jwksRequests++;
@@ -104,7 +104,7 @@ async function fixture(t, { repositoryFactory = isolatedStorage(), readiness = a
     AUTH_ISSUER: issuer, AUTH_AUDIENCE: base + "/mcp", AUTH_JWKS_URL: issuer + "jwks.json", CLOUD_ALLOW_INSECURE_LOCAL: "true",
     WEB_ALLOWED_ORIGINS: webAllowedOrigins });
   const logs = [];
-  handler = createApp({ config, repositoryFactory, readiness, logger: { error: (code) => logs.push(code) } });
+  handler = createApp({ config, repositoryFactory, readiness, speech, logger: { error: (code) => logs.push(code) } });
   async function token(subject = "alice", overrides = {}, { privateKey = keyPair.privateKey, header = {} } = {}) {
     return new SignJWT({ iss: issuer, sub: subject, aud: config.authAudience, exp: Math.floor(Date.now() / 1000) + 300,
       iat: Math.floor(Date.now() / 1000) - 1, scope: "memory:read memory:write", ...overrides })
@@ -691,4 +691,24 @@ test('REST and MCP settings support supplementary English instructions with part
   assert.equal(cleared.body.ui_language, 'zh');
   for (const value of ['😀'.repeat(1501), '\u0000', '\ud800'])
     assert.equal((await service.call('/v1/settings', { method: 'PATCH', body: { english_learning_instructions: value } })).status, 422);
+});
+
+
+test("REST and MCP advertise the actual configured speech languages without granting missing capabilities", async t => {
+  for (const [speech, expected] of [
+    [undefined, []],
+    [{ enabled: false, supportedLanguages: ["en"] }, []],
+    [{ enabled: true, supportedLanguages: ["en"] }, ["en"]],
+    [{ enabled: true, supportedLanguages: ["zh", "en", "ko"] }, ["zh", "en", "ko"]],
+    [{ enabled: true, supportedLanguages: null }, null],
+    [{ enabled: true }, []],
+  ]) {
+    const service = await fixture(t, { speech });
+    const rest = await service.call("/v1/settings");
+    assert.equal(rest.status, 200);
+    assert.deepEqual(rest.body._capabilities.speech_languages, expected);
+    const rpc = await service.rpc("tools/call", { name: "get_settings", arguments: {} });
+    assert.equal(rpc.status, 200);
+    assert.deepEqual(rpc.body.result.structuredContent._capabilities.speech_languages, expected);
+  }
 });

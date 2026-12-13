@@ -4,26 +4,32 @@
 
 The selected enrichment text provider can classify the exact `kind`, `language`, `title`, `sense_key` and `meaning`. It decides whether a literal picture would clarify that use and, if so, supplies up to two short English search queries. Abstract concepts, discourse markers, grammar, figurative meanings and uncertain decisions do not request a picture. Notes, full explanations, examples, chat context and learner identity are excluded from the classifier input and from public searches. The classifier only creates search terms, never image URLs. Without configured text-model credentials, a small explicit set of ordinary concrete English subjects and everyday actions can still be searched; other unknown terms remain unavailable.
 
-The Commons [search generator](https://www.mediawiki.org/wiki/API:Search) and [imageinfo module](https://www.mediawiki.org/wiki/API:Imageinfo) return at most five candidates per query, with thumbnail dimensions and attribution metadata. Candidate descriptions must contain every descriptive query token. Only attributed CC BY, CC BY-SA, CC0 and public-domain pictures with a Creative Commons license link are accepted. Metadata that identifies an AI-generated asset is rejected. Metadata filtering is conservative and cannot guarantee semantic relevance or detect every mislabeled asset; no result is preferable to a known wrong sense.
+The Commons [search generator](https://www.mediawiki.org/wiki/API:Search) and [imageinfo module](https://www.mediawiki.org/wiki/API:Imageinfo) return at most five candidates per query, with thumbnail dimensions and attribution metadata. Two searches run concurrently, and duplicate source pages are removed. Only attributed CC BY, CC BY-SA, CC0 and public-domain pictures with a Creative Commons license link are accepted. Metadata that identifies an AI-generated asset is rejected.
+
+One additional call to the configured text provider verifies the remaining candidates against the exact meaning. It receives at most ten generated candidate IDs and bounded plain-text titles, descriptions and categories; it receives no media URLs, notes, examples, full explanations or chat context. The metadata is treated as untrusted data. It must establish the intended meaning as the principal depicted subject: a pub named The Bunch of Grapes cannot illustrate the fruit, an Apple logo cannot illustrate an apple, and a financial bank cannot illustrate a river bank. Title or category word matches alone are insufficient. The verifier ranks at most three supplied IDs; unknown or duplicate IDs, malformed output, refusal, uncertainty and timeout fail closed. Only approved candidates may be downloaded. This is metadata verification, not pixel inspection, so mislabeled metadata can still mislead it. Missing a picture is preferable to showing an unsupported subject.
+
+Before semantic verification, conservative guards also reject incidental venues, logos and portraits when they do not match the intended subject. Without a configured verifier, only the explicit concrete English fallback vocabulary is eligible, all descriptive query tokens must appear in the title or description, and category membership cannot establish relevance. A ready result carries `verification_policy: 'word-image-subject.v2'` only after these subject checks; the durable cache rejects old ready results without this policy tag.
 
 Only HTTPS thumbnails on `upload.wikimedia.org/wikipedia/commons/` or `thumb.wikimedia.org/wikipedia/commons/` are downloaded. The latter is now returned by the Commons API; its known `utm_source`, `utm_campaign` and `utm_content` parameters are stripped. Other query parameters are rejected. Redirects, SVG, unsupported MIME types, invalid raster signatures and files exceeding 1 MiB are rejected. JSON metadata is limited to 512 KiB. The returned `data_url` embeds the downloaded JPEG, PNG or WebP, so the existing Web and MCP image CSPs need no remote image exception. The image result also includes the original URL, Commons source page, plain-text author, license and license link. Credit should remain visible next to the picture. `alt` is the generic `Visual clue`; it does not put the target spelling into the Quiz accessibility text.
 
-Classification, search and thumbnail download share one eight-second deadline. Failure or timeout returns `{status: 'unavailable'}`; an intentional nonvisual decision returns `{status: 'not_needed'}`. Clients should omit the picture area for either result and retain the ordinary sentence/meaning cue. These outcomes do not create learning encounters or assessments.
+Classification, concurrent searches, one semantic verification and thumbnail download share one twelve-second deadline. Failure or timeout returns `{status: 'unavailable'}`; an intentional nonvisual decision returns `{status: 'not_needed'}`. Clients should omit the picture area for either result and retain the ordinary sentence/meaning cue. These outcomes do not create learning encounters or assessments.
 
 The in-process cache keys the exact word and meaning, shares pending requests, and keeps up to 64 results within a 20 MiB data budget. Ready and intentional nonvisual results expire after one day; unavailable results expire after 30 seconds to permit recovery. Editing the title or meaning changes the key. Restarting the service clears the cache. Caller cancellation leaves a shared request alive for another consumer. The service performs no database writes.
 
 ```js
-const classifier = createWordImageClassifier({
+const textOptions = {
   provider: config.enrichmentProvider,
   apiKey: config.enrichmentApiKey,
   model: config.enrichmentModel,
   baseUrl: config.enrichmentBaseUrl ?? undefined,
-});
-const images = createWordImageService({ classifier });
+};
+const classifier = createWordImageClassifier(textOptions);
+const candidateVerifier = createWordImageCandidateVerifier(textOptions);
+const images = createWordImageService({ classifier, candidateVerifier });
 const result = await images.lookup(point);
 ```
 
-Inject `fetchImpl`, `classifier`, `now`, deadline and cache limits in isolated tests. `node --test test/word-images.test.js` verifies semantic skipping, sense matching, attribution, source and byte validation, cache invalidation, coalescing, cancellation, provider contracts and timeouts without contacting any provider or writing learner data.
+Inject `fetchImpl`, `classifier`, `candidateVerifier`, `now`, deadline and cache limits in isolated tests. `node --test test/word-images.test.js` verifies semantic skipping, main-subject matching, fruit versus venue/logo and river versus financial bank regressions, deduplicated single-call verification, uncertain result rejection, attribution, source and byte validation, cache invalidation, coalescing, cancellation, provider contracts and timeouts without contacting any provider or writing learner data.
 
 ## Application integration
 

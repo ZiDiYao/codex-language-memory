@@ -17,6 +17,7 @@ import { request, saveDownload, capabilities, openExternal, openFeedback, setAcc
 import { FeedbackContact } from "./feedback-contact.js";
 import { createLocalProfile, accountCanRead } from "./local-profile.js";
 import { PronunciationController } from "./pronunciation.js";
+import { speechSupportsLanguage, renderSpeechButton } from "./speech-capabilities.js";
 import { ActivityController, isStudyClick } from "./activity.js";
 import { createActivityView } from "./activity-view.js";
 import { createLearningInstructionsEditor } from "./learning-instructions.js";
@@ -68,8 +69,9 @@ let speechButton;
 let speechActivityPhase;
 const pronunciation = new PronunciationController({
   sourceMode: globalThis.languageMemoryHost ? "data" : "blob",
-  canPlay: () => speechAvailable() && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(),
+  canPlay: (recordId) => speechRecordAvailable(recordId),
   requestAudio: async (recordId) => {
+    if (!speechRecordAvailable(recordId)) throw new Error("speechLanguageUnavailable");
     const source = sourceRevision;
     const session = quizAudioButton?.isConnected && quizAudioButton.dataset.recordId === String(recordId)
       ? quizDialog?.run.session : null;
@@ -113,19 +115,29 @@ const pronunciation = new PronunciationController({
     notice(errorKey(error), true, {}, 2000);
   },
 });
-function speechAvailable() { return available.speech && settings?._capabilities?.cloud_speech === true; }
+function speechAvailable(language) {
+  return available.speech && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.()
+    && speechSupportsLanguage(settings?._capabilities, language);
+}
+function speechRecordAvailable(recordId) {
+  const question = quizAudioButton?.isConnected && quizAudioButton.dataset.recordId === String(recordId)
+    ? quizDialog?.run.session?.question : null;
+  const language = question?.record_id === recordId ? question.language : editors.get(recordId)?.visibleRecord?.language;
+  return speechAvailable(language);
+}
 function pronunciationDisclosureKey() {
   return settings?._capabilities?.speech_attribution === "oxford" ? "pronunciationOxfordDisclosure" : "pronunciationDisclosure";
 }
 function renderSpeechAvailability() {
-  const enabled = speechAvailable();
-  if (!enabled) pronunciation.stop();
+  if (pronunciation.current && !speechRecordAvailable(pronunciation.current.recordId)) pronunciation.stop();
   document.querySelectorAll(".entry-listen").forEach((button) => {
-    button.hidden = !enabled;
+    renderSpeechButton(button, settings?._capabilities, button.dataset.speechLanguage,
+      { enabled: available.speech && !accountPaused && !accountDraftBlocked && !runtime?.isPaused?.(), busy: button.dataset.speechBusy === "true" });
     button.dataset.tooltip = pronunciationDisclosureKey();
     button.title = t(pronunciationDisclosureKey());
     button.setAttribute("aria-label", `${t("listen")} (${t(pronunciationDisclosureKey())})`);
   });
+  if (quizDialog?.run.session) quizDialog.renderRun();
 }
 let selectedLanguage = "";
 let selectedKind = "";
@@ -263,7 +275,9 @@ quizDialog = new QuizDialog($("#quiz-dialog"), {
   t, api, getLocale: () => locale, getCatalog: () => catalog, getFilters: filters,
   languageName, flushEditors, getSource: () => sourceRevision,
   imagesEnabled: wordImagesEnabled,
+  supportsAudio: (question) => speechAvailable(question?.language),
   playAudio: (recordId, button) => {
+    if (!speechAvailable(quizDialog?.run.session?.question?.language)) return;
     quizAudioButton = button;
     button.dataset.recordId = String(recordId);
     return pronunciation.toggle(recordId);
@@ -502,9 +516,7 @@ function applyLocale() {
   document.querySelectorAll("[data-tooltip]").forEach((node) => {
     node.title = t(node.dataset.tooltip);
   });
-  document.querySelectorAll(".entry-listen").forEach((node) => {
-    node.setAttribute("aria-label", `${t("listen")} (${t(pronunciationDisclosureKey())})`);
-  });
+  renderSpeechAvailability();
   document.querySelectorAll("[data-language]").forEach((node) => {
     node.textContent = languageName(node.dataset.language);
   });
@@ -690,10 +702,11 @@ function card(record, expanded = false) {
   listenButton.setAttribute("aria-pressed", "false");
   listenButton.dataset.tooltip = pronunciationDisclosureKey();
   listenButton.title = t(pronunciationDisclosureKey());
-  listenButton.hidden = !speechAvailable();
+  renderSpeechButton(listenButton, settings?._capabilities, record.language, { enabled: speechAvailable(record.language) });
   listenButton.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    if (!speechRecordAvailable(record.id) || listenButton.disabled) return;
     pronunciation.toggle(record.id);
   });
   const preview = element("p", undefined, "entry-preview");
@@ -707,6 +720,8 @@ function card(record, expanded = false) {
   heading.append(titleGroup, actions, element("span", undefined, "entry-chevron"));
   summary.append(heading, preview, enrichment, metadata);
   function renderSummary(point) {
+    renderSpeechButton(listenButton, settings?._capabilities, point.language,
+      { enabled: speechAvailable(point.language), busy: listenButton.dataset.speechBusy === "true" });
     const presentation = enrichmentSummary(point);
     const fullTitle = presentation.title || t("untitledNote");
     title.textContent = fullTitle;
@@ -740,7 +755,9 @@ function card(record, expanded = false) {
     isCurrent: () => !accountPaused && !accountDraftBlocked && editors.get(record.id) === editor,
     onChange: (updated) => { pronunciation.stop(updated.id); displayed.set(updated.id, updated); renderSummary(updated); void entryImages.get(updated.id)?.refresh(); },
     onDeleting: (busy) => {
-      for (const button of [favoriteButton, deleteButton, listenButton]) button.disabled = busy;
+      for (const button of [favoriteButton, deleteButton]) button.disabled = busy;
+      renderSpeechButton(listenButton, settings?._capabilities, editor.visibleRecord.language,
+        { enabled: speechAvailable(editor.visibleRecord.language), busy });
       renderDeleteAction(deleteButton, t, title.textContent, busy);
       if (busy) pronunciation.stop(record.id);
     },
@@ -1299,6 +1316,7 @@ if (localAccount) {
         learningInstructions.invalidate();
       }
       accountPaused = next;
+      renderSpeechAvailability();
       refreshWordImages();
       $("#records-panel").inert = next && !accountDraftBlocked;
       $("#settings-open").disabled = next;

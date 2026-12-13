@@ -56,7 +56,7 @@ export class QuizDialog {
     this.pick("back").addEventListener("click", () => this.configure());
     this.pick("play-audio").addEventListener("click", () => {
       const recordId = this.run.session?.question?.record_id;
-      if (!recordId || this.run.busy) return;
+      if (!this.canPlayQuestionAudio() || this.run.busy) return;
       this.audioFailed = false;
       this.renderFeedback();
       Promise.resolve(this.playAudio?.(recordId, this.pick("play-audio"))).catch(() => this.audioError());
@@ -355,7 +355,7 @@ export class QuizDialog {
     this.pick("check").disabled = busy || missingContext || answered || this.run.pendingAnswerKind === "unknown" || !this.pick("answer").value.trim();
     this.pick("unknown").disabled = busy || missingContext || answered || this.run.pendingAnswerKind === "typed";
     this.pick("next").disabled = busy;
-    this.pick("play-audio").disabled = busy;
+    this.pick("play-audio").disabled = busy || !this.canPlayQuestionAudio();
     this.pick("back").disabled = busy;
     this.pick("finish").disabled = busy;
     this.pick("new").disabled = busy;
@@ -567,7 +567,7 @@ export class QuizDialog {
       this.pick("meaning").textContent = !missingContext && typeof prompt.meaning === "string" ? prompt.meaning : "";
       this.pick("meaning").classList.toggle("quiz-meaning-secondary", !!context);
       this.renderQuestionImage(question, prompt);
-      this.pick("play-audio").hidden = !question.record_id;
+      this.pick("play-audio").hidden = !this.canPlayQuestionAudio();
       const answered = session.phase === "feedback";
       const feedbackKey = `${session.id}:${question.id}`;
       if (answered && this.feedbackKey !== feedbackKey) {
@@ -587,10 +587,16 @@ export class QuizDialog {
     this.updateControls();
   }
 
+  canPlayQuestionAudio() {
+    const question = this.run.session?.question;
+    return !!question?.record_id && this.supportsAudio?.(question) !== false;
+  }
+
   renderQuestionMode() {
     const question = this.run.session?.question;
     if (!question) return;
-    const modes = (question.modes || [question.mode]).flatMap((mode) => mode === "image" && !this.imageView?.loaded
+    const modes = (question.modes || [question.mode]).flatMap((mode) => (mode === "image" && !this.imageView?.loaded)
+      || (mode === "audio" && !this.canPlayQuestionAudio())
       ? question.prompt?.meaning ? ["meaning"] : [] : [mode]);
     this.pick("question-mode").textContent = [...new Set(modes)].map((mode) => this.t(modeKeys[mode] || "quizMeaning")).join(" · ");
     this.pick("question-mode").hidden = !modes.length;

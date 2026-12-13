@@ -2,7 +2,7 @@ import { AuthenticationError, authenticate, createTokenVerifier } from "./auth.j
 import { handleMcpRequest } from "./mcp.js";
 import { parse, ValidationError } from "./schemas.js";
 import { MAX_DESKTOP_IMPORT_BODY } from "./desktop-import.js";
-import { SpeechError } from "./speech.js";
+import { SpeechError, speechLanguages } from "./speech.js";
 import { ACTIVITY_MAX_BODY } from "./activity.js";
 
 export const MAX_BODY = 1024 * 1024;
@@ -175,7 +175,7 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         if (url.search) throw new APIError(422, "invalid_request");
         result = await call("import_desktop", await readJson(request, MAX_DESKTOP_IMPORT_BODY));
       }
-      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, word_images: Boolean(wordImages), cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, activity: true, quiz: true } };
+      else if (path === "/v1/settings" && request.method === "GET") result = { ...await call("settings"), _capabilities: { lightweight_capture: true, capture_context: true, custom_learning_instructions: true, word_images: Boolean(wordImages), cloud_speech: speech?.enabled === true, speech_source: speech?.source ?? 'disabled', speech_attribution: speech?.attribution ?? null, speech_languages: speechLanguages(speech), activity: true, quiz: true } };
       else if (path === "/v1/settings" && request.method === "PATCH") result = await call("settings", parse("settingsPatch", await readJson(request)));
       else if (path === '/v1/feedback/contact' && request.method === 'GET') {
         if (url.search || request.headers['transfer-encoding'] || (request.headers['content-length'] && request.headers['content-length'] !== '0'))

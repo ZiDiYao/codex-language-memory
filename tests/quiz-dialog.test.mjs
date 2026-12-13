@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { speechSupportsLanguage } from "../web/speech-capabilities.js";
 import { messages } from "../web/i18n.js";
 
 globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
@@ -943,4 +944,28 @@ test("mode and cue controls retain their DOM nodes, focus and single event handl
   assert.equal(dialog.mode, "meaning");
   assert.equal(previews, 2, "relabeling must not register duplicate click or change listeners");
   assert.equal(mode.getAttribute("aria-pressed"), "true");
+});
+
+
+test("old audio rounds honor current per-language capabilities through relabel and settings updates", () => {
+  const { dialog, pick } = fixture();
+  let capabilities = { cloud_speech: true, speech_languages: ["en"] };
+  dialog.supportsAudio = (question) => speechSupportsLanguage(capabilities, question.language);
+  dialog.dates.trigger = {};
+  delete dialog.updateControls;
+  for (const language of ["ko", "ko-KR", undefined, "en-US"]) {
+    dialog.run.session = session({ question: { id: `audio-${language}`, mode: "audio", modes: ["audio"],
+      prompt: { meaning: "An existing saved clue." }, record_id: 42, language } });
+    dialog.renderRun();
+    const unsupported = language !== "en-US";
+    assert.equal(dialog.canPlayQuestionAudio(), !unsupported);
+    assert.equal(pick("play-audio").hidden, unsupported);
+    assert.equal(pick("play-audio").disabled, unsupported);
+    assert.equal(pick("question-mode").textContent, unsupported ? messages.en.quizMeaning : messages.en.quizAudio);
+    dialog.renderRun();
+    assert.equal(pick("play-audio").hidden, unsupported, "rerender cannot reveal an unsupported language");
+  }
+  capabilities = undefined;
+  dialog.renderRun();
+  assert.equal(pick("play-audio").hidden && pick("play-audio").disabled, true);
 });
