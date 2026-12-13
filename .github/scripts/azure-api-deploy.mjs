@@ -94,8 +94,8 @@ async function cleanup(config, env) {
     throw new Error('Firewall cleanup does not match this deployment');
   try {
     await exec('az', ['postgres', 'flexible-server', 'firewall-rule', 'delete',
-      '--resource-group', state.resourceGroup, '--name', state.server,
-      '--rule-name', state.name, '--yes', '--subscription', config.subscriptionId,
+      '--resource-group', state.resourceGroup, '--server-name', state.server,
+      '--name', state.name, '--yes', '--subscription', config.subscriptionId,
       '--only-show-errors', '--output', 'none'], { timeout: 120000 });
   } catch (error) {
     if (!/ResourceNotFound|FirewallRuleNotFound|does not exist/i.test(error.stderr ?? ''))
@@ -146,8 +146,8 @@ async function deploy(config, env) {
     name: `gh-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}` };
   writeFileSync(firewallState(env), JSON.stringify(state), { mode: 0o600 });
   await az(config, ['postgres', 'flexible-server', 'firewall-rule', 'create',
-    '--resource-group', state.resourceGroup, '--name', state.server,
-    '--rule-name', state.name, '--start-ip-address', ip, '--end-ip-address', ip]);
+    '--resource-group', state.resourceGroup, '--server-name', state.server,
+    '--name', state.name, '--start-ip-address', ip, '--end-ip-address', ip]);
   const migrationEnv = { ...env, DATABASE_AUTH_MODE: 'azure-cli', PGHOST: pg.host,
     PGDATABASE: pg.database, PGUSER: pg.migratorUser, PGPORT: '5432', SAYROVE_WORD_IMAGES_ENABLED: 'false' };
   delete migrationEnv.DATABASE_URL;

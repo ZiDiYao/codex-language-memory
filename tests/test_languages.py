@@ -51,11 +51,11 @@ class LanguageTests(unittest.TestCase):
         before = self.store.query()["records"]
         self.store.settings(SettingsPatch(first_language="fr", explanation_language="es"))
         self.assertEqual(self.store.query()["records"], before)
-        # Older Betas reject unknown capture fields. Keep new preferences in the
-        # extensible learner data so a binary rollback can still read settings.
+        # Language preferences stay in extensible learner data; the capture
+        # preferences retain their explicit UI, type, and image settings.
         with self.store.connection() as db:
             capture = json.loads(db.execute("SELECT data FROM capture_preferences").fetchone()[0])
-        self.assertEqual(set(capture), {"ui_language", "enabled_types"})
+        self.assertEqual(set(capture), {"ui_language", "enabled_types", "word_images_enabled"})
         self.store.settings(SettingsPatch(first_language=None, explanation_language=None))
         self.assertTrue(Store(self.path).learning_profile()["language_preferences"]["needs_first_language_confirmation"])
         settings = self.store.settings()
@@ -73,7 +73,7 @@ class LanguageTests(unittest.TestCase):
             }),))
         upgraded = Store(self.path)
         self.assertEqual(upgraded.settings(), {
-            "enabled": True, "ui_language": "ko", "enabled_types": ["word"],
+            "enabled": True, "ui_language": "ko", "enabled_types": ["word"], "word_images_enabled": True,
             "first_language": None, "explanation_language": None, "english_learning_instructions": "",
         })
         self.assertEqual(upgraded.save("before-upgrade", [APPROACH])["results"], original["results"])

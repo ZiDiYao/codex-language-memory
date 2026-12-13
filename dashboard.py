@@ -55,6 +55,8 @@ ASSETS = {
     "style.css": ("style.css", "text/css; charset=utf-8"),
     "local-profile.js": ("local-profile.js", "text/javascript; charset=utf-8"),
     "pronunciation.js": ("pronunciation.js", "text/javascript; charset=utf-8"),
+    "speech-capabilities.js": ("speech-capabilities.js", "text/javascript; charset=utf-8"),
+    "word-images.js": ("word-images.js", "text/javascript; charset=utf-8"),
 }
 
 
