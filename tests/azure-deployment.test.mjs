@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { configurationMasks, deploymentEnvironment, httpsOrigin, prepareGithubEnvironment,
   resolveEnvironment, writeGithubTarget } from '../.github/scripts/azure-environment.mjs';
-import { runnerAddress, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
+import { commandFailure, runnerAddress, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
 
 const tenant = '11111111-1111-4111-8111-111111111111';
 const api = '22222222-2222-4222-8222-222222222222';
@@ -95,15 +95,50 @@ test('runner masks private leaf strings before outputs and outputs only the envi
   const env = { ...push(), GITHUB_ACTIONS: 'true', GITHUB_OUTPUT: output,
     AZURE_DEPLOYMENT_CONFIG: JSON.stringify(configuration()) };
   const commands = [];
-  prepareGithubEnvironment(env, command => commands.push(command));
+  prepareGithubEnvironment(env, (...args) => {
+    assert.equal(args.length, 1, 'logging must not receive the array index or complete private mask array');
+    commands.push(args[0]);
+  });
   assert.ok(commands.includes('::add-mask::' + configuration().postgres.host));
   assert.ok(commands.includes('::add-mask::' + configuration().tenantId));
   assert.ok(commands.includes('::add-mask::' + configuration().auth.scopes[0]));
-  assert.equal(readFileSync(output, 'utf8'), 'environment=dev\n');
+  const stdout = execFileSync(process.execPath, ['.github/scripts/azure-environment.mjs', '--github-output'],
+    { env, encoding: 'utf8' });
+  assert.deepEqual(stdout.trim().split('\n'), commands, 'the default console logger must emit one bare mask command per line');
+  assert.equal(readFileSync(output, 'utf8'), 'environment=dev\nenvironment=dev\n');
   assert.deepEqual(configurationMasks({ nested: ['private%value\r\nline', 'short'] }),
     ['::add-mask::private%25value%0D%0Aline']);
   assert.throws(() => prepareGithubEnvironment({ ...env, GITHUB_ACTIONS: undefined }, () => assert.fail('must not print outside runner')),
     /only on a GitHub runner/);
+});
+
+test('Docker failure diagnostics identify the stage and redact registry credentials', () => {
+  const exactToken = 'synthetic-registry-credential';
+  const githubTokens = ['ghp_' + 'a'.repeat(36), 'ghs_' + 'b'.repeat(36), 'github_pat_' + 'c'.repeat(60)];
+  const detail = `denied: permission to publish ${exactToken} ${githubTokens.join(' ')}\n::error::untrusted command`;
+  for (const [args, stage] of [[['build', '--file', 'backend-node/Dockerfile'], 'docker build'],
+    [['push', 'ghcr.io/example/api:revision'], 'docker push'],
+    [['image', 'inspect', '--format', 'template'], 'docker image inspect'],
+    [['--config', '/tmp/anonymous', 'manifest', 'inspect', 'digest'], 'docker manifest inspect']]) {
+    const message = commandFailure('docker', args, { code: 1, stderr: detail }, { GHCR_TOKEN: exactToken });
+    assert.ok(message.startsWith(`${stage} failed (exit 1)`));
+    assert.match(message, /denied: permission to publish/);
+    for (const credential of [exactToken, ...githubTokens]) assert.ok(!message.includes(credential));
+    assert.ok(!message.includes('::error::'), 'subprocess output must not become a runner command');
+  }
+});
+
+test('failure diagnostics are bounded and exclude Azure, migration, login and stdout output', () => {
+  const error = { code: 23, stderr: 'private-setting-value', stdout: 'private-stdout-value' };
+  for (const [file, args] of [['az', ['webapp', 'config', 'appsettings', 'list']],
+    ['node', ['src/deploy-migrate.js']], ['docker', ['login', 'ghcr.io']]]) {
+    const message = commandFailure(file, args, error, {});
+    assert.match(message, /failed \(exit 23\)/);
+    assert.ok(!message.includes('private-'));
+  }
+  const message = commandFailure('docker', ['build'], { code: 1, stderr: 'x'.repeat(15000), stdout: 'private-stdout-value' }, {});
+  assert.ok(message.length <= 6100);
+  assert.ok(!message.includes('private-stdout-value'));
 });
 
 test('origins reject wildcards, credentials, paths and insecure transports', () => {

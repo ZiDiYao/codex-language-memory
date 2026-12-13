@@ -57,13 +57,35 @@ export function runnerAddress(value) {
   return ip;
 }
 
+export function commandFailure(file, args, error, env = process.env) {
+  const exit = Number.isInteger(error?.code) ? error.code : 'unknown';
+  // Only these Docker operations consume public source or registry metadata.
+  // Azure and migration stderr can contain application settings or credentials.
+  let stage;
+  if (file === 'docker') {
+    if (args[0] === 'build' || args[0] === 'push') stage = `docker ${args[0]}`;
+    else if (args[0] === 'image' && args[1] === 'inspect') stage = 'docker image inspect';
+    else if (args[0] === '--config' && args[2] === 'manifest' && args[3] === 'inspect') stage = 'docker manifest inspect';
+  }
+  const summary = `${stage ?? `${file} command`} failed (exit ${exit}); deployment stopped`;
+  if (!stage || (typeof error?.stderr !== 'string' && !Buffer.isBuffer(error?.stderr))) return summary;
+  let detail = String(error.stderr);
+  if (typeof env.GHCR_TOKEN === 'string' && env.GHCR_TOKEN)
+    detail = detail.replaceAll(env.GHCR_TOKEN, '[redacted]');
+  detail = detail.replace(/github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9]+/gu, '[redacted]')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')
+    .replaceAll('::', ': :').trim();
+  return detail ? `${summary}\n${detail.slice(-6000)}` : summary;
+}
+
 async function command(file, args, options = {}) {
   try {
     const result = await exec(file, args, { cwd: root, timeout: 600000,
       maxBuffer: 8 * 1024 * 1024, ...options });
     if (options.print && result.stdout) process.stdout.write(result.stdout);
     return result.stdout.trim();
-  } catch { throw new Error(`${file} command failed; deployment stopped`); }
+  } catch (error) { throw new Error(commandFailure(file, args, error, options.env ?? process.env)); }
 }
 
 async function az(config, args) {
