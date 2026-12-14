@@ -4,9 +4,13 @@ import { parse, ValidationError } from "./schemas.js";
 import { MAX_DESKTOP_IMPORT_BODY } from "./desktop-import.js";
 import { SpeechError, speechLanguages } from "./speech.js";
 import { ACTIVITY_MAX_BODY } from "./activity.js";
+import { EmailAuthError } from './email-auth.js';
+import { isIP } from 'node:net';
 
 export const MAX_BODY = 1024 * 1024;
 const REST_METHODS = Object.freeze({
+  '/v1/auth/email/start': ['POST'], '/v1/auth/email/verify': ['POST'], '/v1/auth/email/resend': ['POST'],
+  '/v1/auth/email/refresh': ['POST'], '/v1/auth/email/logout': ['POST'],
   "/v1/settings": ["GET", "PATCH"], "/v1/points": ["GET"], "/v1/captures": ["POST"], "/v1/observations": ["POST"],
   "/v1/points/save-counts": ["GET"],
   "/v1/observations/context": ["POST"],
@@ -119,7 +123,22 @@ function resultStatus(result) {
 }
 
 /** Native Node HTTP handler; authentication is shared by every data operation. */
-export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, wordImages, logger = console }) {
+export function emailClientAddress(request, config) {
+  // App Service overwrites client-ip on its front-end role. Never trust caller-
+  // supplied forwarding headers on other hosts, or an arbitrary X-Forwarded-For.
+  // https://github.com/Azure/app-service-linux-docs/blob/master/Things_You_Should_Know/headers.md
+  const raw = config.emailAuthProxy === 'azure-app-service' ? request.headers['client-ip'] : undefined;
+  if (typeof raw === 'string' && raw.length < 100) {
+    if (isIP(raw)) return raw;
+    const v4 = /^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/.exec(raw);
+    if (v4 && isIP(v4[1]) === 4) return v4[1];
+    const v6 = /^\[([^\]]+)\]:\d{1,5}$/.exec(raw);
+    if (v6 && isIP(v6[1]) === 6) return v6[1];
+  }
+  return request.socket.remoteAddress ?? 'unknown';
+}
+
+export function createApp({ config, repositoryFactory, verifyToken, readiness, speech, wordImages, emailAuth, logger = console }) {
   const verify = verifyToken ?? createTokenVerifier(config);
   const writeConfig = { ...config, requiredScopes: [config.writeScope ?? 'memory:write'] };
   const verifyWrite = verifyToken ?? createTokenVerifier(writeConfig);
@@ -131,8 +150,12 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         throw new APIError(400, "invalid_request");
       const url = new URL(request.url, config.publicUrl);
       const path = url.pathname;
+      const emailAction = /^\/v1\/auth\/email\/(start|verify|resend|refresh|logout)$/.exec(path)?.[1];
       if (path.startsWith("/v1/")) response.setHeader("Vary", "Origin");
       validateAuthority(request, config, path);
+      if (emailAction && (typeof request.headers.origin !== 'string' ||
+          !(config.webAllowedOrigins ?? []).includes(request.headers.origin)))
+        throw new APIError(403, 'invalid_origin');
       if (restMethods(path)) {
         // Set these before authentication and validation so trusted browser
         // callers can read safe errors too. Bearer requests need no cookies.
@@ -148,6 +171,15 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
           ...(config.buildRevision ? { revision: config.buildRevision } : {}) });
       }
       if (request.method === "GET" && path === "/.well-known/oauth-protected-resource/mcp") return send(response, 200, metadata);
+      if (emailAction) {
+        if (request.method !== 'POST') throw new APIError(405, 'method_not_allowed');
+        if (url.search) throw new APIError(422, 'invalid_request');
+        const origin = request.headers.origin;
+        if (!config.emailAuth?.enabled || !emailAuth) throw new APIError(503, 'authentication_unavailable');
+        const result = await emailAuth[emailAction](await readJson(request, 4096),
+          { origin, ip: emailClientAddress(request, config) });
+        return send(response, 200, result, { 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      }
       if (path !== "/mcp" && !path.startsWith("/v1/")) throw new APIError(404, "not_found");
       const principal = path === "/v1/desktop-imports" || /^\/v1\/points\/\d+\/view$/.test(path)
         || (path.startsWith('/v1/quiz/') && path !== '/v1/quiz/preview' && request.method === 'POST')
@@ -353,6 +385,11 @@ export function createApp({ config, repositoryFactory, verifyToken, readiness, s
         "WWW-Authenticate": `Bearer error="${error.code}", resource_metadata="${config.publicUrl}/.well-known/oauth-protected-resource/mcp"`,
       });
       if (error instanceof APIError) return send(response, error.status, { error: error.code });
+      if (error instanceof EmailAuthError) {
+        const retryAfter = Number.isInteger(error.retryAfter) && error.retryAfter > 0 ? Math.min(error.retryAfter, 3600) : undefined;
+        return send(response, error.status, { error: error.code, ...(retryAfter ? { retryAfter } : {}) },
+          retryAfter ? { 'Retry-After': String(retryAfter) } : {});
+      }
       if (error instanceof SpeechError) return send(response, error.status, { error: error.code }, error.status === 429 ? { 'Retry-After': '5' } : {});
       if (error instanceof ValidationError || error?.code === "invalid_request") return send(response, 422, { error: "invalid_request" });
       logger.error("cloud_request_failed");

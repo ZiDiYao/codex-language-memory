@@ -2,6 +2,7 @@
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { cloudProfileMarkup } from "./profile_markup.mjs";
+import { emailLoginMarkup } from "../web/email-login.js";
 
 const root = new URL("../", import.meta.url);
 const output = new URL("build/cloud-web/", root);
@@ -25,10 +26,11 @@ html = html
       <img class="cloud-auth-mark" src="/assets/sayrove-mark.svg" width="64" height="64" alt="" />
       <h1 id="cloud-auth-title" data-cloud-copy="appTitle">Sayrove</h1>
       <p class="cloud-auth-description" data-cloud-copy="cloudLanding"></p>
-      <div class="cloud-auth-actions">
+      <div id="cloud-hosted-login" class="cloud-auth-actions">
         <button type="button" class="cloud-signin" data-cloud-login="login" data-cloud-copy="cloudLogin" disabled>Sign in</button>
         <button type="button" class="cloud-signup subtle" data-cloud-login="signup" data-cloud-copy="cloudCreateAccount" disabled>Create account</button>
       </div>
+      ${emailLoginMarkup()}
       <p id="cloud-auth-status" class="help" role="status" data-cloud-copy="cloudLoading"></p>
     </section>
     <aside id="cloud-session" class="cloud-session" role="alert" hidden>

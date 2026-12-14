@@ -19,6 +19,9 @@ export function validateRuntimeSettings(config, settings) {
     throw new Error('API authentication does not match this environment Entra application');
   if (values.PUBLIC_URL !== config.apiOrigin || values.WEB_ALLOWED_ORIGINS !== config.webOrigin)
     throw new Error('API public URL or browser origin belongs to a different environment');
+  if (values.SAYROVE_EMAIL_OTP_ENABLED !== 'true' || values.ENTRA_NATIVE_CLIENT_ID !== config.auth.clientId ||
+      values.ENTRA_NATIVE_AUTHORITY !== config.auth.authority || values.SAYROVE_EMAIL_AUTH_PROXY !== 'azure-app-service')
+    throw new Error('Inline email authentication must use this environment Entra application and trusted App Service proxy');
   if (values.DATABASE_AUTH_MODE !== 'azure-managed-identity')
     throw new Error('The API must authenticate to PostgreSQL with managed identity');
   if (values.DATABASE_URL || values.PGPASSWORD)

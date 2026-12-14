@@ -13,6 +13,18 @@ configuration JSON. Provision resources, Entra applications and database roles
 before enabling deployment. Missing or mismatched configuration stops the job.
 The frontend build contains only the public SPA configuration required for login.
 
+Azure deployments enable the Sayrove inline email one-time-code UI. The existing
+Entra SPA registration must have native authentication and public-client flows
+enabled, remain associated with its email-OTP user flow, and retain the same API
+permissions. Set `SAYROVE_EMAIL_OTP_ENABLED=true`, `ENTRA_NATIVE_CLIENT_ID` and
+`ENTRA_NATIVE_AUTHORITY` on each API to its own existing SPA client/authority;
+`SAYROVE_EMAIL_AUTH_PROXY=azure-app-service` enables only App Service's overwritten
+`client-ip` header for rate limiting. Map these four settings explicitly into the
+main container. The frontend build uses `ENTRA_EMAIL_OTP_ENABLED=true` and checks
+the deployed public flag. No email, OTP, continuation token or refresh token is
+stored in GitHub or a public build. Authentication failures never automatically
+redirect email users to Microsoft-hosted pages. See `docs/email-login.md`.
+
 Each secret is one flat JSON object with `repository`, `environment`, `tenantId`,
 `subscriptionId`, `clientId` (the deployment identity), `resourceGroup`, `apiApp`,
 `apiContainer`, `apiOrigin`, `staticApp`, `webOrigin`, `auth`, and `postgres`.

@@ -2,6 +2,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Validate public Entra endpoints without accepting arbitrary issuer destinations. */
 export function validateEntraConfig(value) {
+  if (value.entraEmailOtp !== undefined && typeof value.entraEmailOtp !== 'boolean')
+    throw new Error('Invalid Entra email sign-in flag');
   const authority = new URL(value.entraAuthority);
   const issuer = new URL(value.entraIssuer);
   const tenant = authority.pathname.replace(/^\/|\/$/g, '');
@@ -20,5 +22,6 @@ export function validateEntraConfig(value) {
       new Set(value.entraScopes).size !== value.entraScopes.length) throw new Error('Invalid Entra API scopes');
   return Object.freeze({ authProvider: 'entra', entraAuthority: authority.origin + '/' + tenant,
     entraClientId: value.entraClientId, entraIssuer: issuer.href,
+    ...(value.entraEmailOtp === undefined ? {} : { entraEmailOtp: value.entraEmailOtp }),
     entraScopes: Object.freeze([...value.entraScopes]) });
 }
