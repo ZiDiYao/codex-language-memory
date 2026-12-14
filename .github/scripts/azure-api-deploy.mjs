@@ -102,6 +102,16 @@ async function az(config, args) {
   return command('az', [...args, '--subscription', config.subscriptionId, '--only-show-errors', '--output', 'json']);
 }
 
+/** Updating the sitecontainers child resource does not activate its new image. */
+export async function activateApiImage(config, image, port, runAzure = az) {
+  await runAzure(config, ['webapp', 'sitecontainers', 'update', '--name', config.apiApp,
+    '--resource-group', config.resourceGroup, '--container-name', config.apiContainer,
+    '--image', image, '--target-port', String(port), '--is-main', 'true']);
+  // Apply the child-resource configuration before testing the running revision.
+  // The same activation is required when restoring the previous image.
+  await runAzure(config, ['webapp', 'restart', '--name', config.apiApp, '--resource-group', config.resourceGroup]);
+}
+
 async function runtimePreflight(config) {
   // Values stay inside this process; they are never printed, emitted as job
   // outputs, or copied to a workflow artifact/GitHub secret.
@@ -195,8 +205,7 @@ async function deploy(config, env) {
   try {
     // Mark before the request: an interrupted ARM request may still have applied.
     changed = true;
-    await az(config, ['webapp', 'sitecontainers', 'update', ...baseArgs,
-      '--image', image, '--target-port', '8080', '--is-main', 'true']);
+    await activateApiImage(config, image, 8080);
     let ready = false;
     for (let attempt = 0; attempt < 36; attempt++) {
       try {
@@ -210,8 +219,7 @@ async function deploy(config, env) {
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
       `API deployed to ${config.environment}.\n\nRevision: \`${env.GITHUB_SHA}\`\n`);
   } catch {
-    if (changed) await az(config, ['webapp', 'sitecontainers', 'update', ...baseArgs,
-      '--image', previous.image, '--target-port', String(previous.port), '--is-main', 'true']);
+    if (changed) await activateApiImage(config, previous.image, previous.port);
     throw new Error('API rollout failed; previous container image restored. Database migrations were not reversed');
   }
 }
