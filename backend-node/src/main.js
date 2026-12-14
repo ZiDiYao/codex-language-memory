@@ -10,6 +10,8 @@ import { createSpeechService } from "./speech.js";
 import { startQuizWorker } from "./quiz.js";
 import { createWordImageClassifier, createWordImageCandidateVerifier, createWordImageService } from './word-images.js';
 import { createPersistentWordImageService, checkWordImageSchema } from './word-image-jobs.js';
+import { createEmailAuthService } from './email-auth.js';
+import { createTokenVerifier } from './auth.js';
 
 export async function start(environment = process.env) {
   const config = loadConfig(environment);
@@ -28,7 +30,9 @@ export async function start(environment = process.env) {
   const readiness = async () => await checkSchema(pool) && (!wordImages || await checkWordImageSchema(pool));
   try { if (!await readiness()) throw new Error('schema_required'); }
   catch { speech.close(); await wordImages?.close(); await pool.end(); throw new Error('Application schema startup unavailable'); }
-  const handler = createApp({ config, repositoryFactory: (principal) => new Repository(pool, principal), readiness, speech, wordImages });
+  const emailAuth = config.emailAuth.enabled
+    ? createEmailAuthService({ config: config.emailAuth, verifyToken: createTokenVerifier(config) }) : undefined;
+  const handler = createApp({ config, repositoryFactory: (principal) => new Repository(pool, principal), readiness, speech, wordImages, emailAuth });
   const server = createServer(handler);
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
@@ -36,6 +40,7 @@ export async function start(environment = process.env) {
   try {
     await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.port, config.host, resolve); });
   } catch {
+    emailAuth?.close();
     speech.close();
     await wordImages?.close();
     await pool.end();
@@ -52,7 +57,7 @@ export async function start(environment = process.env) {
       const forceClose = setTimeout(() => server.closeAllConnections(), 5000);
       forceClose.unref();
       try { await new Promise((resolve) => server.close(resolve)); }
-      finally { clearTimeout(forceClose); speech.close(); await wordImages?.close(); await worker.close(); await quizWorker.close(); await pool.end(); }
+      finally { clearTimeout(forceClose); emailAuth?.close(); speech.close(); await wordImages?.close(); await worker.close(); await quizWorker.close(); await pool.end(); }
     })();
     return closing;
   }

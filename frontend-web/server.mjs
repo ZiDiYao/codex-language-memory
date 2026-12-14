@@ -19,6 +19,9 @@ export function loadWebConfig(env = process.env) {
   if (env.WEB_ALLOW_INSECURE_LOCAL && !['true', 'false'].includes(env.WEB_ALLOW_INSECURE_LOCAL))
     throw new Error('Invalid WEB_ALLOW_INSECURE_LOCAL');
   const provider = env.AUTH_PROVIDER ?? 'auth0';
+  if (env.ENTRA_EMAIL_OTP_ENABLED !== undefined && !['true', 'false'].includes(env.ENTRA_EMAIL_OTP_ENABLED))
+    throw new Error('Invalid ENTRA_EMAIL_OTP_ENABLED');
+  if (env.ENTRA_EMAIL_OTP_ENABLED === 'true' && provider !== 'entra') throw new Error('Email sign-in requires Entra');
   if (!['auth0', 'entra'].includes(provider)) throw new Error('Invalid AUTH_PROVIDER');
   for (const key of ['PUBLIC_URL', 'API_BASE_URL', ...(provider === 'auth0' ? ['AUTH0_DOMAIN', 'AUTH0_CLIENT_ID', 'AUTH0_AUDIENCE'] :
     ['ENTRA_AUTHORITY', 'ENTRA_CLIENT_ID', 'ENTRA_ISSUER', 'ENTRA_API_SCOPES'])])
@@ -28,7 +31,7 @@ export function loadWebConfig(env = process.env) {
   let authOrigin, authConfig;
   if (provider === 'entra') {
     authConfig = validateEntraConfig({ entraAuthority: env.ENTRA_AUTHORITY, entraClientId: env.ENTRA_CLIENT_ID,
-      entraIssuer: env.ENTRA_ISSUER, entraScopes: env.ENTRA_API_SCOPES.split(/\s+/).filter(Boolean) });
+      entraIssuer: env.ENTRA_ISSUER, entraEmailOtp: env.ENTRA_EMAIL_OTP_ENABLED === 'true', entraScopes: env.ENTRA_API_SCOPES.split(/\s+/).filter(Boolean) });
     authOrigin = new URL(authConfig.entraAuthority).origin;
   } else {
     const auth = checkedUrl(env.AUTH0_DOMAIN.includes('://') ? env.AUTH0_DOMAIN : `https://${env.AUTH0_DOMAIN}`,
@@ -74,8 +77,8 @@ export async function readPublicFiles(root) {
 export function webResponseHeaders(config) {
   const csp = ["default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:", "media-src 'self' blob:", "font-src 'self'", "worker-src 'self'",
-    `connect-src 'self' ${config.authOrigin} ${config.apiOrigin}`,
-    `frame-src ${config.publicConfig.authProvider === 'entra' ? "'self' " : ''}${config.authOrigin}`, "object-src 'none'", "base-uri 'none'",
+    `connect-src 'self' ${config.publicConfig.entraEmailOtp ? '' : config.authOrigin + ' '}${config.apiOrigin}`,
+    config.publicConfig.entraEmailOtp ? "frame-src 'none'" : `frame-src ${config.publicConfig.authProvider === 'entra' ? "'self' " : ''}${config.authOrigin}`, "object-src 'none'", "base-uri 'none'",
     "frame-ancestors 'none'", "form-action 'self'"].join('; ');
   return { 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',

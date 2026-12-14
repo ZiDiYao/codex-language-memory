@@ -2,6 +2,7 @@ import { OXFORD_SANDBOX, validateOxford } from './oxford-speech.js';
 import { AZURE_DEFAULT_VOICE, validateAzure } from './azure-speech.js';
 import { PROVIDER_FACTORIES } from './providers/index.js';
 import { loadDatabaseConfig } from './database-config.js';
+import { loadEmailAuthConfig } from './email-auth.js';
 
 /** Fail-closed configuration shared by the Node HTTP and MCP transports. */
 function absoluteUrl(value, name, allowLocal) {
@@ -70,6 +71,10 @@ export function loadConfig(environment = process.env) {
   const writeScope = environment.AUTH_WRITE_SCOPE ?? 'memory:write';
   if (typeof writeScope !== 'string' || !writeScope || /\s|[\u0000-\u001f\u007f]/u.test(writeScope))
     throw new Error('AUTH_WRITE_SCOPE must name one delegated permission');
+  const emailAuth = loadEmailAuthConfig(environment, { authIssuer, authAudience, authJwksUrl, requiredScopes, webAllowedOrigins });
+  const emailAuthProxy = environment.SAYROVE_EMAIL_AUTH_PROXY ?? 'none';
+  if (!['none', 'azure-app-service'].includes(emailAuthProxy))
+    throw new Error('SAYROVE_EMAIL_AUTH_PROXY must name an explicitly trusted proxy');
   const rawPort = environment.PORT ?? "8080";
   if (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) throw new Error("PORT must be between 1 and 65535");
   const enrichmentProvider = environment.SAYROVE_ENRICHMENT_PROVIDER ?? 'deepseek';
@@ -126,6 +131,6 @@ export function loadConfig(environment = process.env) {
   return Object.freeze({ enrichmentProvider, enrichmentApiKey, enrichmentModel, enrichmentBaseUrl, wordImagesEnabled,
     speechProvider, speechApiKey, speechModel, speechVoice, speechBaseUrl, speechAppId, speechRegion,
     databaseUrl, database, buildRevision, publicUrl, authIssuer, authAudience, authJwksUrl,
-    requiredScopes: Object.freeze(requiredScopes), writeScope, allowInsecureLocal, webAllowedOrigins,
+    requiredScopes: Object.freeze(requiredScopes), writeScope, allowInsecureLocal, webAllowedOrigins, emailAuth, emailAuthProxy,
     host: environment.HOST ?? "0.0.0.0", port: Number(rawPort), resourceUrl: publicUrl + "/mcp" });
 }

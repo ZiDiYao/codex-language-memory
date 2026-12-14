@@ -66,6 +66,7 @@ jobs:
           ENTRA_CLIENT_ID: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.clientId }}
           ENTRA_ISSUER: ${{ fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.issuer }}
           ENTRA_API_SCOPES: ${{ join(fromJSON(env.AZURE_DEPLOYMENT_CONFIG).auth.scopes, ' ') }}
+          ENTRA_EMAIL_OTP_ENABLED: 'true'
       - name: Sign in to the selected Azure environment
         uses: azure/login@v2
         with:
@@ -110,7 +111,7 @@ jobs:
             try {
               const response = await fetch(config.webOrigin + '/config.json', { redirect: 'manual', signal: AbortSignal.timeout(10000) });
               const actual = response.ok ? await response.json() : null;
-              if (actual?.apiBaseUrl === config.apiOrigin && actual.authProvider === config.auth.provider &&
+              if (actual?.apiBaseUrl === config.apiOrigin && actual.authProvider === config.auth.provider && actual.entraEmailOtp === true &&
                   actual.entraClientId === config.auth.clientId && actual.entraAuthority === config.auth.authority &&
                   actual.entraIssuer === config.auth.issuer && JSON.stringify(actual.entraScopes) === JSON.stringify(config.auth.scopes)) {
                 ready = true;

@@ -30,6 +30,8 @@ function settings(config) {
     AUTH_JWKS_URL: `https://sayrove.ciamlogin.com/${tenant}/discovery/v2.0/keys`,
     AUTH_REQUIRED_SCOPES: 'Sayrove.Read Sayrove.Write', AUTH_WRITE_SCOPE: 'Sayrove.Write',
     PUBLIC_URL: config.apiOrigin, WEB_ALLOWED_ORIGINS: config.webOrigin,
+    SAYROVE_EMAIL_OTP_ENABLED: 'true', ENTRA_NATIVE_CLIENT_ID: config.auth.clientId,
+    ENTRA_NATIVE_AUTHORITY: config.auth.authority, SAYROVE_EMAIL_AUTH_PROXY: 'azure-app-service',
     DATABASE_AUTH_MODE: 'azure-managed-identity', PGHOST: config.postgres.host,
     PGDATABASE: config.postgres.database, PGUSER: config.postgres.runtimeUser,
     SAYROVE_WORD_IMAGES_ENABLED: 'false' }).map(([name, value]) => ({ name, value }));
@@ -166,6 +168,9 @@ test('API deployment requires independent managed identity database and paused i
     ['AUTH_ISSUER', configuration('prod').auth.issuer], ['AUTH_AUDIENCE', tenant],
     ['AUTH_REQUIRED_SCOPES', 'memory:read memory:write'], ['AUTH_WRITE_SCOPE', 'memory:write'],
     ['PUBLIC_URL', configuration('prod').apiOrigin], ['WEB_ALLOWED_ORIGINS', '*'],
+    ['SAYROVE_EMAIL_OTP_ENABLED', 'false'], ['SAYROVE_EMAIL_OTP_ENABLED', ''],
+    ['ENTRA_NATIVE_CLIENT_ID', api], ['ENTRA_NATIVE_AUTHORITY', configuration('prod').auth.authority],
+    ['SAYROVE_EMAIL_AUTH_PROXY', 'none'], ['SAYROVE_EMAIL_AUTH_PROXY', '*'],
     ['WEB_ALLOWED_ORIGINS', `${config.webOrigin},${configuration('prod').webOrigin}`],
     ['DATABASE_AUTH_MODE', 'azure-cli'], ['DATABASE_URL', 'postgres://password@example/db'],
     ['PGPASSWORD', 'do-not-use'], ['PGHOST', configuration('prod').postgres.host],

@@ -1,9 +1,11 @@
 import { Auth0Client } from "@auth0/auth0-spa-js";
 import { PublicClientApplication } from "@azure/msal-browser";
 import { createEntraClient, msalOptions } from "./entra-auth.js";
+import { createEmailAuthClient } from "./email-auth.js";
+import { createEmailLogin } from "./email-login.js";
 import { messages } from "./i18n.js";
 import { applyCloudMessages, detectCloudLocale } from "./cloud-i18n.js";
-import { auth0Options, CloudSession, completeCloudCallback } from "./cloud-auth.js";
+import { auth0Options, CloudAuthError, CloudSession, completeCloudCallback } from "./cloud-auth.js";
 import { createCloudTransport, validateCloudConfig } from "./cloud-transport.js";
 import { createCloudProfile, loginRedirectOptions } from "./cloud-profile.js";
 import { openDialog, closeDialog } from "./motion.js";
@@ -34,13 +36,14 @@ function sessionMessage(key, login = true) {
 translateShell();
 status("cloudLoading");
 // Browser back/forward caching must not restore a previous account's library.
-window.addEventListener("pagehide", () => { runtime?.saveHistoryPosition?.(); runtime?.stopPronunciation?.(); runtime?.activity?.invalidate(); runtime?.invalidateLearningInstructions?.(); runtime?.invalidateSavedCounts?.(); runtime?.invalidateFeedbackContact?.(); $("main").hidden = true; });
+window.addEventListener("pagehide", () => { emailLogin?.dispose(); runtime?.saveHistoryPosition?.(); runtime?.stopPronunciation?.(); runtime?.activity?.invalidate(); runtime?.invalidateLearningInstructions?.(); runtime?.invalidateSavedCounts?.(); runtime?.invalidateFeedbackContact?.(); $("main").hidden = true; });
 window.addEventListener("pageshow", (event) => { if (event.persisted) window.location.reload(); });
 let client;
 let session;
 let runtime;
 let navigating = false;
 let currentConfig;
+let emailLogin;
 function authIssuer(config) { return config.authProvider === "entra" ? config.entraIssuer : `https://${config.auth0Domain}/`; }
 const profile = createCloudProfile({
   trigger: $("#cloud-profile-open"), panel: $("#cloud-profile"),
@@ -52,7 +55,8 @@ async function login(mode = "login") {
   if (!client || navigating) return;
   // A previously mounted library is discarded before changing account. SDK
   // memory and the app document are rebuilt together, preserving draft guards.
-  if (client.usesPopup && runtime) { window.location.reload(); return; }
+  if ((client.usesPopup || client.usesEmail) && runtime) { window.location.reload(); return; }
+  if (client.usesEmail) { emailLogin?.focus(); return; }
   navigating = true;
   document.querySelectorAll("[data-cloud-login]").forEach((button) => { button.disabled = true; });
   status("cloudSigningIn");
@@ -90,8 +94,9 @@ async function initialize() {
     currentConfig = config;
     applyCloudMessages(config.appName);
     translateShell();
-    client = config.authProvider === "entra"
-      ? createEntraClient(new PublicClientApplication(msalOptions(config, window.location.origin)), config, window.location.origin)
+    client = config.authProvider === "entra" && config.entraEmailOtp
+      ? createEmailAuthClient(config, { onSignedOut: () => window.location.replace(window.location.origin) })
+      : config.authProvider === "entra" ? createEntraClient(new PublicClientApplication(msalOptions(config, window.location.origin)), config, window.location.origin)
       : new Auth0Client(auth0Options(config, window.location.origin));
     await client.initialize?.();
     session = new CloudSession(client, {
@@ -107,6 +112,19 @@ async function initialize() {
         sessionMessage(reason === "accountChanged" ? "cloudAccountChanged" : "cloudSessionExpired");
       },
     });
+    if (client.usesEmail) {
+      // Inline email login starts only after a user submits the Sayrove form.
+      // No hosted login, callback processing, silent SSO or cookies are used.
+      $("#cloud-hosted-login").hidden = true;
+      $("#cloud-auth-status").hidden = true;
+      emailLogin = createEmailLogin({ root: $("#cloud-email-login"), client, locale,
+        onAuthenticated: () => {
+          if (session.blocked) throw new CloudAuthError();
+          return mountLibrary(config);
+        } });
+      $("#cloud-session-login").disabled = false;
+      return;
+    }
     if (!(await completeCloudCallback(client, window.location, window.history))) {
       // Memory caching intentionally avoids persisted bearer/refresh tokens.
       // A provider session may restore silently; otherwise the learner signs in.
@@ -136,6 +154,10 @@ async function mountLibrary(config) {
   globalThis.languageMemoryRuntime = runtime;
   $("#cloud-auth").hidden = true;
   $("main").hidden = false;
-  await import("./app.js");
+  try { await import("./app.js"); }
+  catch (error) {
+    $("#cloud-auth").hidden = false; $("main").hidden = true;
+    throw error;
+  }
 }
 initialize();
