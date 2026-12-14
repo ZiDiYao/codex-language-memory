@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { configurationMasks, deploymentEnvironment, httpsOrigin, prepareGithubEnvironment,
   resolveEnvironment, writeGithubTarget } from '../.github/scripts/azure-environment.mjs';
-import { commandFailure, runnerAddress, validateBuiltPlatform, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
+import { activateApiImage, commandFailure, runnerAddress, validateBuiltPlatform, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
 
 const tenant = '11111111-1111-4111-8111-111111111111';
 const api = '22222222-2222-4222-8222-222222222222';
@@ -186,6 +186,29 @@ test('only the intended public registry image by immutable digest is accepted', 
   for (const invalid of ['ghcr.io/zidiyao/sayrove-api:latest', image.replace('zidiyao', 'someone'),
     image.replace('sayrove-api', 'other-app'), image + '\n', image.slice(0, -1)])
     assert.throws(() => validateImage(invalid, 'ZiDiYao'));
+});
+
+test('new and rollback API images activate on their own site before readiness can pass', async () => {
+  const config = configuration(), calls = [];
+  const runAzure = async (selected, args) => { assert.equal(selected, config); calls.push(args); };
+  for (const [image, port] of [['ghcr.io/example/new@sha256:' + 'a'.repeat(64), 8080],
+    ['ghcr.io/example/previous@sha256:' + 'b'.repeat(64), 80]]) {
+    await activateApiImage(config, image, port, runAzure);
+    const update = calls.at(-2), restart = calls.at(-1);
+    assert.deepEqual(update.slice(0, 3), ['webapp', 'sitecontainers', 'update']);
+    assert.equal(update[update.indexOf('--image') + 1], image);
+    assert.equal(update[update.indexOf('--target-port') + 1], String(port));
+    assert.deepEqual(restart, ['webapp', 'restart', '--name', config.apiApp, '--resource-group', config.resourceGroup]);
+  }
+});
+
+test('an unsuccessful image update cannot report activation or restart the unmodified site', async () => {
+  const config = configuration(); let calls = 0;
+  await assert.rejects(activateApiImage(config, 'image', 8080, async () => { calls++; throw new Error('ARM unavailable'); }));
+  assert.equal(calls, 1);
+  await assert.rejects(activateApiImage(config, 'image', 8080, async (_config, args) => {
+    if (args[1] === 'restart') throw new Error('restart unavailable');
+  }));
 });
 
 test('temporary database firewall must target one valid public runner IPv4', () => {
