@@ -72,9 +72,12 @@ permissions and never perform schema migrations.
 Preflight requires exact API/frontend origins and Entra audience/issuer/scopes,
 the expected managed identity database, and `SAYROVE_WORD_IMAGES_ENABLED=false`.
 Readiness must return the deployed Git revision. A rollout failure restores the
-previous container image; both image activation and rollback explicitly restart
-the App Service after updating its sitecontainer configuration. Database
-migrations are not reversed. Use compatible,
+previous container image configuration. App Service automatically activates image
+changes; do not issue another restart while its Managed Identity sidecar is
+starting. Readiness allows one uninterrupted 20-minute cold-start window and
+accepts only the exact deployed revision. A restored image configuration does not
+by itself prove that the previous process is healthy. Database migrations are not
+reversed. Use compatible,
 additive schema migrations. A forcibly terminated runner can skip cleanup: remove
 its `gh-<run ID>-<attempt>` PostgreSQL firewall rule if the cleanup step fails.
 

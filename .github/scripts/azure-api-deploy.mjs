@@ -102,14 +102,32 @@ async function az(config, args) {
   return command('az', [...args, '--subscription', config.subscriptionId, '--only-show-errors', '--output', 'json']);
 }
 
-/** Updating the sitecontainers child resource does not activate its new image. */
+/** App Service activates image changes itself; another restart can cancel MSI startup. */
 export async function activateApiImage(config, image, port, runAzure = az) {
   await runAzure(config, ['webapp', 'sitecontainers', 'update', '--name', config.apiApp,
     '--resource-group', config.resourceGroup, '--container-name', config.apiContainer,
     '--image', image, '--target-port', String(port), '--is-main', 'true']);
-  // Apply the child-resource configuration before testing the running revision.
-  // The same activation is required when restoring the previous image.
-  await runAzure(config, ['webapp', 'restart', '--name', config.apiApp, '--resource-group', config.resourceGroup]);
+}
+
+export const API_READY_TIMEOUT_MS = 20 * 60 * 1000;
+
+/** One uninterrupted cold-start window, including network time, for the exact image. */
+export async function waitForApiRevision(origin, revision, { fetchImpl = fetch, now = () => performance.now(),
+  wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), timeoutMs = API_READY_TIMEOUT_MS } = {}) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision ?? '') || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
+    throw new Error('Invalid API readiness boundary');
+  const deadline = now() + timeoutMs;
+  while (now() < deadline) {
+    try {
+      const response = await fetchImpl(origin + '/readyz', { redirect: 'manual', cache: 'no-store',
+        signal: AbortSignal.timeout(Math.max(1, Math.min(10000, Math.ceil(deadline - now())))) });
+      const body = response.status === 200 ? await response.json() : null;
+      if (now() <= deadline && body?.status === 'ok' && body.revision === revision) return true;
+    } catch { /* A cold MSI container can delay requests before Node starts. */ }
+    const remaining = deadline - now();
+    if (remaining > 0) await wait(Math.min(10000, remaining));
+  }
+  return false;
 }
 
 async function runtimePreflight(config) {
@@ -205,22 +223,19 @@ async function deploy(config, env) {
   try {
     // Mark before the request: an interrupted ARM request may still have applied.
     changed = true;
+    console.info('api_image_configuration_update_started');
     await activateApiImage(config, image, 8080);
-    let ready = false;
-    for (let attempt = 0; attempt < 36; attempt++) {
-      try {
-        const response = await fetch(config.apiOrigin + '/readyz', { redirect: 'manual', signal: AbortSignal.timeout(10000) });
-        const body = response.ok ? await response.json() : null;
-        if (body?.status === 'ok' && body.revision === env.GITHUB_SHA) { ready = true; break; }
-      } catch { /* Wait for this exact image, never accept the previous process. */ }
-      await new Promise(resolve => setTimeout(resolve, 10000));
-    }
+    console.info('api_image_configuration_updated');
+    console.info('api_readiness_wait_started');
+    const ready = await waitForApiRevision(config.apiOrigin, env.GITHUB_SHA);
     if (!ready) throw new Error('The new API image did not become ready');
+    console.info('api_readiness_confirmed');
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
       `API deployed to ${config.environment}.\n\nRevision: \`${env.GITHUB_SHA}\`\n`);
   } catch {
+    console.info('api_previous_image_configuration_restore_started');
     if (changed) await activateApiImage(config, previous.image, previous.port);
-    throw new Error('API rollout failed; previous container image restored. Database migrations were not reversed');
+    throw new Error('API rollout failed; previous image configuration restored. Verify runtime readiness. Database migrations were not reversed');
   }
 }
 

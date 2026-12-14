@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { configurationMasks, deploymentEnvironment, httpsOrigin, prepareGithubEnvironment,
   resolveEnvironment, writeGithubTarget } from '../.github/scripts/azure-environment.mjs';
-import { activateApiImage, commandFailure, runnerAddress, validateBuiltPlatform, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
+import { API_READY_TIMEOUT_MS, activateApiImage, waitForApiRevision, commandFailure, runnerAddress, validateBuiltPlatform, validateImage, validateRuntimeSettings } from '../.github/scripts/azure-api-deploy.mjs';
 
 const tenant = '11111111-1111-4111-8111-111111111111';
 const api = '22222222-2222-4222-8222-222222222222';
@@ -188,27 +188,53 @@ test('only the intended public registry image by immutable digest is accepted', 
     assert.throws(() => validateImage(invalid, 'ZiDiYao'));
 });
 
-test('new and rollback API images activate on their own site before readiness can pass', async () => {
+test('image updates and rollbacks do not cancel the platform automatic startup with another restart', async () => {
   const config = configuration(), calls = [];
   const runAzure = async (selected, args) => { assert.equal(selected, config); calls.push(args); };
   for (const [image, port] of [['ghcr.io/example/new@sha256:' + 'a'.repeat(64), 8080],
     ['ghcr.io/example/previous@sha256:' + 'b'.repeat(64), 80]]) {
     await activateApiImage(config, image, port, runAzure);
-    const update = calls.at(-2), restart = calls.at(-1);
+    const update = calls.at(-1);
     assert.deepEqual(update.slice(0, 3), ['webapp', 'sitecontainers', 'update']);
     assert.equal(update[update.indexOf('--image') + 1], image);
     assert.equal(update[update.indexOf('--target-port') + 1], String(port));
-    assert.deepEqual(restart, ['webapp', 'restart', '--name', config.apiApp, '--resource-group', config.resourceGroup]);
   }
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(args => !args.includes('restart')));
 });
 
 test('an unsuccessful image update cannot report activation or restart the unmodified site', async () => {
   const config = configuration(); let calls = 0;
   await assert.rejects(activateApiImage(config, 'image', 8080, async () => { calls++; throw new Error('ARM unavailable'); }));
   assert.equal(calls, 1);
-  await assert.rejects(activateApiImage(config, 'image', 8080, async (_config, args) => {
-    if (args[1] === 'restart') throw new Error('restart unavailable');
-  }));
+});
+
+test('readiness allows a thirteen-minute MSI cold start without accepting the previous process', async () => {
+  let clock = 0, probes = 0;
+  const revision = 'a'.repeat(40), previous = 'b'.repeat(40);
+  assert.equal(API_READY_TIMEOUT_MS, 20 * 60 * 1000);
+  const ready = await waitForApiRevision('https://api.example', revision, {
+    now: () => clock, wait: async ms => { clock += ms; }, fetchImpl: async (url, options) => {
+      assert.equal(url, 'https://api.example/readyz'); assert.equal(options.redirect, 'manual');
+      clock += 10000; probes++;
+      return { status: 200, json: async () => ({ status: 'ok', revision: clock >= 13 * 60 * 1000 ? revision : previous }) };
+    },
+  });
+  assert.equal(ready, true); assert.ok(clock >= 13 * 60 * 1000 && clock < API_READY_TIMEOUT_MS);
+  assert.ok(probes > 36);
+});
+
+test('readiness has one absolute deadline even when probes fail and never accepts wrong status/revision', async () => {
+  let clock = 0, probes = 0;
+  const revision = 'a'.repeat(40);
+  const ready = await waitForApiRevision('https://api.example', revision, { timeoutMs: 60000,
+    now: () => clock, wait: async ms => { clock += ms; }, fetchImpl: async () => {
+      clock += 10000; probes++;
+      if (probes % 2) throw new Error('startup unavailable');
+      return { status: 503, json: async () => ({ status: 'ok', revision }) };
+    },
+  });
+  assert.equal(ready, false); assert.equal(clock, 60000); assert.equal(probes, 3);
 });
 
 test('temporary database firewall must target one valid public runner IPv4', () => {
